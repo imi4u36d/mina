@@ -4348,7 +4348,7 @@ async function ensureSessionImportChoice() {
   const ok = await openConfirmModal({
     title: "导入本机 Pi 会话？",
     message:
-      "Mina 可以显示 ~/.pi/agent/sessions 中的历史会话，方便继续之前的 Pi 对话；也可以只显示当前会话。",
+      "mina 可以显示 ~/.pi/agent/sessions 中的历史会话，方便继续之前的 Pi 对话；也可以只显示当前会话。",
     note: "之后随时可在设置 → 通用 中修改。",
     confirmLabel: "导入会话",
     cancelLabel: "暂不导入",
