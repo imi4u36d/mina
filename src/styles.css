@@ -5969,3 +5969,150 @@ button.quick-open-mode:hover {
   font-family: var(--font-mono);
   font-size: 10.5px;
 }
+
+/* Hunk-level revert review */
+.hunk-review-card {
+  width: min(820px, calc(100vw - 48px));
+  max-height: min(82vh, 760px);
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  gap: 12px;
+  animation: mina-panel-pop 180ms var(--ease-spring-out) both;
+}
+
+.hunk-review-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hunk-review-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.hunk-review-sub {
+  margin: 3px 0 0;
+  color: var(--ink3);
+  font-size: 11.5px;
+}
+
+.hunk-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 100px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.hunk-file {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas);
+  overflow: hidden;
+}
+
+.hunk-file-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in oklab, var(--ink) 3%, transparent);
+}
+
+.hunk-file-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.hunk-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9.5px;
+}
+
+.hunk-block {
+  padding: 6px 8px;
+}
+
+.hunk-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  cursor: pointer;
+  color: var(--ink2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.hunk-row input {
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.hunk-row-body {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hunk-row-whole {
+  padding: 8px 10px;
+}
+
+.hunk-preview {
+  max-height: 180px;
+  margin: 6px 0 0;
+  padding: 7px 8px;
+  overflow: auto;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--ink) 4%, transparent);
+  color: var(--ink2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hunk-review-empty {
+  padding: 14px 10px;
+  color: var(--ink3);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.hunk-review-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.hunk-review-count {
+  color: var(--ink3);
+  font-size: 10.5px;
+}
+
+.hunk-review-actions {
+  display: flex;
+  gap: 6px;
+}

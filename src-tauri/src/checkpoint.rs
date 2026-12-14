@@ -462,6 +462,98 @@ pub async fn checkpoint_diff(app: AppHandle, root: String, id: String) -> Result
     .map_err(|e| format!("读取检查点差异失败: {e}"))?
 }
 
+fn patch_path_is_safe(path: &str) -> bool {
+    let path = path.trim();
+    if path.is_empty() || path == "/dev/null" {
+        return true;
+    }
+    let path = path
+        .strip_prefix("a/")
+        .or_else(|| path.strip_prefix("b/"))
+        .unwrap_or(path);
+    !Path::new(path).is_absolute()
+        && !path.split('/').any(|part| part == "..")
+        && !path.contains('\\')
+}
+
+fn validate_patch(patch: &str) -> Result<usize, String> {
+    if patch.len() > 2 * 1024 * 1024 {
+        return Err("补丁过大".to_string());
+    }
+    let mut hunks = 0;
+    for line in patch.lines() {
+        if line.starts_with("@@ ") {
+            hunks += 1;
+            continue;
+        }
+        let path = if let Some(rest) = line.strip_prefix("diff --git ") {
+            let mut parts = rest.split_whitespace();
+            let a = parts.next().unwrap_or("");
+            let b = parts.next().unwrap_or("");
+            if !patch_path_is_safe(a) || !patch_path_is_safe(b) {
+                return Err("补丁包含不安全路径".to_string());
+            }
+            continue;
+        } else if let Some(rest) = line.strip_prefix("--- ") {
+            rest.split('\t').next().unwrap_or("")
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            rest.split('\t').next().unwrap_or("")
+        } else if let Some(rest) = line.strip_prefix("rename from ") {
+            rest
+        } else if let Some(rest) = line.strip_prefix("rename to ") {
+            rest
+        } else {
+            continue;
+        };
+        if !patch_path_is_safe(path) {
+            return Err("补丁包含不安全路径".to_string());
+        }
+    }
+    if hunks == 0 {
+        return Err("补丁没有可应用的变更".to_string());
+    }
+    Ok(hunks)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertReport {
+    pub hunks: usize,
+}
+
+#[tauri::command]
+pub async fn checkpoint_revert_patch(root: String, patch: String) -> Result<RevertReport, String> {
+    let root = resolve_root(&root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let hunks = validate_patch(&patch)?;
+        let _guard = CHECKPOINT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let file = std::env::temp_dir().join(format!(
+            "mina-revert-{}-{}.patch",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::write(&file, patch.as_bytes()).map_err(|e| format!("无法写入临时补丁: {e}"))?;
+        let output = Command::new("git")
+            .args(["apply", "--reverse", "--whitespace=nowarn"])
+            .arg(&file)
+            .current_dir(&root)
+            .output();
+        let _ = fs::remove_file(&file);
+        let output = output.map_err(|e| format!("无法运行 git apply: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "回退补丁失败".to_string()
+            } else {
+                stderr
+            });
+        }
+        Ok(RevertReport { hunks })
+    })
+    .await
+    .map_err(|e| format!("回退变更任务失败: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,5 +594,67 @@ mod tests {
         assert!(report.deleted >= 1);
 
         let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::*;
+
+    #[test]
+    fn validates_safe_unified_diff() {
+        let patch =
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        assert_eq!(validate_patch(patch).unwrap(), 1);
+    }
+
+    #[test]
+    fn rejects_absolute_and_parent_paths() {
+        let absolute =
+            "diff --git a/a b/a\n--- /etc/passwd\n+++ /etc/passwd\n@@ -1 +1 @@\n-a\n+b\n";
+        assert!(validate_patch(absolute).is_err());
+        let parent = "diff --git a/a b/a\n--- a/../secret\n+++ b/../secret\n@@ -1 +1 @@\n-a\n+b\n";
+        assert!(validate_patch(parent).is_err());
+    }
+}
+
+#[cfg(test)]
+mod revert_tests {
+    use super::*;
+
+    fn git_ok(root: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {:?}", args);
+    }
+
+    #[tokio::test]
+    async fn applies_reverse_patch_to_worktree() {
+        let root = std::env::temp_dir().join(format!("mina-revert-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        git_ok(&root, &["init", "-q"]);
+        git_ok(&root, &["config", "user.name", "mina"]);
+        git_ok(&root, &["config", "user.email", "mina@localhost"]);
+        fs::write(root.join("a.txt"), "old\n").unwrap();
+        git_ok(&root, &["add", "a.txt"]);
+        git_ok(&root, &["commit", "-q", "-m", "init"]);
+
+        fs::write(root.join("a.txt"), "new\n").unwrap();
+        let diff = Command::new("git")
+            .args(["diff", "--no-color"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let patch = String::from_utf8_lossy(&diff.stdout).into_owned();
+        let report = checkpoint_revert_patch(root.to_string_lossy().into_owned(), patch)
+            .await
+            .unwrap();
+        assert_eq!(report.hunks, 1);
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "old\n");
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -20,7 +20,7 @@
 - 扩展 UI：confirm / select / input / editor 对话框，以及通知
 - 斜杠命令面板：自动加载 pi 的 skills、prompt templates 与扩展命令，支持键盘选择
 - 权限与审计：只读 / 标准 / 自动编辑 / 全自动四种模式，确定性策略、逐工具确认、敏感路径保护与本机审计日志
-- 检查点与回滚：发送前用独立影子 Git 仓库快照工作区，支持整轮恢复与单文件差异查看，不污染用户 Git index
+- 检查点与回滚：发送前用独立影子 Git 仓库快照工作区，支持整轮恢复、单文件差异与逐块反向回退，不污染用户 Git index
 - 验证闭环：`.mina/checks.json` 配置测试 / 类型检查 / Lint，检查器展示结果、耗时与失败输出，可作为完成门禁
 - 计划模式：只读计划标签先给方案，批准后把计划交给执行标签；执行阶段恢复完整工具
 - 快速打开与搜索：⌘P 模糊打开文件、⌘⇧F 全文搜索、`@` 引用路径，输入框与文件树联动
@@ -81,6 +81,7 @@ npm run tauri build
 - `src/pi-tabs.js` / `src/pi-tabs.css`：多 Agent 标签栏（选择、关闭、新建、内联重命名）
 - `src/security-center.js` / `src/checks-panel.js` / `src/checkpoints-panel.js`：安全、验证与检查点 UI
 - `src/quick-open.js` / `src/git-commit.js`：快速打开、全文搜索与选择性提交对话框
+- `src/unified-diff.js` / `src/hunk-review.js`：解析检查点 diff、勾选 hunk 并反向应用补丁
 - `src/mcp-settings.js`：MCP 配置编辑、重启引擎与技能入口
 - `src/project-rules.js`：项目上下文编辑与 token 估算
 - `src/`：HTML/CSS + 打包后的 JS，通过 `window.__TAURI__` 调用后端命令、监听事件

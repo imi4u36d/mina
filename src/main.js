@@ -21,6 +21,7 @@ import { createQuickOpen } from "./quick-open.js";
 import { createGitCommitDialog } from "./git-commit.js";
 import { createMcpSettings } from "./mcp-settings.js";
 import { createProjectRules } from "./project-rules.js";
+import { createHunkReview } from "./hunk-review.js";
 
 // ---------------------------------------------------------------------------
 // Tauri Bridge (safe dynamic access)
@@ -150,6 +151,7 @@ let quickOpen = null;
 let gitCommitDialog = null;
 let mcpSettings = null;
 let projectRules = null;
+let hunkReview = null;
 const piEventLog = [];
 let threadTitleInput = null;
 let stickToBottom = true;
@@ -6513,6 +6515,19 @@ async function bootstrap() {
       updateSendEnabled();
     },
   });
+  hunkReview = createHunkReview({
+    invoke,
+    toast,
+    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    getTabId: () => activeTabId,
+    requestConfirm: openConfirmModal,
+    onReverted: () => {
+      codexInspector?.refreshGit({ silent: false });
+      codexInspector?.refreshFiles();
+      checkpointsPanel?.refresh();
+      securityCenter?.loadChecks();
+    },
+  });
   projectRules = createProjectRules({
     invoke,
     toast,
@@ -6556,6 +6571,16 @@ async function bootstrap() {
     getTabId: () => activeTabId,
     requestConfirm: openConfirmModal,
     isBusy: () => !!(streaming || piRun.active),
+    onReviewHunks: async (item) => {
+      const dir = effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir;
+      if (!dir) return;
+      try {
+        const diff = await invoke("checkpoint_diff", { root: dir, id: item.id });
+        hunkReview?.openFromCheckpoint({ root: dir, id: item.id, diff });
+      } catch (error) {
+        toast(`读取检查点差异失败：${errorText(error)}`, "error");
+      }
+    },
     onRestored: () => {
       codexInspector?.refreshGit({ silent: true });
       codexInspector?.refreshFiles();

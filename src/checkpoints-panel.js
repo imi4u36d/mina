@@ -21,6 +21,7 @@ export function createCheckpointsPanel({
   getTabId,
   requestConfirm,
   onRestored,
+  onReviewHunks,
   isBusy,
 } = {}) {
   const root = document.createElement("div");
@@ -82,11 +83,17 @@ export function createCheckpointsPanel({
       diffBtn.type = "button";
       diffBtn.className = "btn btn-xs";
       diffBtn.textContent = "差异";
+      const hunkBtn = document.createElement("button");
+      hunkBtn.type = "button";
+      hunkBtn.className = "btn btn-xs";
+      hunkBtn.textContent = "逐块";
+      hunkBtn.title = "选择变更块并回退";
       const restoreBtn = document.createElement("button");
       restoreBtn.type = "button";
       restoreBtn.className = "btn btn-xs btn-danger-ghost";
       restoreBtn.textContent = "恢复";
-      actions.append(diffBtn, restoreBtn);
+      actions.append(diffBtn, hunkBtn, restoreBtn);
+      hunkBtn.addEventListener("click", () => onReviewHunks?.(item));
 
       const diffHost = document.createElement("pre");
       diffHost.className = "checkpoint-diff hidden";

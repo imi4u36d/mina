@@ -53,6 +53,7 @@ pub fn run() {
             checkpoint::checkpoint_list,
             checkpoint::checkpoint_restore,
             checkpoint::checkpoint_diff,
+            checkpoint::checkpoint_revert_patch,
             checks::checks_get,
             checks::checks_detect,
             checks::checks_save,
