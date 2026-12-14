@@ -38,6 +38,9 @@ pub struct PiStartOptions {
     /// Pass `--approve` so project-local resources are trusted for this run.
     #[serde(default)]
     pub approve_project: bool,
+    /// Optional `--tools` allowlist. Used by plan/read-only modes.
+    #[serde(default)]
+    pub tools: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -246,8 +249,39 @@ fn resolve_bundled_pi(app: &AppHandle) -> Result<PathBuf, String> {
 
     Err("未找到内置 Pi Agent，请先运行 npm run fetch:pi 下载引擎。".to_string())
 }
-
-fn read_bundled_version(bin: &std::path::Path) -> Option<String> {
+ 
+ /// Resolve the bundled Mina guard extension. Missing in a stripped build is
+ /// non-fatal: pi still runs, but per-tool approvals are unavailable.
+ fn resolve_bundled_guard(app: &AppHandle) -> Option<PathBuf> {
+    let file = "mina-guard.ts";
+    let mut candidates: Vec<PathBuf> = Vec::new();
+ 
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        candidates.push(resource_dir.join("extensions").join(file));
+        candidates.push(resource_dir.join("resources").join("extensions").join(file));
+    }
+ 
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(exe_dir) = current_exe.parent() {
+            candidates.push(exe_dir.join("../Resources/extensions").join(file));
+            candidates.push(exe_dir.join("extensions").join(file));
+        }
+    }
+ 
+    #[cfg(debug_assertions)]
+    {
+        candidates.push(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("resources")
+                .join("extensions")
+                .join(file),
+        );
+    }
+ 
+    candidates.into_iter().find(|candidate| candidate.is_file())
+}
+ 
+ fn read_bundled_version(bin: &std::path::Path) -> Option<String> {
     let meta_path = bin.parent()?.join(".mina-pi-meta.json");
     let raw = std::fs::read_to_string(meta_path).ok()?;
     let value: Value = serde_json::from_str(&raw).ok()?;
@@ -283,7 +317,20 @@ fn spawn_pi(
     if opts.approve_project {
         args.push("--approve".to_string());
     }
-
+    if let Some(tools) = opts
+        .tools
+        .as_deref()
+        .map(str::trim)
+        .filter(|tools| !tools.is_empty())
+    {
+        args.push("--tools".to_string());
+        args.push(tools.to_string());
+    }
+    if let Some(guard) = resolve_bundled_guard(app) {
+        args.push("--extension".to_string());
+        args.push(guard.to_string_lossy().into_owned());
+    }
+ 
     #[cfg(not(windows))]
     let mut cmd = {
         let mut c = login_shell_command();
@@ -327,6 +374,16 @@ fn spawn_pi(
     for key in inherited {
         cmd.env_remove(key);
     }
+ 
+    // The guard extension reads the same policy/audit files as the host UI.
+    let _ = crate::policy::ensure_policy(app);
+    if let Ok(path) = crate::policy::policy_path(app) {
+        cmd.env("MINA_POLICY_PATH", path);
+    }
+    if let Ok(path) = crate::policy::audit_path(app) {
+        cmd.env("MINA_AUDIT_PATH", path);
+    }
+    cmd.env("MINA_TAB_ID", tab_id);
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())

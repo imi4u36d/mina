@@ -35,17 +35,23 @@ export function createCodexInspector({
   rootEl,
   invoke,
   sessionPanelEl,
+  checksPanelEl,
+  checkpointsPanelEl,
+  onChecksOpen,
+  onCheckpointsOpen,
   onClose,
   onTabChange,
   onInsertPath,
   onAskReviewChanges,
+  onCommit,
+  onBranchClick,
   onChangeDir,
   onToast,
   onGitSummaryUpdate,
 } = {}) {
   if (!rootEl) throw new Error("createCodexInspector: rootEl is required");
 
-  let activeTab = "diff"; // "diff" | "files" | "session"
+  let activeTab = "diff"; // "diff" | "files" | "checks" | "checkpoints" | "session"
   let currentDir = "";
   let gitSummary = {
     isRepo: false,
@@ -68,18 +74,21 @@ export function createCodexInspector({
     <div class="codex-inspector-inner">
       <header class="inspector-head">
         <div class="inspector-tabs" role="tablist" aria-label="检查器视图">
-          <button type="button" class="inspector-tab is-active" role="tab" aria-selected="true" data-insp-tab="diff">
+          <button type="button" class="inspector-tab is-active" role="tab" aria-selected="true" data-insp-tab="diff" title="代码变更" aria-label="代码变更">
             ${iconSvg("gitDiff", { size: 12.5 })}
-            <span>变更</span>
             <span class="inspector-badge num hidden" data-insp-diff-count>0</span>
           </button>
-          <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-insp-tab="files">
+          <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-insp-tab="files" title="浏览文件" aria-label="浏览文件">
             ${iconSvg("folder", { size: 12.5 })}
-            <span>文件</span>
           </button>
-          <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-insp-tab="session">
+          <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-insp-tab="checks" title="验证检查" aria-label="验证检查">
+            ${iconSvg("check", { size: 12.5 })}
+          </button>
+          <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-insp-tab="checkpoints" title="检查点与回滚" aria-label="检查点与回滚">
+            ${iconSvg("restore", { size: 12.5 })}
+          </button>
+          <button type="button" class="inspector-tab" role="tab" aria-selected="false" data-insp-tab="session" title="会话统计" aria-label="会话统计">
             ${iconSvg("sliders", { size: 12.5 })}
-            <span>会话</span>
           </button>
         </div>
         <button type="button" class="icon-btn icon-btn-xs" data-insp-close title="收起检查器 (⌘\\)" aria-label="收起检查器">
@@ -91,15 +100,18 @@ export function createCodexInspector({
       <section class="inspector-panel" data-insp-panel="diff" role="tabpanel">
         <div class="diff-toolbar">
           <div class="diff-branch-meta">
-            <span class="diff-branch-chip hidden" data-diff-branch>
+            <button type="button" class="diff-branch-chip hidden" data-diff-branch title="切换分支">
               ${iconSvg("gitBranch", { size: 11.5 })}
               <span data-diff-branch-name></span>
-            </span>
+            </button>
             <span class="diff-totals num" data-diff-totals></span>
           </div>
           <div class="diff-toolbar-actions">
             <button type="button" class="btn btn-xs hidden" data-diff-review title="让 Agent 审查当前代码变更">
               审查变更
+            </button>
+            <button type="button" class="btn btn-xs btn-primary hidden" data-diff-commit title="选择文件并提交">
+              提交…
             </button>
             <button type="button" class="icon-btn icon-btn-xs" data-diff-refresh title="刷新 Git 变更" aria-label="刷新 Git 变更">
               ${iconSvg("refresh", { size: 13 })}
@@ -134,6 +146,16 @@ export function createCodexInspector({
         </div>
       </section>
 
+      <!-- Checks Panel -->
+      <section class="inspector-panel hidden" data-insp-panel="checks" role="tabpanel">
+        <div class="inspector-checks-host sidebar-scroll-mask" data-insp-checks-host></div>
+      </section>
+
+      <!-- Checkpoints Panel -->
+      <section class="inspector-panel hidden" data-insp-panel="checkpoints" role="tabpanel">
+        <div class="inspector-checkpoints-host sidebar-scroll-mask" data-insp-checkpoints-host></div>
+      </section>
+
       <!-- Session Panel -->
       <section class="inspector-panel hidden" data-insp-panel="session" role="tabpanel">
         <div class="inspector-session-scroll sidebar-scroll-mask" data-insp-session-host></div>
@@ -149,6 +171,7 @@ export function createCodexInspector({
   const diffBranchName = rootEl.querySelector("[data-diff-branch-name]");
   const diffTotalsEl = rootEl.querySelector("[data-diff-totals]");
   const diffReviewBtn = rootEl.querySelector("[data-diff-review]");
+  const diffCommitBtn = rootEl.querySelector("[data-diff-commit]");
   const diffRefreshBtn = rootEl.querySelector("[data-diff-refresh]");
   const diffContentEl = rootEl.querySelector("[data-diff-content]");
 
@@ -166,6 +189,16 @@ export function createCodexInspector({
     sessionPanelEl.classList.remove("hidden");
     sessionHost.appendChild(sessionPanelEl);
   }
+  const checksHost = rootEl.querySelector("[data-insp-checks-host]");
+  if (checksPanelEl) {
+    checksPanelEl.classList.remove("hidden");
+    checksHost.appendChild(checksPanelEl);
+  }
+  const checkpointsHost = rootEl.querySelector("[data-insp-checkpoints-host]");
+  if (checkpointsPanelEl) {
+    checkpointsPanelEl.classList.remove("hidden");
+    checkpointsHost.appendChild(checkpointsPanelEl);
+  }
 
   const workspaceTree = createWorkspaceSidebar({
     rootEl: filesTreeHost,
@@ -177,8 +210,9 @@ export function createCodexInspector({
   });
 
   function setTab(nextTab) {
-    const normalized =
-      nextTab === "files" || nextTab === "session" ? nextTab : "diff";
+    const normalized = ["files", "checks", "checkpoints", "session"].includes(nextTab)
+      ? nextTab
+      : "diff";
     activeTab = normalized;
     for (const btn of tabBtns) {
       const active = btn.dataset.inspTab === normalized;
@@ -188,6 +222,8 @@ export function createCodexInspector({
     for (const panel of panels) {
       panel.classList.toggle("hidden", panel.dataset.inspPanel !== normalized);
     }
+    if (normalized === "checks") onChecksOpen?.();
+    if (normalized === "checkpoints") onCheckpointsOpen?.();
     onTabChange?.(normalized);
   }
 
@@ -246,6 +282,7 @@ export function createCodexInspector({
     }
 
     diffReviewBtn.classList.toggle("hidden", !gitSummary.isRepo || count === 0);
+    diffCommitBtn?.classList.toggle("hidden", !gitSummary.isRepo || count === 0);
 
     if (gitLoading && !gitSummary.files.length) {
       diffContentEl.innerHTML = `<div class="inspector-empty"><div class="inspector-empty-title">正在检查 Git 状态…</div></div>`;
@@ -516,9 +553,26 @@ export function createCodexInspector({
     previewBodyEl.replaceChildren(codeWrap);
   }
 
+  async function openFile(rel, line = 0) {
+    setTab("files");
+    await openFilePreview({ name: String(rel).split("/").pop() || rel }, rel);
+    previewFile.line = Number(line) || 0;
+    if (previewFile.line > 0) {
+      requestAnimationFrame(() => {
+        const target = previewBodyEl.querySelector(
+          `.file-preview-lines-wrap .diff-line:nth-child(${previewFile.line})`
+        );
+        if (target) {
+          target.classList.add("is-line-target");
+          target.scrollIntoView({ block: "center" });
+        }
+      });
+    }
+  }
+
   async function openFilePreview(entry, rel) {
     const token = ++previewToken;
-    previewFile = { rel: rel || entry.name, loading: true, data: null, error: "" };
+    previewFile = { rel: rel || entry.name, loading: true, data: null, error: "", line: 0 };
     renderFilePreview();
     try {
       const data = await invoke("workspace_read_file", {
@@ -559,7 +613,11 @@ export function createCodexInspector({
   }
   closeBtn.addEventListener("click", () => onClose?.());
   diffRefreshBtn.addEventListener("click", () => refreshGit({ silent: false }));
+  diffBranchChip.addEventListener("click", () =>
+    onBranchClick?.(diffBranchChip, gitSummary.branch || "")
+  );
   diffReviewBtn.addEventListener("click", () => onAskReviewChanges?.(gitSummary));
+  diffCommitBtn?.addEventListener("click", () => onCommit?.(gitSummary));
 
   previewInsertBtn.addEventListener("click", () => {
     if (previewFile?.rel) onInsertPath?.(previewFile.rel);
@@ -584,6 +642,7 @@ export function createCodexInspector({
     setRootDir,
     refreshGit,
     refreshFiles: () => workspaceTree.refresh(),
+    openFile,
     forgetRecentDir: (dir) => workspaceTree.forgetRecentDir(dir),
     getGitSummary: () => gitSummary,
     openFolderPicker: () => workspaceTree.openFolderPicker(),

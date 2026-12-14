@@ -5,7 +5,7 @@ import { buildToolDetails } from "./pi-diff.js";
 import { createCommandPalette } from "./pi-command-palette.js";
 import { createCodexSidebar } from "./codex-sidebar.js";
 import { createCodexInspector } from "./codex-inspector.js";
-import { closeAppContextMenu, isAppContextMenuOpen } from "./context-menu.js";
+import { closeAppContextMenu, isAppContextMenuOpen, openAppContextMenu } from "./context-menu.js";
 import { iconSvg } from "./icons.js";
 import { ACCENT_PRESETS, applyAccent, loadAccentPref, saveAccentPref } from "./accent.js";
 import { createFamilyMark } from "./family-mark.js";
@@ -14,6 +14,11 @@ import { createThinkingSlider } from "./thinking-slider.js";
 import { createToastHost } from "./toast.js";
 import { createModelPickerModal } from "./model-picker.js";
 import { createGlobalCommandModal } from "./command-modal.js";
+import { createSecurityCenter } from "./security-center.js";
+import { createChecksPanel } from "./checks-panel.js";
+import { createCheckpointsPanel } from "./checkpoints-panel.js";
+import { createQuickOpen } from "./quick-open.js";
+import { createGitCommitDialog } from "./git-commit.js";
 
 // ---------------------------------------------------------------------------
 // Tauri Bridge (safe dynamic access)
@@ -126,7 +131,7 @@ let currentPage = "chat"; // "chat" | "skills" | "settings"
 let lastSettingsPanel = "appearance";
 let sidebarOpen = true;
 let inspectorOpen = false;
-let inspectorTab = "diff"; // "diff" | "files" | "session"
+let inspectorTab = "diff"; // "diff" | "files" | "checks" | "checkpoints" | "session"
 let historyOpen = false;
 let codexSidebar = null;
 let codexInspector = null;
@@ -134,6 +139,12 @@ let gitSummaryState = null;
 let gitRefreshTimer = null;
 let skillsFilter = "all";
 let skillsQuery = "";
+let securityCenter = null;
+let checksPanel = null;
+let checkpointsPanel = null;
+let checkpointWarned = false;
+let quickOpen = null;
+let gitCommitDialog = null;
 let threadTitleInput = null;
 let stickToBottom = true;
 let threadTitleFallback = "";
@@ -234,6 +245,10 @@ const inputEl = document.getElementById("input");
 const attachBtn = document.getElementById("attach-btn");
 const mentionFileBtn = document.getElementById("mention-file-btn");
 const queueModeBtn = document.getElementById("queue-mode-btn");
+const planTabBtn = document.getElementById("plan-tab-btn");
+const planBanner = document.getElementById("plan-banner");
+const planApproveBtn = document.getElementById("plan-approve");
+const planDismissBtn = document.getElementById("plan-dismiss");
 const queueModeLabel = document.getElementById("queue-mode-label");
 const ctxBarProjectBtn = document.getElementById("ctx-bar-project");
 const ctxBarProjectName = document.getElementById("ctx-bar-project-name");
@@ -304,6 +319,8 @@ const confirmOkBtn = document.getElementById("confirm-ok");
 
 const modelPickerModalEl = document.getElementById("model-picker-modal");
 const globalCommandModalEl = document.getElementById("global-command-modal");
+const quickOpenModalEl = document.getElementById("quick-open-modal");
+const gitCommitModalEl = document.getElementById("git-commit-modal");
 
 // ---------------------------------------------------------------------------
 // Core Utilities & Clipboard
@@ -816,6 +833,7 @@ function setPage(page) {
     renderAccentPicker(loadAccentPref());
     applyFontPx(loadFontPx());
     renderPiSettings();
+    securityCenter?.loadAll();
   } else if (target === "skills") {
     renderSkillsPage();
     if (!piCommands.length && pi.connected && !piCommandsLoading) {
@@ -828,7 +846,7 @@ function setPage(page) {
 }
 
 function activateSettingsPanel(panel) {
-  if (!["appearance", "pi", "backends", "about"].includes(panel)) {
+  if (!["appearance", "pi", "security", "verification", "backends", "about"].includes(panel)) {
     panel = "appearance";
   }
   lastSettingsPanel = panel;
@@ -843,6 +861,9 @@ function activateSettingsPanel(panel) {
   }
   if (panel === "appearance") {
     requestAnimationFrame(() => renderThemeSegmented(currentTheme()));
+  }
+  if (panel === "security" || panel === "verification") {
+    securityCenter?.loadAll();
   }
 }
 
@@ -971,6 +992,7 @@ function makeTabId() {
 function createTabRecord({
   id,
   title,
+  kind,
   customTitle,
   sessionFile,
   sessionName,
@@ -978,11 +1000,13 @@ function createTabRecord({
   cwd,
   model,
   thinking,
+  planText,
   updatedAt,
 } = {}) {
   return {
     id: id || makeTabId(),
     title: title || "",
+    kind: kind === "plan" ? "plan" : "chat",
     customTitle: customTitle || "",
     sessionName: sessionName || "",
     titleFallback: titleFallback || "",
@@ -990,6 +1014,7 @@ function createTabRecord({
     cwd: normalizeDirPath(cwd || ""),
     model: model || "",
     thinking: thinking === undefined ? "" : thinking,
+    planText: planText || "",
     updatedAt: updatedAt || Math.floor(Date.now() / 1000),
     runtime: null,
     activeRun: false,
@@ -1133,6 +1158,7 @@ function persistTabs() {
         tabs: piTabs.map((tab) => ({
           id: tab.id,
           title: tab.title,
+          kind: tab.kind,
           customTitle: tab.customTitle,
           sessionFile: tab.sessionFile,
           sessionName: tab.sessionName,
@@ -1140,6 +1166,7 @@ function persistTabs() {
           cwd: tab.cwd,
           model: tab.model,
           thinking: tab.thinking,
+          planText: tab.planText,
           updatedAt: tab.updatedAt,
         })),
       })
@@ -1493,7 +1520,14 @@ async function switchTab(id, { force = false } = {}) {
   }
 }
 
-async function createAgentTab({ cwd = null, sessionFile = "", sessionName = "", titleFallback = "" } = {}) {
+async function createAgentTab({
+  cwd = null,
+  sessionFile = "",
+  sessionName = "",
+  titleFallback = "",
+  kind = "chat",
+  title = "",
+} = {}) {
   if (pi.connecting) {
     toast("内置引擎初始化中，请稍候。", "warning");
     return null;
@@ -1501,7 +1535,8 @@ async function createAgentTab({ cwd = null, sessionFile = "", sessionName = "", 
   const dir = normalizeDirPath(cwd || piSettings.cwd || resolvedDefaultDir || "");
   if (dir) rememberPinnedProject(dir);
   const tab = createTabRecord({
-    title: `线程 ${piTabs.length + 1}`,
+    title: title || `线程 ${piTabs.length + 1}`,
+    kind,
     cwd: dir,
     sessionFile,
     sessionName,
@@ -1538,6 +1573,72 @@ async function createThreadInProject(dir) {
   }
 
   await createAgentTab({ cwd: targetDir });
+}
+
+function updatePlanChrome() {
+  const tab = activeTab();
+  const isPlan = tab?.kind === "plan";
+  planBanner?.classList.toggle("hidden", !isPlan);
+  planTabBtn?.classList.toggle("is-active", isPlan);
+  if (planApproveBtn) planApproveBtn.disabled = !isPlan;
+}
+
+async function startPlanTab() {
+  if (streaming || piRun.active) {
+    toast("请先停止当前回答，再创建计划。", "warning");
+    return;
+  }
+  if (activeTab()?.kind === "plan") {
+    typedInput.focus();
+    return;
+  }
+  const tab = await createAgentTab({ kind: "plan", title: "计划" });
+  if (tab) {
+    updatePlanChrome();
+    toast("计划模式：只读工具，先给出方案", "success", 2400);
+    typedInput.focus();
+  }
+}
+
+async function exitPlanTab() {
+  const tab = activeTab();
+  if (!tab || tab.kind !== "plan") return;
+  if (streaming || piRun.active) {
+    toast("请先停止当前回答。", "warning");
+    return;
+  }
+  tab.kind = "chat";
+  tab.title = tab.customTitle || "线程";
+  persistTabs();
+  updatePlanChrome();
+  await connectPi({ restart: true, restoreHistory: true });
+  toast("已退出计划模式，恢复完整工具", "success", 2200);
+}
+
+function lastPlanText() {
+  const nodes = chatInner?.querySelectorAll(".msg-assistant .msg-assistant-body");
+  const last = nodes?.[nodes.length - 1];
+  return (last?.innerText || "").trim();
+}
+
+async function approvePlan() {
+  const plan = lastPlanText();
+  if (!plan) {
+    toast("还没有可批准的计划，请先生成计划内容。", "warning");
+    return;
+  }
+  const planTab = activeTab();
+  planTab.planText = plan;
+  persistTabs();
+  const cwd = effectiveTabCwd(planTab);
+  const tab = await createAgentTab({ kind: "chat", title: "执行计划", cwd });
+  if (!tab) return;
+  typedInput.setValue(
+    `请严格按下面的计划执行。每完成一步说明结果；遇到与计划不符的情况先停下来说明。\n\n${plan}`
+  );
+  updateSendEnabled();
+  typedInput.focus();
+  toast("计划已批准，发送后开始执行", "success", 2400);
 }
 
 async function openSessionFromSidebar(session, { inNewTab = false } = {}) {
@@ -2135,7 +2236,7 @@ function toggleSidebar() {
 }
 
 function openInspector(tab) {
-  if (tab === "diff" || tab === "files" || tab === "session") {
+  if (["diff", "files", "checks", "checkpoints", "session"].includes(tab)) {
     inspectorTab = tab;
     codexInspector?.setTab(tab);
   }
@@ -2147,6 +2248,10 @@ function openInspector(tab) {
     refreshSessionDrawer();
   } else if (inspectorTab === "files") {
     codexInspector?.refreshFiles();
+  } else if (inspectorTab === "checks") {
+    checksPanel?.refresh();
+  } else if (inspectorTab === "checkpoints") {
+    checkpointsPanel?.refresh();
   } else {
     codexInspector?.refreshGit({ silent: true });
   }
@@ -2241,6 +2346,46 @@ function updateGitChrome(summary) {
   }
 }
 
+async function showBranchMenu(anchorEl) {
+  const dir = effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir;
+  if (!dir) return;
+  try {
+    const branches = await invoke("git_branches", { root: dir });
+    const items = branches.map((branch) => ({
+      icon: branch.current ? "check" : "gitBranch",
+      label: branch.current ? `${branch.name}（当前）` : branch.name,
+      disabled: branch.current,
+      run: async () => {
+        try {
+          await invoke("git_checkout", {
+            root: dir,
+            branch: branch.name,
+            create: false,
+          });
+          toast(`已切换到分支 ${branch.name}`, "success", 2000);
+          codexInspector?.refreshGit({ silent: false });
+          codexInspector?.refreshFiles();
+          checkpointsPanel?.refresh();
+        } catch (error) {
+          toast(`切换分支失败：${errorText(error)}`, "error", 3600);
+        }
+      },
+    }));
+    if (!items.length) {
+      toast("没有可切换的分支", "info");
+      return;
+    }
+    items.push({ separator: true }, {
+      icon: "refresh",
+      label: "刷新分支",
+      run: () => codexInspector?.refreshGit({ silent: false }),
+    });
+    openAppContextMenu({ anchorEl, items });
+  } catch (error) {
+    toast(`读取分支失败：${errorText(error)}`, "error");
+  }
+}
+
 function scheduleGitRefresh() {
   clearTimeout(gitRefreshTimer);
   gitRefreshTimer = setTimeout(() => {
@@ -2287,6 +2432,7 @@ async function setWorkspaceDir(newDir, { restart = true } = {}) {
     if (tab && !tab.cwd) tab.cwd = normalizeDirPath(resolvedDir);
     await codexInspector?.setRootDir(resolvedDir);
     updateWorkspaceChrome(resolvedDir);
+    securityCenter?.loadChecks();
   }
 
   if (restart && target !== previous) {
@@ -2409,6 +2555,12 @@ function initCodexShell() {
       rootEl: codexInspectorEl,
       invoke,
       sessionPanelEl: sessionInspectorMount,
+      checksPanelEl: checksPanel?.rootEl,
+      checkpointsPanelEl: checkpointsPanel?.rootEl,
+      onChecksOpen: () => checksPanel?.refresh(),
+      onCheckpointsOpen: () => checkpointsPanel?.refresh(),
+      onCommit: (summary) => gitCommitDialog?.open(summary),
+      onBranchClick: (anchorEl) => showBranchMenu(anchorEl),
       onClose: () => closeInspector(),
       onTabChange: (tab) => {
         inspectorTab = tab;
@@ -3160,8 +3312,9 @@ function updateComposerControls() {
 
   attachments.setEnabled(true);
   renderPiStats();
+  updatePlanChrome();
   updateSendEnabled();
-}
+ }
 
 function setSendStop() {
   sendBtn.disabled = false;
@@ -3558,6 +3711,8 @@ async function connectPi(
     const tab = activeTab();
     if (!tab) return false;
     piSettings.sessionFile = tab.sessionFile || "";
+    const readOnlyTools =
+      tab.kind === "plan" || securityCenter?.getMode() === "read-only";
     const resumeSession = !!(piSettings.resume && piSettings.sessionFile);
     pi.connecting = true;
     pi.stderr = "";
@@ -3585,6 +3740,7 @@ async function connectPi(
               ? piSettings.sessionFile
               : null,
           approveProject: !!piSettings.approveProject,
+          tools: readOnlyTools ? "read,grep,find,ls" : null,
         },
       });
       const status = await invoke("pi_status", {
@@ -4917,7 +5073,25 @@ async function sendPi() {
     if (activeStateModelKey !== piSettings.model) {
       await applyPiModel(piSettings.model, { silent: true });
     }
-
+ 
+    const checkpointRoot = effectiveTabCwd(activeTab());
+    if (checkpointRoot) {
+      try {
+        await invoke("checkpoint_create", {
+          root: checkpointRoot,
+          tabId: CURRENT_TAB_ID,
+          reason: "before_prompt",
+          label: "发送前",
+        });
+        checkpointsPanel?.refresh();
+      } catch (error) {
+        if (!checkpointWarned) {
+          checkpointWarned = true;
+          toast(`检查点创建失败：${errorText(error)}`, "warning", 3600);
+        }
+      }
+    }
+ 
     setPiRunStatus("正在思考…");
     const response = await invoke("pi_request", {
       tabId: CURRENT_TAB_ID,
@@ -5118,6 +5292,8 @@ function showNextPiUi() {
     return;
   }
   piUiActive = request;
+  const isPermission = /^需要授权/.test(request.title || "");
+  piUiModal.classList.toggle("is-permission", isPermission);
   piUiTitle.textContent = request.title || "Pi 请求";
   piUiMessage.textContent = request.message || "";
   piUiMessage.hidden = !request.message;
@@ -5139,6 +5315,7 @@ function showNextPiUi() {
       button.type = "button";
       button.className = "pi-ui-option";
       button.textContent = option;
+      if (option === "拒绝") button.classList.add("is-deny");
       button.addEventListener("click", () => respondPiUi({ value: option }));
       piUiOptions.appendChild(button);
     }
@@ -5289,6 +5466,7 @@ function handlePiEvent(record) {
       break;
     case "agent_settled":
       if (piRun.active || streaming) finishPiRun(!!record.aborted);
+      securityCenter?.maybeAutoRun();
       break;
     default:
       break;
@@ -5344,6 +5522,68 @@ function buildGlobalCommandItems() {
       keywords: "new chat thread 新建 线程",
       shortcut: "⌘N",
       run: () => startNewChat(),
+    },
+    {
+      group: "快捷操作",
+      icon: "search",
+      label: "快速打开文件",
+      subtitle: "按路径模糊搜索并引用 @文件",
+      keywords: "quick open file 快速打开 文件 搜索",
+      shortcut: "⌘P",
+      run: () => quickOpen?.open("files"),
+    },
+    {
+      group: "快捷操作",
+      icon: "code",
+      label: "搜索工作区内容",
+      subtitle: "全文搜索并插入引用",
+      keywords: "grep search text 搜索 内容 全文",
+      shortcut: "⌘⇧F",
+      run: () => quickOpen?.open("text"),
+    },
+    {
+      group: "快捷操作",
+      icon: "check",
+      label: "运行验证检查",
+      subtitle: "测试、类型检查与 Lint",
+      keywords: "checks test lint typecheck 检查 测试 验证",
+      run: () => {
+        setPage("chat");
+        openInspector("checks");
+        securityCenter?.runChecks();
+      },
+    },
+    {
+      group: "快捷操作",
+      icon: "gitBranch",
+      label: "提交 Git 变更…",
+      subtitle: "选择文件并写提交信息",
+      keywords: "git commit 提交 变更",
+      run: () => {
+        setPage("chat");
+        openInspector("diff");
+        setTimeout(() => {
+          gitCommitDialog?.open(codexInspector?.getGitSummary?.());
+        }, 180);
+      },
+    },
+    {
+      group: "快捷操作",
+      icon: "restore",
+      label: "查看检查点与回滚",
+      keywords: "checkpoint restore undo 检查点 回滚 撤销",
+      run: () => {
+        setPage("chat");
+        openInspector("checkpoints");
+      },
+    },
+    {
+      group: "快捷操作",
+      icon: "spark",
+      label: "新建计划标签",
+      subtitle: "只读工具，先对齐方案",
+      keywords: "plan plan mode 计划 方案",
+      run: () => startPlanTab(),
     },
     {
       group: "快捷操作",
@@ -5648,6 +5888,9 @@ mentionFileBtn?.addEventListener("click", () => {
   setPage("chat");
   openInspector("files");
 });
+planTabBtn?.addEventListener("click", startPlanTab);
+planApproveBtn?.addEventListener("click", approvePlan);
+planDismissBtn?.addEventListener("click", exitPlanTab);
 ctxBarProjectBtn?.addEventListener("click", () => toggleWorkspaceMenu());
 ctxBarBranchBtn?.addEventListener("click", () => {
   setPage("chat");
@@ -5832,9 +6075,10 @@ piUiEditor?.addEventListener("keydown", (e) => {
 
 // Global Keyboard Shortcuts
 document.addEventListener("keydown", (e) => {
-  if (e.isComposing) return;
-
-  if (e.key === "Escape") {
+   if (e.isComposing) return;
+   if (quickOpen?.isOpen()) return;
+ 
+   if (e.key === "Escape") {
     closeAllTopbarMenus();
     if (isAppContextMenuOpen()) {
       e.preventDefault();
@@ -5900,7 +6144,19 @@ document.addEventListener("keydown", (e) => {
   }
 
   if (globalCommandModal.isOpen()) return;
-
+ 
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === "p" || e.key === "P")) {
+    e.preventDefault();
+    quickOpen?.open("files");
+    return;
+  }
+ 
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === "F" || e.key === "f")) {
+    e.preventDefault();
+    quickOpen?.open("text");
+    return;
+  }
+ 
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === "b" || e.key === "B")) {
     e.preventDefault();
     toggleSidebar();
@@ -5969,15 +6225,74 @@ async function bootstrap() {
     const savedInspOpen = localStorage.getItem(INSPECTOR_OPEN_KEY);
     inspectorOpen = savedInspOpen === "true";
     const savedInspTab = localStorage.getItem(INSPECTOR_TAB_KEY);
-    inspectorTab =
-      savedInspTab === "files" || savedInspTab === "session" ? savedInspTab : "diff";
+    inspectorTab = ["files", "checks", "checkpoints", "session"].includes(savedInspTab)
+      ? savedInspTab
+      : "diff";
   } catch (_) {
     sidebarOpen = true;
     inspectorOpen = false;
     inspectorTab = "diff";
   }
 
+  securityCenter = createSecurityCenter({
+    invoke,
+    toast,
+    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    onChecksUpdate: () => checksPanel?.refresh(),
+    onModeChange: async () => {
+      if (pi.connected) await connectPi({ restart: true, restoreHistory: true });
+    },
+  });
+  checksPanel = createChecksPanel({
+    securityCenter,
+    onOpenSettings: () => openSettings("verification"),
+    onSendToAgent: (text) => {
+      if (!text) return;
+      setPage("chat");
+      typedInput.setValue(text);
+      typedInput.focus();
+      updateSendEnabled();
+    },
+  });
+  gitCommitDialog = createGitCommitDialog({
+    rootEl: gitCommitModalEl,
+    invoke,
+    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    onCommitted: () => {
+      codexInspector?.refreshGit({ silent: true });
+      codexInspector?.refreshFiles();
+      checkpointsPanel?.refresh();
+      securityCenter?.loadChecks();
+    },
+    onToast: toast,
+  });
+  quickOpen = createQuickOpen({
+    rootEl: quickOpenModalEl,
+    invoke,
+    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    onInsertPath: (rel) => insertWorkspacePath(rel),
+    onOpenFile: (rel, line) => {
+      setPage("chat");
+      openInspector("files");
+      codexInspector?.openFile?.(rel, line);
+    },
+    onToast: toast,
+  });
+  checkpointsPanel = createCheckpointsPanel({
+    invoke,
+    toast,
+    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    getTabId: () => activeTabId,
+    requestConfirm: openConfirmModal,
+    isBusy: () => !!(streaming || piRun.active),
+    onRestored: () => {
+      codexInspector?.refreshGit({ silent: true });
+      codexInspector?.refreshFiles();
+      securityCenter?.loadChecks();
+    },
+  });
   initCodexShell();
+  securityCenter.loadAll();
   syncSidebarUi();
   renderBackendList();
   renderPiSettings();
@@ -5999,6 +6314,7 @@ async function bootstrap() {
     }
     updateWorkspaceChrome(initialDir);
     codexInspector?.setRootDir(initialDir).catch(() => {});
+    securityCenter?.loadChecks();
   }
 
   // Populate sidebar history immediately without waiting for Pi RPC

@@ -1,6 +1,11 @@
+mod checkpoint;
+mod checks;
+mod git_ops;
 mod pi;
 mod pi_models;
 mod pi_sessions;
+mod policy;
+mod search;
 mod workspace;
 
 use tauri::Manager;
@@ -32,10 +37,30 @@ pub fn run() {
             workspace::workspace_list_dir,
             workspace::workspace_pick_folder,
             workspace::workspace_git_summary,
-            workspace::workspace_git_diff,
-            workspace::workspace_read_file,
-            workspace::workspace_open_external
-        ])
+             workspace::workspace_git_diff,
+             workspace::workspace_read_file,
+             workspace::workspace_open_external,
+             policy::policy_get,
+             policy::policy_set,
+             policy::policy_audit_append,
+             policy::policy_audit_list,
+             policy::policy_audit_clear,
+             checkpoint::checkpoint_create,
+             checkpoint::checkpoint_list,
+             checkpoint::checkpoint_restore,
+             checkpoint::checkpoint_diff,
+            checks::checks_get,
+            checks::checks_detect,
+            checks::checks_save,
+            checks::checks_run,
+            search::search_files,
+            search::search_text,
+            git_ops::git_stage,
+            git_ops::git_unstage,
+            git_ops::git_commit,
+            git_ops::git_branches,
+            git_ops::git_checkout
+         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

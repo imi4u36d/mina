@@ -258,6 +258,16 @@
                         </div>
                       </div>
 
+                      <div class="plan-banner hidden" id="plan-banner">
+                        <div class="plan-banner-main">
+                          <span class="plan-badge">计划模式</span>
+                          <span class="plan-banner-hint">只读工具 · 先对齐方案，不会修改文件</span>
+                        </div>
+                        <div class="plan-banner-actions">
+                          <button class="btn btn-xs" id="plan-dismiss" type="button">退出</button>
+                          <button class="btn btn-xs btn-primary" id="plan-approve" type="button">批准并执行</button>
+                        </div>
+                      </div>
                       <div class="composer-body">
                         <div class="attachment-strip" id="attachment-strip" hidden></div>
                         <div class="composer-field" id="composer-field">
@@ -300,7 +310,17 @@
                               <path d="M15.6 8.4v4.4a2.2 2.2 0 0 0 4.4 0V12a8 8 0 1 0-3.2 6.4" />
                             </svg>
                           </button>
-
+ 
+                          <button
+                            class="composer-queue-btn tactile plan-tab-btn"
+                            id="plan-tab-btn"
+                            type="button"
+                            title="新建计划标签：只读工具，先给方案"
+                            aria-label="新建计划标签"
+                          >
+                            <span>计划</span>
+                          </button>
+ 
                           <button
                             class="composer-queue-btn tactile hidden"
                             id="queue-mode-btn"
@@ -451,6 +471,38 @@
                         <path d="m7 9 3 3-3 3M12.5 15H17" />
                       </svg>
                       <span>内置 Pi</span>
+                    </button>
+                    <button
+                      class="settings-nav-item tactile"
+                      id="tab-security"
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                      aria-controls="panel-security"
+                      data-panel="security"
+                      tabindex="-1"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 3.5 19 6v5.5c0 4.2-2.8 7.4-7 9-4.2-1.6-7-4.8-7-9V6l7-2.5Z" />
+                        <path d="m9.2 12 1.9 1.9 4-4" />
+                      </svg>
+                      <span>安全</span>
+                    </button>
+                    <button
+                      class="settings-nav-item tactile"
+                      id="tab-verification"
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                      aria-controls="panel-verification"
+                      data-panel="verification"
+                      tabindex="-1"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M8 5.5h8M8 9.5h8M7 3.5h10a2 2 0 0 1 2 2v15l-7-3.2-7 3.2v-15a2 2 0 0 1 2-2Z" />
+                        <path d="m9.3 13.7 1.8 1.8 3.7-3.8" />
+                      </svg>
+                      <span>验证</span>
                     </button>
                     <button
                       class="settings-nav-item tactile"
@@ -669,6 +721,125 @@
                       </div>
                     </section>
 
+                    <!-- Security -->
+                    <section class="settings-panel animate-page-enter hidden" id="panel-security" role="tabpanel" aria-labelledby="tab-security" data-panel="security">
+                      <div class="settings-divide">
+                        <div class="settings-section-block">
+                          <div class="section-head">
+                            <h3>权限模式</h3>
+                            <p>决定 Agent 执行工具前需要多少确认。规则由本地确定性策略判断，不依赖模型。</p>
+                          </div>
+                          <div class="setting-row">
+                            <div class="setting-row-main">
+                              <span class="setting-row-title">运行模式</span>
+                              <span class="setting-row-hint" id="policy-mode-hint">工作区编辑自动允许，高风险操作需要确认</span>
+                            </div>
+                            <select class="field-select policy-mode-select" id="policy-mode">
+                              <option value="read-only">只读</option>
+                              <option value="standard">标准</option>
+                              <option value="auto">自动编辑</option>
+                              <option value="full">全自动</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div class="settings-section-block">
+                          <div class="section-head section-head-row">
+                            <div>
+                              <h3>策略规则</h3>
+                              <p>按工具、命令或路径匹配；拒绝优先于询问，询问优先于允许。</p>
+                            </div>
+                            <span class="policy-count num" id="policy-rule-count">0 条</span>
+                          </div>
+                          <div class="policy-rules" id="policy-rules"></div>
+                          <form class="policy-rule-form" id="policy-rule-form">
+                            <select class="field-select" id="policy-rule-tool" aria-label="规则工具">
+                              <option value="*">所有工具</option>
+                              <option value="bash">bash</option>
+                              <option value="write">write</option>
+                              <option value="edit">edit</option>
+                              <option value="read">read</option>
+                              <option value="grep">grep</option>
+                              <option value="find">find</option>
+                              <option value="mcp__*">MCP 工具</option>
+                            </select>
+                            <input class="field-input" id="policy-rule-pattern" placeholder="匹配内容（正则），例如 npm test" autocomplete="off" spellcheck="false" aria-label="规则匹配内容" />
+                            <select class="field-select" id="policy-rule-decision" aria-label="规则决定">
+                              <option value="allow">允许</option>
+                              <option value="ask">询问</option>
+                              <option value="deny">拒绝</option>
+                            </select>
+                            <button class="btn btn-sm" id="policy-rule-add" type="submit">添加</button>
+                          </form>
+                          <p class="form-error" id="policy-rule-error" role="alert" hidden>请填写匹配内容。</p>
+                        </div>
+
+                        <div class="settings-section-block">
+                          <div class="section-head section-head-row">
+                            <div>
+                              <h3>审计日志</h3>
+                              <p>记录最近的工具调用、风险级别与授权决定，只保存在本机。</p>
+                            </div>
+                            <div class="settings-actions">
+                              <button class="btn btn-xs" id="policy-audit-refresh" type="button">刷新</button>
+                              <button class="btn btn-xs btn-danger-ghost" id="policy-audit-clear" type="button">清空</button>
+                            </div>
+                          </div>
+                          <div class="policy-audit-list" id="policy-audit-list"></div>
+                        </div>
+                      </div>
+                    </section>
+
+                    <!-- Verification -->
+                    <section class="settings-panel animate-page-enter hidden" id="panel-verification" role="tabpanel" aria-labelledby="tab-verification" data-panel="verification">
+                      <div class="settings-divide">
+                        <div class="settings-section-block">
+                          <div class="section-head section-head-row">
+                            <div>
+                              <h3>检查命令</h3>
+                              <p>测试、类型检查与 Lint 会作为“完成”的证据；配置保存在项目 <code>.mina/checks.json</code>。</p>
+                            </div>
+                            <button class="btn btn-xs" id="checks-detect-btn" type="button">自动探测</button>
+                          </div>
+                          <div class="checks-config-list" id="checks-config-list"></div>
+                          <form class="check-add-form" id="check-add-form">
+                            <input class="field-input" id="check-name" placeholder="名称，例如 类型检查" autocomplete="off" />
+                            <input class="field-input" id="check-command" placeholder="命令，例如 npm run typecheck" autocomplete="off" />
+                            <button class="btn btn-sm" id="check-add-btn" type="submit">添加</button>
+                          </form>
+                          <p class="form-error" id="check-form-error" role="alert" hidden>名称和命令都不能为空。</p>
+                        </div>
+
+                        <div class="settings-section-block">
+                          <div class="setting-row">
+                            <div class="setting-row-main">
+                              <span class="setting-row-title">自动运行</span>
+                              <span class="setting-row-hint">Agent 每轮结束后自动运行选中的检查</span>
+                            </div>
+                            <label class="switch">
+                              <input type="checkbox" id="checks-auto-run" />
+                              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                            </label>
+                          </div>
+                          <div class="setting-row">
+                            <div class="setting-row-main">
+                              <span class="setting-row-title">完成门禁</span>
+                              <span class="setting-row-hint">检查失败时本轮标记为“未验证”，不显示完成状态</span>
+                            </div>
+                            <label class="switch">
+                              <input type="checkbox" id="checks-done-gate" />
+                              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                            </label>
+                          </div>
+                          <div class="settings-actions">
+                            <button class="btn btn-sm btn-primary" id="checks-save-btn" type="button">保存检查配置</button>
+                            <button class="btn btn-sm" id="checks-run-btn" type="button">立即运行</button>
+                          </div>
+                          <div class="checks-settings-status" id="checks-settings-status"></div>
+                        </div>
+                      </div>
+                    </section>
+
                     <!-- About -->
                     <section class="settings-panel animate-page-enter hidden" id="panel-about" role="tabpanel" aria-labelledby="tab-about" data-panel="about">
                       <div class="about-hero">
@@ -868,5 +1039,11 @@
 
     <!-- Global ⌘K Command Palette Modal -->
     <div class="modal-root hidden" id="global-command-modal"></div>
+
+    <!-- Quick open / project search -->
+    <div class="modal-root hidden" id="quick-open-modal"></div>
+
+    <!-- Git commit dialog -->
+    <div class="modal-root hidden" id="git-commit-modal"></div>
   </body>
 </html>
