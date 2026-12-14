@@ -110,3 +110,19 @@ mod tests {
         assert!(validate_config(&json!([])).is_err());
     }
 }
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+
+    #[test]
+    fn writes_and_reads_mcp_config() {
+        let root = std::env::temp_dir().join(format!("mina-mcp-test-{}", std::process::id()));
+        let path = root.join("mcp.json");
+        let config = json!({ "mcpServers": { "demo": { "command": "echo" } } });
+        write_config(&path, &config).unwrap();
+        let read = read_config(&path);
+        assert_eq!(read, config);
+        let _ = fs::remove_dir_all(&root);
+    }
+}

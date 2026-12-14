@@ -182,3 +182,49 @@ pub fn git_push(root: String) -> Result<String, String> {
     let root = resolve_root(&root)?;
     git(&root, &["push"])
 }
+
+#[cfg(test)]
+mod commit_tests {
+    use super::*;
+
+    fn run(root: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {:?}", args);
+    }
+
+    #[test]
+    fn commits_only_selected_paths() {
+        let root = std::env::temp_dir().join(format!("mina-git-commit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        run(&root, &["init", "-q"]);
+        run(&root, &["config", "user.name", "mina"]);
+        run(&root, &["config", "user.email", "mina@localhost"]);
+        fs::write(root.join("base.txt"), "base\n").unwrap();
+        run(&root, &["add", "base.txt"]);
+        run(&root, &["commit", "-q", "-m", "init"]);
+
+        fs::write(root.join("a.txt"), "a\n").unwrap();
+        fs::write(root.join("b.txt"), "b\n").unwrap();
+        let result = git_commit(
+            root.to_string_lossy().into_owned(),
+            "only a".into(),
+            vec!["a.txt".into()],
+        )
+        .unwrap();
+        assert!(!result.short_sha.is_empty());
+        let names = Command::new("git")
+            .args(["show", "--pretty=", "--name-only", "HEAD"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let names = String::from_utf8_lossy(&names.stdout);
+        assert!(names.contains("a.txt"));
+        assert!(!names.contains("b.txt"));
+        let _ = fs::remove_dir_all(&root);
+    }
+}

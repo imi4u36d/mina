@@ -1697,7 +1697,8 @@ async function approvePlan() {
   );
   updateSendEnabled();
   typedInput.focus();
-  toast("计划已批准，发送后开始执行", "success", 2400);
+  toast("计划已批准，开始执行", "success", 2400);
+  await sendPi();
 }
 
 async function openSessionFromSidebar(session, { inNewTab = false } = {}) {
