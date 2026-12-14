@@ -506,6 +506,22 @@
                     </button>
                     <button
                       class="settings-nav-item tactile"
+                      id="tab-extensions"
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                      aria-controls="panel-extensions"
+                      data-panel="extensions"
+                      tabindex="-1"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M8.5 4.5h7v3a2 2 0 1 0 0 4v3h-3a2 2 0 1 1-4 0h-3v-3a2 2 0 1 0 0-4v-3Z" />
+                        <path d="M15.5 14.5h3v5h-7v-3" />
+                      </svg>
+                      <span>扩展</span>
+                    </button>
+                    <button
+                      class="settings-nav-item tactile"
                       id="tab-backends"
                       type="button"
                       role="tab"
@@ -677,6 +693,17 @@
                             <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
                           </label>
                         </div>
+ 
+                        <div class="setting-row">
+                          <div class="setting-row-main">
+                            <span class="setting-row-title">会话预算上限</span>
+                            <span class="setting-row-hint">达到上限后发送前会再次确认；0 表示不限制</span>
+                          </div>
+                          <div class="budget-input-wrap">
+                            <span class="budget-currency">$</span>
+                            <input class="field-input num" id="pi-budget" type="number" min="0" step="0.01" value="0" aria-label="会话预算上限（美元）" />
+                          </div>
+                        </div>
                       </div>
                     </section>
 
@@ -840,17 +867,74 @@
                       </div>
                     </section>
 
-                    <!-- About -->
-                    <section class="settings-panel animate-page-enter hidden" id="panel-about" role="tabpanel" aria-labelledby="tab-about" data-panel="about">
-                      <div class="about-hero">
-                        <img src="assets/app-icon.png" alt="mina" class="about-icon" draggable="false" />
-                        <div>
-                          <div class="about-name">mina</div>
-                          <div class="about-sub">内置 Pi Agent 的桌面 Coding Agent 客户端 · v0.1.0</div>
+                    <!-- Extensions -->
+                    <section class="settings-panel animate-page-enter hidden" id="panel-extensions" role="tabpanel" aria-labelledby="tab-extensions" data-panel="extensions">
+                      <div class="settings-divide">
+                        <div class="settings-section-block">
+                          <div class="section-head section-head-row">
+                            <div>
+                              <h3>MCP 服务</h3>
+                              <p>Pi 负责连接、OAuth 与工具暴露；这里直接编辑用户级和项目级配置。</p>
+                            </div>
+                            <span class="mcp-count num" id="mcp-count">0 个服务</span>
+                          </div>
+                          <div class="mcp-grid">
+                            <label class="mcp-config-block">
+                              <span class="mcp-config-head">
+                                <span>用户配置</span>
+                                <code id="mcp-user-path"></code>
+                              </span>
+                              <textarea class="field-textarea mcp-json" id="mcp-user-json" rows="9" spellcheck="false"></textarea>
+                              <button class="btn btn-xs" id="mcp-user-save" type="button">保存用户配置</button>
+                            </label>
+                            <label class="mcp-config-block">
+                              <span class="mcp-config-head">
+                                <span>项目配置</span>
+                                <code id="mcp-project-path"></code>
+                              </span>
+                              <textarea class="field-textarea mcp-json" id="mcp-project-json" rows="9" spellcheck="false"></textarea>
+                              <button class="btn btn-xs" id="mcp-project-save" type="button">保存项目配置</button>
+                            </label>
+                          </div>
+                          <div class="settings-actions">
+                            <button class="btn btn-sm" id="mcp-open-user" type="button">打开用户配置目录</button>
+                            <button class="btn btn-sm" id="mcp-restart" type="button">重启引擎应用</button>
+                          </div>
+                          <p class="form-error" id="mcp-error" role="alert" hidden></p>
+                        </div>
+
+                        <div class="settings-section-block">
+                          <div class="section-head">
+                            <h3>技能与命令</h3>
+                            <p>Pi 的 skills、prompt templates 与扩展命令统一在命令与技能页查看。</p>
+                          </div>
+                          <button class="btn btn-sm" id="open-skills-settings" type="button">打开命令与技能</button>
                         </div>
                       </div>
+                    </section>
 
-                      <div class="settings-divide">
+                    <!-- About -->
+                    <section class="settings-panel animate-page-enter hidden" id="panel-about" role="tabpanel" aria-labelledby="tab-about" data-panel="about">
+                     <div class="about-hero">
+                       <img src="assets/app-icon.png" alt="mina" class="about-icon" draggable="false" />
+                       <div>
+                         <div class="about-name">mina</div>
+                         <div class="about-sub">内置 Pi Agent 的桌面 Coding Agent 客户端 · v0.1.0</div>
+                       </div>
+                     </div>
+ 
+                     <div class="settings-section-block">
+                       <div class="section-head">
+                         <h3>诊断</h3>
+                         <p>复制版本、模型、策略与最近审计信息；诊断不会上传。</p>
+                       </div>
+                       <div class="settings-actions">
+                         <button class="btn btn-sm" id="diag-copy" type="button">复制诊断信息</button>
+                         <button class="btn btn-sm" id="diag-open" type="button">打开数据目录</button>
+                       </div>
+                     </div>
+ 
+                     <div class="settings-divide">
                         <div class="info-row">
                           <span>运行架构</span>
                           <span class="info-value">Tauri 2 + Pi Agent RPC</span>

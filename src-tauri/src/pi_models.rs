@@ -6,7 +6,7 @@
 
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -141,10 +141,8 @@ fn parse_model_ids(parsed: &Value) -> Option<Vec<String>> {
         arr
     } else if let Some(arr) = parsed.as_array() {
         arr
-    } else if let Some(arr) = parsed.get("models").and_then(Value::as_array) {
-        arr
     } else {
-        return None;
+        parsed.get("models").and_then(Value::as_array)?
     };
 
     let mut seen = HashSet::new();
@@ -181,8 +179,8 @@ async fn fetch_model_ids(client: &reqwest::Client, url: &str) -> Result<Vec<Stri
     if !status.is_success() {
         return Err(format!("服务返回 {status}"));
     }
-    let parsed: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("解析模型列表失败: {e}"))?;
+    let parsed: Value =
+        serde_json::from_str(&text).map_err(|e| format!("解析模型列表失败: {e}"))?;
     parse_model_ids(&parsed).ok_or_else(|| "响应缺少模型列表".to_string())
 }
 
@@ -194,25 +192,26 @@ async fn probe_backend_models(cfg: &BackendConfig) -> Result<Vec<String>, String
     let client = build_probe_client(cfg)?;
     let url = format!("{v1_base}/models");
     let primary = fetch_model_ids(&client, &url).await;
-    if let Ok(ref ids) = primary {
-        if !ids.is_empty() {
-            return primary;
-        }
+    if let Ok(ref ids) = primary
+        && !ids.is_empty()
+    {
+        return primary;
     }
 
     let trimmed = cfg.base_url.trim().trim_end_matches('/');
     if !trimmed.ends_with("/api/tags") {
-        let origin = if trimmed.len() >= 3 && trimmed[trimmed.len() - 3..].eq_ignore_ascii_case("/v1") {
-            &trimmed[..trimmed.len() - 3]
-        } else {
-            trimmed
-        };
+        let origin =
+            if trimmed.len() >= 3 && trimmed[trimmed.len() - 3..].eq_ignore_ascii_case("/v1") {
+                &trimmed[..trimmed.len() - 3]
+            } else {
+                trimmed
+            };
         if !origin.is_empty() {
             let tags_url = format!("{origin}/api/tags");
-            if let Ok(ids) = fetch_model_ids(&client, &tags_url).await {
-                if !ids.is_empty() {
-                    return Ok(ids);
-                }
+            if let Ok(ids) = fetch_model_ids(&client, &tags_url).await
+                && !ids.is_empty()
+            {
+                return Ok(ids);
             }
         }
     }
@@ -232,15 +231,11 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|e| format!("创建目录 {} 失败: {e}", parent.display()))?;
     }
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp_path = path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
     fs::write(&tmp_path, content)
         .map_err(|e| format!("写入临时文件 {} 失败: {e}", tmp_path.display()))?;
-    fs::rename(&tmp_path, path)
-        .map_err(|e| format!("保存文件 {} 失败: {e}", path.display()))?;
+    fs::rename(&tmp_path, path).map_err(|e| format!("保存文件 {} 失败: {e}", path.display()))?;
     Ok(())
 }
 
@@ -259,7 +254,8 @@ fn allocate_provider_key(
         "mina-local".to_string()
     };
 
-    if !existing_providers.contains_key(&base_candidate) && !taken_in_sync.contains(&base_candidate) {
+    if !existing_providers.contains_key(&base_candidate) && !taken_in_sync.contains(&base_candidate)
+    {
         return base_candidate;
     }
 
@@ -300,7 +296,12 @@ fn merge_into_agent_dir(
     let mut root_obj: Map<String, Value> = match prev_models_raw.as_deref() {
         Some(raw) if !raw.trim().is_empty() => match serde_json::from_str::<Value>(raw) {
             Ok(Value::Object(map)) => map,
-            _ => return Err(format!("无法解析现有 {}，请检查 JSON 语法", models_path.display())),
+            _ => {
+                return Err(format!(
+                    "无法解析现有 {}，请检查 JSON 语法",
+                    models_path.display()
+                ));
+            }
         },
         _ => {
             let mut map = Map::new();
@@ -317,7 +318,12 @@ fn merge_into_agent_dir(
     let mut providers_map: Map<String, Value> = match root_obj.remove("providers") {
         Some(Value::Object(map)) => map,
         Some(Value::Null) | None => Map::new(),
-        Some(_) => return Err(format!("{} 中的 providers 必须是 JSON 对象", models_path.display())),
+        Some(_) => {
+            return Err(format!(
+                "{} 中的 providers 必须是 JSON 对象",
+                models_path.display()
+            ));
+        }
     };
 
     let prev_managed = read_managed_manifest(&manifest_path);
@@ -441,8 +447,7 @@ fn merge_into_agent_dir(
 /// live models into `~/.pi/agent/models.json`.
 #[tauri::command]
 pub async fn sync_pi_backends(backends: Vec<BackendConfig>) -> Result<SyncBackendsResult, String> {
-    let dir = agent_dir()
-        .ok_or_else(|| "无法定位 Pi 配置目录（未找到主目录）".to_string())?;
+    let dir = agent_dir().ok_or_else(|| "无法定位 Pi 配置目录（未找到主目录）".to_string())?;
 
     let futures = backends.iter().map(|cfg| async move {
         let models = probe_backend_models(cfg).await;
@@ -469,11 +474,26 @@ mod tests {
 
     #[test]
     fn normalizes_v1_base_urls() {
-        assert_eq!(normalize_v1_base("http://127.0.0.1:1234"), "http://127.0.0.1:1234/v1");
-        assert_eq!(normalize_v1_base("http://127.0.0.1:1234/"), "http://127.0.0.1:1234/v1");
-        assert_eq!(normalize_v1_base("http://127.0.0.1:1234/v1"), "http://127.0.0.1:1234/v1");
-        assert_eq!(normalize_v1_base("http://127.0.0.1:1234/v1/"), "http://127.0.0.1:1234/v1");
-        assert_eq!(normalize_v1_base("  https://api.example.com/proxy/v1/  "), "https://api.example.com/proxy/v1");
+        assert_eq!(
+            normalize_v1_base("http://127.0.0.1:1234"),
+            "http://127.0.0.1:1234/v1"
+        );
+        assert_eq!(
+            normalize_v1_base("http://127.0.0.1:1234/"),
+            "http://127.0.0.1:1234/v1"
+        );
+        assert_eq!(
+            normalize_v1_base("http://127.0.0.1:1234/v1"),
+            "http://127.0.0.1:1234/v1"
+        );
+        assert_eq!(
+            normalize_v1_base("http://127.0.0.1:1234/v1/"),
+            "http://127.0.0.1:1234/v1"
+        );
+        assert_eq!(
+            normalize_v1_base("  https://api.example.com/proxy/v1/  "),
+            "https://api.example.com/proxy/v1"
+        );
     }
 
     #[test]
@@ -515,33 +535,53 @@ mod tests {
         let first = merge_into_agent_dir(
             &dir,
             &[
-                ProbedBackend { cfg: &b1, models: Ok(vec!["qwen3:8b".into()]) },
-                ProbedBackend { cfg: &b2, models: Ok(vec!["llama-3.2".into()]) },
+                ProbedBackend {
+                    cfg: &b1,
+                    models: Ok(vec!["qwen3:8b".into()]),
+                },
+                ProbedBackend {
+                    cfg: &b2,
+                    models: Ok(vec!["llama-3.2".into()]),
+                },
             ],
         )
         .unwrap();
 
         assert!(first.changed);
-        assert_eq!(first.statuses[0].provider_key.as_deref(), Some("mina-ollama"));
+        assert_eq!(
+            first.statuses[0].provider_key.as_deref(),
+            Some("mina-ollama")
+        );
         assert_eq!(first.statuses[1].provider_key.as_deref(), Some("lm-studio"));
 
-        let saved: Value = serde_json::from_str(&fs::read_to_string(&models_path).unwrap()).unwrap();
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(&models_path).unwrap()).unwrap();
         assert_eq!(saved["providers"]["ollama"]["apiKey"], "manual-key");
-        assert_eq!(saved["providers"]["mina-ollama"]["models"][0]["id"], "qwen3:8b");
+        assert_eq!(
+            saved["providers"]["mina-ollama"]["models"][0]["id"],
+            "qwen3:8b"
+        );
         assert_eq!(saved["providers"]["lm-studio"]["apiKey"], "secret");
 
         // Second sync with LM Studio offline removes lm-studio, keeps manual ollama
         let second = merge_into_agent_dir(
             &dir,
             &[
-                ProbedBackend { cfg: &b1, models: Ok(vec!["qwen3:8b".into()]) },
-                ProbedBackend { cfg: &b2, models: Err("offline".into()) },
+                ProbedBackend {
+                    cfg: &b1,
+                    models: Ok(vec!["qwen3:8b".into()]),
+                },
+                ProbedBackend {
+                    cfg: &b2,
+                    models: Err("offline".into()),
+                },
             ],
         )
         .unwrap();
 
         assert!(second.changed);
-        let saved2: Value = serde_json::from_str(&fs::read_to_string(&models_path).unwrap()).unwrap();
+        let saved2: Value =
+            serde_json::from_str(&fs::read_to_string(&models_path).unwrap()).unwrap();
         assert!(saved2["providers"].get("lm-studio").is_none());
         assert!(saved2["providers"].get("ollama").is_some());
         assert!(saved2["providers"].get("mina-ollama").is_some());
@@ -561,7 +601,10 @@ mod tests {
         };
         let res = merge_into_agent_dir(
             &dir,
-            &[ProbedBackend { cfg: &b1, models: Err("connection refused".into()) }],
+            &[ProbedBackend {
+                cfg: &b1,
+                models: Err("connection refused".into()),
+            }],
         )
         .unwrap();
         assert!(!res.changed);
@@ -580,13 +623,21 @@ mod tests {
 
     #[test]
     fn parses_openai_array_and_ollama_model_lists() {
-        let openai = json!({ "data": [{ "id": "qwen3:8b" }, { "id": "qwen3:8b" }, { "id": "llama" }] });
-        assert_eq!(parse_model_ids(&openai), Some(vec!["qwen3:8b".into(), "llama".into()]));
+        let openai =
+            json!({ "data": [{ "id": "qwen3:8b" }, { "id": "qwen3:8b" }, { "id": "llama" }] });
+        assert_eq!(
+            parse_model_ids(&openai),
+            Some(vec!["qwen3:8b".into(), "llama".into()])
+        );
 
         let bare_array = json!([{ "id": "m1" }, { "id": "m2" }]);
-        assert_eq!(parse_model_ids(&bare_array), Some(vec!["m1".into(), "m2".into()]));
+        assert_eq!(
+            parse_model_ids(&bare_array),
+            Some(vec!["m1".into(), "m2".into()])
+        );
 
-        let ollama = json!({ "models": [{ "name": "qwen2.5-coder:7b" }, { "name": "deepseek-r1:8b" }] });
+        let ollama =
+            json!({ "models": [{ "name": "qwen2.5-coder:7b" }, { "name": "deepseek-r1:8b" }] });
         assert_eq!(
             parse_model_ids(&ollama),
             Some(vec!["qwen2.5-coder:7b".into(), "deepseek-r1:8b".into()])

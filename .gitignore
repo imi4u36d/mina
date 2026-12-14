@@ -33,3 +33,6 @@ src-tauri/resources/pi/*
 *.njsproj
 *.sln
 *.sw?
+
+# Frontend production sourcemap
+src/main.bundle.js.map

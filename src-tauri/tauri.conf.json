@@ -4,8 +4,9 @@
   "version": "0.1.0",
   "identifier": "com.wangzhuo.mina",
   "build": {
-    "beforeDevCommand": "npm run fetch:pi && npm run build:js",
-    "beforeBuildCommand": "npm run fetch:pi && npm run build:js",
+    "beforeDevCommand": "npm run dev:web",
+    "beforeBuildCommand": "npm run fetch:pi && npm run build:js:prod",
+    "devUrl": "http://127.0.0.1:1420",
     "frontendDist": "../src"
   },
   "app": {
@@ -22,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src ipc: http://ipc.localhost; font-src 'self' data:"
     }
   },
   "bundle": {

@@ -6,8 +6,11 @@
   "scripts": {
     "tauri": "tauri",
     "fetch:pi": "node scripts/fetch-pi.mjs",
+    "dev:web": "npm run fetch:pi && npm run build:js && node scripts/dev-server.mjs",
     "build:js": "esbuild src/main.js --bundle --format=esm --outfile=src/main.bundle.js --log-level=warning",
-    "watch:js": "esbuild src/main.js --bundle --format=esm --outfile=src/main.bundle.js --watch --log-level=warning"
+    "build:js:prod": "esbuild src/main.js --bundle --format=esm --minify --sourcemap --outfile=src/main.bundle.js --log-level=warning",
+    "watch:js": "esbuild src/main.js --bundle --format=esm --outfile=src/main.bundle.js --watch --log-level=warning",
+    "test": "node --test tests/*.test.js"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

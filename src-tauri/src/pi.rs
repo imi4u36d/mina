@@ -6,7 +6,7 @@
 //! webview as `pi-event` Tauri events tagged with their tab id.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -69,10 +69,7 @@ pub struct PiState {
 
 impl PiState {
     fn next_id(&self) -> String {
-        format!(
-            "mina-{}",
-            self.counter.fetch_add(1, Ordering::Relaxed) + 1
-        )
+        format!("mina-{}", self.counter.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
     /// The map lock is never held across I/O, so poisoning can only come from a
@@ -144,9 +141,7 @@ impl PiSession {
             .stdin
             .lock()
             .map_err(|_| "pi stdin lock poisoned".to_string())?;
-        let stdin = guard
-            .as_mut()
-            .ok_or_else(|| "pi 进程已关闭".to_string())?;
+        let stdin = guard.as_mut().ok_or_else(|| "pi 进程已关闭".to_string())?;
         serde_json::to_writer(&mut *stdin, record).map_err(|e| format!("写入 pi 失败: {e}"))?;
         stdin
             .write_all(b"\n")
@@ -160,10 +155,7 @@ impl PiSession {
         if let Ok(mut guard) = self.stdin.lock() {
             let _ = guard.take();
         }
-        self.pending
-            .lock()
-            .map(|mut pending| pending.clear())
-            .ok();
+        self.pending.lock().map(|mut pending| pending.clear()).ok();
 
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
@@ -189,10 +181,10 @@ impl PiSession {
 }
 
 fn expand_tilde(raw: &str) -> PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
     }
     PathBuf::from(raw)
 }
@@ -224,11 +216,11 @@ fn resolve_bundled_pi(app: &AppHandle) -> Result<PathBuf, String> {
         candidates.push(resource_dir.join("resources").join("pi").join(exe));
     }
 
-    if let Ok(current_exe) = std::env::current_exe() {
-        if let Some(exe_dir) = current_exe.parent() {
-            candidates.push(exe_dir.join("../Resources/pi").join(exe));
-            candidates.push(exe_dir.join("pi").join(exe));
-        }
+    if let Ok(current_exe) = std::env::current_exe()
+        && let Some(exe_dir) = current_exe.parent()
+    {
+        candidates.push(exe_dir.join("../Resources/pi").join(exe));
+        candidates.push(exe_dir.join("pi").join(exe));
     }
 
     #[cfg(debug_assertions)]
@@ -249,25 +241,25 @@ fn resolve_bundled_pi(app: &AppHandle) -> Result<PathBuf, String> {
 
     Err("未找到内置 Pi Agent，请先运行 npm run fetch:pi 下载引擎。".to_string())
 }
- 
- /// Resolve the bundled Mina guard extension. Missing in a stripped build is
- /// non-fatal: pi still runs, but per-tool approvals are unavailable.
- fn resolve_bundled_guard(app: &AppHandle) -> Option<PathBuf> {
+
+/// Resolve the bundled Mina guard extension. Missing in a stripped build is
+/// non-fatal: pi still runs, but per-tool approvals are unavailable.
+fn resolve_bundled_guard(app: &AppHandle) -> Option<PathBuf> {
     let file = "mina-guard.ts";
     let mut candidates: Vec<PathBuf> = Vec::new();
- 
+
     if let Ok(resource_dir) = app.path().resource_dir() {
         candidates.push(resource_dir.join("extensions").join(file));
         candidates.push(resource_dir.join("resources").join("extensions").join(file));
     }
- 
-    if let Ok(current_exe) = std::env::current_exe() {
-        if let Some(exe_dir) = current_exe.parent() {
-            candidates.push(exe_dir.join("../Resources/extensions").join(file));
-            candidates.push(exe_dir.join("extensions").join(file));
-        }
+
+    if let Ok(current_exe) = std::env::current_exe()
+        && let Some(exe_dir) = current_exe.parent()
+    {
+        candidates.push(exe_dir.join("../Resources/extensions").join(file));
+        candidates.push(exe_dir.join("extensions").join(file));
     }
- 
+
     #[cfg(debug_assertions)]
     {
         candidates.push(
@@ -277,11 +269,11 @@ fn resolve_bundled_pi(app: &AppHandle) -> Result<PathBuf, String> {
                 .join(file),
         );
     }
- 
+
     candidates.into_iter().find(|candidate| candidate.is_file())
 }
- 
- fn read_bundled_version(bin: &std::path::Path) -> Option<String> {
+
+fn read_bundled_version(bin: &std::path::Path) -> Option<String> {
     let meta_path = bin.parent()?.join(".mina-pi-meta.json");
     let raw = std::fs::read_to_string(meta_path).ok()?;
     let value: Value = serde_json::from_str(&raw).ok()?;
@@ -293,11 +285,7 @@ fn resolve_bundled_pi(app: &AppHandle) -> Result<PathBuf, String> {
         .map(str::to_string)
 }
 
-fn spawn_pi(
-    app: &AppHandle,
-    tab_id: &str,
-    opts: PiStartOptions,
-) -> Result<Arc<PiSession>, String> {
+fn spawn_pi(app: &AppHandle, tab_id: &str, opts: PiStartOptions) -> Result<Arc<PiSession>, String> {
     let bin = resolve_bundled_pi(app)?;
 
     let mut args: Vec<String> = vec!["--mode".to_string(), "rpc".to_string()];
@@ -308,11 +296,7 @@ fn spawn_pi(
         .filter(|f| !f.is_empty())
     {
         args.push("--session".to_string());
-        args.push(
-            expand_tilde(file)
-                .to_string_lossy()
-                .into_owned(),
-        );
+        args.push(expand_tilde(file).to_string_lossy().into_owned());
     }
     if opts.approve_project {
         args.push("--approve".to_string());
@@ -330,7 +314,7 @@ fn spawn_pi(
         args.push("--extension".to_string());
         args.push(guard.to_string_lossy().into_owned());
     }
- 
+
     #[cfg(not(windows))]
     let mut cmd = {
         let mut c = login_shell_command();
@@ -374,7 +358,7 @@ fn spawn_pi(
     for key in inherited {
         cmd.env_remove(key);
     }
- 
+
     // The guard extension reads the same policy/audit files as the host UI.
     let _ = crate::policy::ensure_policy(app);
     if let Ok(path) = crate::policy::policy_path(app) {
@@ -458,17 +442,17 @@ fn read_stdout(app: AppHandle, session: Arc<PiSession>, stdout: std::process::Ch
             }
         };
 
-        if record.get("type").and_then(Value::as_str) == Some("response") {
-            if let Some(id) = record.get("id").and_then(Value::as_str) {
-                let sender = session
-                    .pending
-                    .lock()
-                    .ok()
-                    .and_then(|mut pending| pending.remove(id));
-                if let Some(sender) = sender {
-                    let _ = sender.send(record);
-                    continue;
-                }
+        if record.get("type").and_then(Value::as_str) == Some("response")
+            && let Some(id) = record.get("id").and_then(Value::as_str)
+        {
+            let sender = session
+                .pending
+                .lock()
+                .ok()
+                .and_then(|mut pending| pending.remove(id));
+            if let Some(sender) = sender {
+                let _ = sender.send(record);
+                continue;
             }
         }
 
@@ -690,11 +674,7 @@ pub async fn pi_request(
 
 /// Fire-and-forget write, used for `extension_ui_response`.
 #[tauri::command]
-pub fn pi_write(
-    state: State<'_, PiState>,
-    tab_id: String,
-    command: Value,
-) -> Result<(), String> {
+pub fn pi_write(state: State<'_, PiState>, tab_id: String, command: Value) -> Result<(), String> {
     let tab_id = tab_key(&tab_id)?;
     let session = state
         .session(&tab_id)
@@ -714,7 +694,12 @@ pub fn pi_status(state: State<'_, PiState>, tab_id: String) -> PiStatus {
         };
     };
     let running = !session.exited.load(Ordering::SeqCst);
-    let pid = session.child.lock().ok().map(|child| child.id()).filter(|_| running);
+    let pid = session
+        .child
+        .lock()
+        .ok()
+        .map(|child| child.id())
+        .filter(|_| running);
     let stderr_tail = session
         .stderr_tail
         .lock()

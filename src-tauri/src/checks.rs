@@ -136,7 +136,11 @@ fn package_checks(root: &Path) -> Vec<CheckSpec> {
             id: key.to_string(),
             name: format!("{label} ({key})"),
             command,
-            timeout_ms: if key == "build" { 600_000 } else { DEFAULT_TIMEOUT_MS },
+            timeout_ms: if key == "build" {
+                600_000
+            } else {
+                DEFAULT_TIMEOUT_MS
+            },
         });
     }
     checks
@@ -272,8 +276,7 @@ pub fn checks_save(
         auto_run: auto_run.clone(),
         done_gate,
     };
-    let json =
-        serde_json::to_vec_pretty(&file).map_err(|e| format!("无法序列化检查配置: {e}"))?;
+    let json = serde_json::to_vec_pretty(&file).map_err(|e| format!("无法序列化检查配置: {e}"))?;
     let target = dir.join("checks.json");
     let tmp = dir.join(format!(".checks.tmp-{}", std::process::id()));
     fs::write(&tmp, json).map_err(|e| format!("无法写入检查配置: {e}"))?;
@@ -395,9 +398,7 @@ pub async fn checks_run(root: String, checks: Vec<CheckSpec>) -> Result<Vec<Chec
     if checks.len() > 8 {
         return Err("一次最多运行 8 个检查".to_string());
     }
-    let futures = checks
-        .into_iter()
-        .map(|spec| run_one(root.clone(), spec));
+    let futures = checks.into_iter().map(|spec| run_one(root.clone(), spec));
     Ok(join_all(futures).await)
 }
 
@@ -421,5 +422,37 @@ mod tests {
         let (text, truncated) = truncate_output(raw);
         assert!(truncated);
         assert!(text.len() < MAX_OUTPUT_BYTES + 100);
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn saves_and_reads_project_checks() {
+        let root = std::env::temp_dir().join(format!("mina-checks-save-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let checks = vec![CheckSpec {
+            id: "test".into(),
+            name: "测试".into(),
+            command: "npm test".into(),
+            timeout_ms: 1000,
+        }];
+        let payload = checks_save(
+            root.to_string_lossy().into_owned(),
+            checks,
+            Some(vec!["test".into()]),
+            Some(true),
+        )
+        .unwrap();
+        assert!(payload.configured);
+        assert!(root.join(".mina").join("checks.json").is_file());
+        let read = checks_get(root.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(read.checks.len(), 1);
+        assert_eq!(read.auto_run, vec!["test".to_string()]);
+        assert!(read.done_gate);
+        let _ = fs::remove_dir_all(&root);
     }
 }

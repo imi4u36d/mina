@@ -90,14 +90,62 @@ fn rule(id: &str, tool: &str, pattern: &str, decision: &str, note: &str) -> Poli
 
 fn default_rules() -> Vec<PolicyRule> {
     vec![
-        rule("deny-rm-root", "bash", r"(^|\s)rm\s+(-[^\s]*\s+)*/(\s|$)", "deny", "拒绝删除根目录"),
-        rule("deny-sudo", "bash", r"(^|\s)sudo(\s|$)", "ask", "sudo 需要显式确认"),
-        rule("deny-force-push", "bash", r"git\s+push\s+.*--force", "ask", "force push 需要显式确认"),
-        rule("deny-secrets", "write", r"(^|/)\.env($|\.)", "deny", "保护环境变量文件"),
-        rule("deny-ssh", "write", r"(^|/)\.ssh(/|$)", "deny", "保护 SSH 配置"),
-        rule("deny-keys", "read", r"(^|/)(id_rsa|id_ed25519|\.pem|\.p12|credentials)$", "deny", "保护密钥文件"),
-        rule("allow-tests", "bash", r"^(npm|pnpm|yarn)\s+(run\s+)?(test|typecheck|lint)", "allow", "常规验证命令"),
-        rule("allow-cargo-test", "bash", r"^cargo\s+(test|check|build|clippy)", "allow", "常规 Rust 验证命令"),
+        rule(
+            "deny-rm-root",
+            "bash",
+            r"(^|\s)rm\s+(-[^\s]*\s+)*/(\s|$)",
+            "deny",
+            "拒绝删除根目录",
+        ),
+        rule(
+            "deny-sudo",
+            "bash",
+            r"(^|\s)sudo(\s|$)",
+            "ask",
+            "sudo 需要显式确认",
+        ),
+        rule(
+            "deny-force-push",
+            "bash",
+            r"git\s+push\s+.*--force",
+            "ask",
+            "force push 需要显式确认",
+        ),
+        rule(
+            "deny-secrets",
+            "write",
+            r"(^|/)\.env($|\.)",
+            "deny",
+            "保护环境变量文件",
+        ),
+        rule(
+            "deny-ssh",
+            "write",
+            r"(^|/)\.ssh(/|$)",
+            "deny",
+            "保护 SSH 配置",
+        ),
+        rule(
+            "deny-keys",
+            "read",
+            r"(^|/)(id_rsa|id_ed25519|\.pem|\.p12|credentials)$",
+            "deny",
+            "保护密钥文件",
+        ),
+        rule(
+            "allow-tests",
+            "bash",
+            r"^(npm|pnpm|yarn)\s+(run\s+)?(test|typecheck|lint)",
+            "allow",
+            "常规验证命令",
+        ),
+        rule(
+            "allow-cargo-test",
+            "bash",
+            r"^cargo\s+(test|check|build|clippy)",
+            "allow",
+            "常规 Rust 验证命令",
+        ),
     ]
 }
 
@@ -203,8 +251,8 @@ pub fn ensure_policy(app: &AppHandle) -> Result<PolicyConfig, String> {
     let _guard = POLICY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !path.is_file() {
         let policy = PolicyConfig::default();
-        let json = serde_json::to_vec_pretty(&policy)
-            .map_err(|e| format!("无法序列化默认策略: {e}"))?;
+        let json =
+            serde_json::to_vec_pretty(&policy).map_err(|e| format!("无法序列化默认策略: {e}"))?;
         atomic_write(&path, &json)?;
         return Ok(policy);
     }
@@ -213,8 +261,7 @@ pub fn ensure_policy(app: &AppHandle) -> Result<PolicyConfig, String> {
     let policy = normalize_policy(parsed);
     // Rewrite when normalization changed the file, so the extension always
     // sees a complete document.
-    let json = serde_json::to_vec_pretty(&policy)
-        .map_err(|e| format!("无法序列化策略: {e}"))?;
+    let json = serde_json::to_vec_pretty(&policy).map_err(|e| format!("无法序列化策略: {e}"))?;
     if raw.trim() != String::from_utf8_lossy(&json).trim() {
         atomic_write(&path, &json)?;
     }
@@ -231,8 +278,7 @@ pub fn policy_set(app: AppHandle, policy: PolicyConfig) -> Result<PolicyConfig, 
     let policy = normalize_policy(policy);
     let path = policy_path(&app)?;
     let _guard = POLICY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let json =
-        serde_json::to_vec_pretty(&policy).map_err(|e| format!("无法序列化策略: {e}"))?;
+    let json = serde_json::to_vec_pretty(&policy).map_err(|e| format!("无法序列化策略: {e}"))?;
     atomic_write(&path, &json)?;
     Ok(policy)
 }
@@ -319,4 +365,24 @@ mod tests {
         assert_eq!(policy.rules[0].decision, "ask");
         assert_eq!(policy.rules[0].scope, "global");
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyPaths {
+    pub data_dir: String,
+    pub policy: String,
+    pub audit: String,
+    pub checkpoints: String,
+}
+
+#[tauri::command]
+pub fn policy_paths(app: AppHandle) -> Result<PolicyPaths, String> {
+    let data_dir = app_data_dir(&app)?;
+    Ok(PolicyPaths {
+        checkpoints: data_dir.join("checkpoints").to_string_lossy().into_owned(),
+        policy: policy_path(&app)?.to_string_lossy().into_owned(),
+        audit: audit_path(&app)?.to_string_lossy().into_owned(),
+        data_dir: data_dir.to_string_lossy().into_owned(),
+    })
 }

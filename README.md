@@ -16,7 +16,13 @@
 - 工具卡片：edit 差异视图、write 文件预览、bash/read 输出，错误与耗时展示
 - 扩展 UI：confirm / select / input / editor 对话框，以及通知
 - 斜杠命令面板：自动加载 pi 的 skills、prompt templates 与扩展命令，支持键盘选择
-- Enter 发送 / Shift+Enter 换行；⌘K 命令面板、⌘⇧S 会话面板、⌘N 新建会话
+- 权限与审计：只读 / 标准 / 自动编辑 / 全自动四种模式，确定性策略、逐工具确认、敏感路径保护与本机审计日志
+- 检查点与回滚：发送前用独立影子 Git 仓库快照工作区，支持整轮恢复与单文件差异查看，不污染用户 Git index
+- 验证闭环：`.mina/checks.json` 配置测试 / 类型检查 / Lint，检查器展示结果、耗时与失败输出，可作为完成门禁
+- 计划模式：只读计划标签先给方案，批准后把计划交给执行标签；执行阶段恢复完整工具
+- 快速打开与搜索：⌘P 模糊打开文件、⌘⇧F 全文搜索、`@` 引用路径，输入框与文件树联动
+- Git 交付：按文件选择性提交、查看分支并切换分支，提交不会带入未勾选的文件
+- Enter 发送 / Shift+Enter 换行；⌘K 命令面板、⌘P 快速打开、⌘⇧F 搜索、⌘⇧S 会话面板、⌘N 新建会话
 
 ## 开发运行
 
@@ -27,13 +33,18 @@ npm run build:js   # 用 esbuild 打包前端（含 marked/dompurify）
 npm run tauri dev
 ```
 
-改前端代码后需重新 `npm run build:js`（或 `npm run watch:js` 自动重建）。`tauri dev` 和 `tauri build` 也会自动执行 `fetch:pi && build:js`。
+`npm run tauri dev` 会先启动零缓存静态服务器（`scripts/dev-server.mjs`），再拉起 Tauri；前端改动重新打包后刷新窗口即可。测试：
+
+```bash
+npm test          # 前端纯逻辑单测
+cargo test --manifest-path src-tauri/Cargo.toml
+```
 
 ## 构建打包
 
 ```bash
 npm run fetch:pi
-npm run build:js
+npm run build:js:prod   # 生产压缩 + sourcemap
 npm run tauri build
 ```
 
@@ -49,9 +60,19 @@ npm run tauri build
 - `src-tauri/src/pi_models.rs`：并发探测配置的 OpenAI 兼容端点，将可用模型安全合并到 `~/.pi/agent/models.json`（保留用户手动配置的条目）
   - `sync_pi_backends`
 - `src-tauri/src/pi_sessions.rs`：扫描 pi 会话目录，返回最近会话摘要（名称、cwd、首条用户消息、消息数、更新时间）
+- `src-tauri/src/policy.rs`：权限模式、规则、项目信任与 JSONL 审计；策略文件与 guard 扩展共享
+- `src-tauri/src/checkpoint.rs`：应用数据目录下的影子 Git 仓库，逐轮快照、恢复与差异
+- `src-tauri/src/checks.rs`：读取 `.mina/checks.json`、自动探测项目命令、带超时执行并返回结果
+- `src-tauri/src/search.rs`：尊重 `.gitignore` 的文件列表与全文搜索，供 ⌘P / ⌘⇧F 使用
+- `src-tauri/src/git_ops.rs`：选择性 stage / commit、分支列表与切换，全部参数数组调用
+- `src-tauri/src/mcp.rs`：读写用户级/项目级 MCP 配置，Pi 负责连接、OAuth 与工具暴露
+- `src-tauri/resources/extensions/mina-guard.ts`：随包分发的 Pi 扩展，在 `tool_call` 执行前按策略拦截或确认
 - `src/main.js`：前端源码（ESM，import marked/dompurify），由 esbuild 打包成 `src/main.bundle.js` 供页面加载
 - `src/pi-attachments.js` / `src/pi-diff.js` / `src/pi-command-palette.js`：附件、diff 与斜杠命令面板模块
 - `src/pi-tabs.js` / `src/pi-tabs.css`：多 Agent 标签栏（选择、关闭、新建、内联重命名）
+- `src/security-center.js` / `src/checks-panel.js` / `src/checkpoints-panel.js`：安全、验证与检查点 UI
+- `src/quick-open.js` / `src/git-commit.js`：快速打开、全文搜索与选择性提交对话框
+- `src/mcp-settings.js`：MCP 配置编辑、重启引擎与技能入口
 - `src/`：HTML/CSS + 打包后的 JS，通过 `window.__TAURI__` 调用后端命令、监听事件
 
 ## 默认模型服务
@@ -78,6 +99,33 @@ mina 启动时会自动拉起内置的 Pi Agent，并复用 `~/.pi/agent/` 下�
 8. 图片可用回形针、拖拽或粘贴加入，支持随消息发送。
 
 pi 在本机拥有文件与命令工具权限。只有可信目录才建议开启「信任项目资源」（`--approve`，加载项目级 AGENTS.md、扩展与技能）。不开启时 pi 在 RPC 模式下会跳过未信任的项目资源。
+
+## 安全模型
+
+- 权限判断由本地确定性策略完成，不让模型决定是否放行。
+- `mina-guard` 在 Pi 的 `tool_call` 阶段拦截：只读模式拒绝写入/命令，敏感路径直接拒绝，高风险命令要求显式授权。
+- 授权选项为「允许一次 / 本会话允许 / 始终允许 / 拒绝」，始终允许会写入项目策略。
+- 审计日志保存在应用数据目录的 `audit.jsonl`，可在设置 → 安全中查看、刷新或清空。
+- 审批减少误操作，但不是 OS 级沙箱。对不可信仓库仍建议使用容器/虚拟机，并保持只读模式。
+- 检查点使用独立影子 Git 仓库，不会执行 `git stash`、`reset` 或修改你的 index。
+
+## 项目检查配置
+
+在仓库根目录创建 `.mina/checks.json`：
+
+```json
+{
+  "version": 1,
+  "checks": [
+    { "id": "test", "name": "测试", "command": "npm test", "timeoutMs": 300000 },
+    { "id": "typecheck", "name": "类型检查", "command": "npm run typecheck", "timeoutMs": 120000 }
+  ],
+  "autoRun": ["typecheck"],
+  "doneGate": true
+}
+```
+
+未配置时，检查器会从 `package.json`、`Cargo.toml`、`pyproject.toml`、`go.mod` 自动探测候选命令。
 
 ## License
 

@@ -8,8 +8,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
@@ -181,8 +181,8 @@ fn read_index(path: &Path) -> CheckpointIndex {
 }
 
 fn write_index(path: &Path, index: &CheckpointIndex) -> Result<(), String> {
-    let json = serde_json::to_vec_pretty(index)
-        .map_err(|e| format!("无法序列化检查点索引: {e}"))?;
+    let json =
+        serde_json::to_vec_pretty(index).map_err(|e| format!("无法序列化检查点索引: {e}"))?;
     let parent = path.parent().ok_or_else(|| "索引路径无效".to_string())?;
     fs::create_dir_all(parent).map_err(|e| format!("无法创建检查点目录: {e}"))?;
     let tmp = parent.join(format!(".index.tmp-{}", std::process::id()));
@@ -228,7 +228,11 @@ fn create_locked(
             &message,
         ],
     )?;
-    let id = format!("ck_{}_{:04}", now_millis(), CHECKPOINT_SEQ.fetch_add(1, Ordering::Relaxed));
+    let id = format!(
+        "ck_{}_{:04}",
+        now_millis(),
+        CHECKPOINT_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
     let ref_name = format!("refs/mina/{id}");
     git(git_dir, work_tree, &["update-ref", &ref_name, &sha])?;
     let file_count = git_text(git_dir, work_tree, &["ls-tree", "-r", "--name-only", &sha])?
@@ -291,7 +295,12 @@ pub async fn checkpoint_list(app: AppHandle, root: String) -> Result<Vec<Checkpo
     .map_err(|e| format!("读取检查点失败: {e}"))?
 }
 
-fn paths_in_diff(git_dir: &Path, work_tree: &Path, sha: &str, current_tree: &str) -> Result<Vec<(char, String)>, String> {
+fn paths_in_diff(
+    git_dir: &Path,
+    work_tree: &Path,
+    sha: &str,
+    current_tree: &str,
+) -> Result<Vec<(char, String)>, String> {
     let raw = git_text(
         git_dir,
         work_tree,
@@ -379,10 +388,8 @@ fn restore_locked(
                 if fs::remove_file(&path).is_ok() {
                     deleted += 1;
                 }
-            } else if path.is_dir() {
-                if fs::remove_dir_all(&path).is_ok() {
-                    deleted += 1;
-                }
+            } else if path.is_dir() && fs::remove_dir_all(&path).is_ok() {
+                deleted += 1;
             }
         }
     }
@@ -411,11 +418,7 @@ pub async fn checkpoint_restore(
 }
 
 #[tauri::command]
-pub async fn checkpoint_diff(
-    app: AppHandle,
-    root: String,
-    id: String,
-) -> Result<String, String> {
+pub async fn checkpoint_diff(app: AppHandle, root: String, id: String) -> Result<String, String> {
     let root = resolve_root(&root)?;
     let (git_dir, index_path) = shadow_paths(&app, &root)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -469,10 +472,8 @@ mod tests {
 
     #[test]
     fn snapshot_and_restore_roundtrip() {
-        let base = std::env::temp_dir().join(format!(
-            "mina-checkpoint-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("mina-checkpoint-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let root = base.join("work");
         let git_dir = base.join("repo.git");

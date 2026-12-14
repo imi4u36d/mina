@@ -41,15 +41,15 @@ fn home_dir() -> Option<PathBuf> {
 
 fn expand_tilde(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
-    if trimmed == "~" {
-        if let Some(home) = home_dir() {
-            return home;
-        }
+    if trimmed == "~"
+        && let Some(home) = home_dir()
+    {
+        return home;
     }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
-        if let Some(home) = home_dir() {
-            return home.join(rest);
-        }
+    if let Some(rest) = trimmed.strip_prefix("~/")
+        && let Some(home) = home_dir()
+    {
+        return home.join(rest);
     }
     PathBuf::from(trimmed)
 }
@@ -215,7 +215,7 @@ end run"#;
         if stderr.contains("-128") || stderr.to_lowercase().contains("user canceled") {
             return Ok(None);
         }
-        return Err(format!("文件夹选择器返回错误: {}", stderr.trim()));
+        Err(format!("文件夹选择器返回错误: {}", stderr.trim()))
     }
 
     #[cfg(target_os = "windows")]
@@ -336,7 +336,10 @@ fn resolve_dir_arg(raw_path: &str) -> Result<PathBuf, String> {
 
 fn git_cmd(root: &Path) -> Command {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(root).arg("-c").arg("core.quotepath=false");
+    cmd.arg("-C")
+        .arg(root)
+        .arg("-c")
+        .arg("core.quotepath=false");
     cmd
 }
 
@@ -359,23 +362,24 @@ fn git_repo_root(dir: &Path) -> Option<PathBuf> {
 }
 
 fn git_branch_name(root: &Path) -> Option<String> {
-    if let Ok(output) = git_cmd(root).args(["symbolic-ref", "--short", "HEAD"]).output() {
-        if output.status.success() {
-            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !name.is_empty() {
-                return Some(name);
-            }
+    if let Ok(output) = git_cmd(root)
+        .args(["symbolic-ref", "--short", "HEAD"])
+        .output()
+        && output.status.success()
+    {
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !name.is_empty() {
+            return Some(name);
         }
     }
     if let Ok(output) = git_cmd(root)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .output()
+        && output.status.success()
     {
-        if output.status.success() {
-            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !name.is_empty() {
-                return Some(name);
-            }
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !name.is_empty() {
+            return Some(name);
         }
     }
     None
@@ -669,7 +673,10 @@ fn git_diff_inner(raw_path: &str, file: Option<String>) -> Result<String, String
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
-    Ok(cap_string_bytes(format!("{staged}{unstaged}"), MAX_DIFF_BYTES))
+    Ok(cap_string_bytes(
+        format!("{staged}{unstaged}"),
+        MAX_DIFF_BYTES,
+    ))
 }
 
 #[tauri::command]
@@ -707,10 +714,10 @@ fn read_file_inner(raw_root: &str, raw_path: &str) -> Result<WorkspaceFilePrevie
     }
     let canon = fs::canonicalize(&candidate)
         .map_err(|e| format!("无法访问文件 {}: {e}", candidate.display()))?;
-    if let Some(ref root) = root_canon {
-        if !canon.starts_with(root) {
-            return Err("拒绝访问工作目录之外的文件".to_string());
-        }
+    if let Some(ref root) = root_canon
+        && !canon.starts_with(root)
+    {
+        return Err("拒绝访问工作目录之外的文件".to_string());
     }
     let meta = fs::metadata(&canon).map_err(|e| format!("无法读取文件信息: {e}"))?;
     if !meta.is_file() {
@@ -720,7 +727,9 @@ fn read_file_inner(raw_root: &str, raw_path: &str) -> Result<WorkspaceFilePrevie
     let size = meta.len();
     let mut file = File::open(&canon).map_err(|e| format!("无法打开文件: {e}"))?;
     let mut buf = vec![0u8; MAX_PREVIEW_BYTES + 1];
-    let n = file.read(&mut buf).map_err(|e| format!("读取文件失败: {e}"))?;
+    let n = file
+        .read(&mut buf)
+        .map_err(|e| format!("读取文件失败: {e}"))?;
     buf.truncate(n);
 
     let truncated = n > MAX_PREVIEW_BYTES || size as usize > MAX_PREVIEW_BYTES;
@@ -828,7 +837,10 @@ fn open_external_blocking(raw_path: &str, target: &str) -> Result<(), String> {
     let dir_target = if canon.is_dir() {
         canon.clone()
     } else {
-        canon.parent().map(Path::to_path_buf).unwrap_or(canon.clone())
+        canon
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or(canon.clone())
     };
     let path_str = canon.to_string_lossy().into_owned();
     let dir_str = dir_target.to_string_lossy().into_owned();
@@ -856,9 +868,7 @@ fn open_external_blocking(raw_path: &str, target: &str) -> Result<(), String> {
             }
             _ => return Err(format!("不支持的打开方式: {target}")),
         }
-        let out = cmd
-            .output()
-            .map_err(|e| format!("无法启动外部应用: {e}"))?;
+        let out = cmd.output().map_err(|e| format!("无法启动外部应用: {e}"))?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             return Err(if err.is_empty() {
@@ -900,9 +910,7 @@ fn open_external_blocking(raw_path: &str, target: &str) -> Result<(), String> {
             }
             _ => return Err(format!("当前系统暂不支持外部打开方式: {target}")),
         };
-        let status = cmd
-            .status()
-            .map_err(|e| format!("无法启动外部应用: {e}"))?;
+        let status = cmd.status().map_err(|e| format!("无法启动外部应用: {e}"))?;
         if !status.success() {
             return Err(format!("打开失败 ({target})"));
         }
@@ -989,10 +997,8 @@ mod tests {
 
     #[test]
     fn returns_error_for_nonexistent_directory() {
-        let missing = std::env::temp_dir().join(format!(
-            "mina-workspace-missing-{}",
-            std::process::id()
-        ));
+        let missing =
+            std::env::temp_dir().join(format!("mina-workspace-missing-{}", std::process::id()));
         let _ = fs::remove_dir_all(&missing);
         let err = list_dir_inner(missing.to_str().unwrap(), false).unwrap_err();
         assert!(err.contains("目录不存在"));
@@ -1025,14 +1031,24 @@ mod tests {
             let s = git_summary_inner(repo.to_str().unwrap()).unwrap();
             assert!(s.is_repo);
             assert_eq!(s.branch.as_deref(), Some("main"));
-            assert!(s.files.iter().any(|f| f.path == "目录/测试.txt" && f.status == "?" && f.additions == 2));
-            assert!(s.files.iter().any(|f| f.path == "staged.txt" && f.status == "A" && f.additions == 1));
+            assert!(
+                s.files
+                    .iter()
+                    .any(|f| f.path == "目录/测试.txt" && f.status == "?" && f.additions == 2)
+            );
+            assert!(
+                s.files
+                    .iter()
+                    .any(|f| f.path == "staged.txt" && f.status == "A" && f.additions == 1)
+            );
 
-            let untracked_diff = git_diff_inner(repo.to_str().unwrap(), Some("目录/测试.txt".into())).unwrap();
+            let untracked_diff =
+                git_diff_inner(repo.to_str().unwrap(), Some("目录/测试.txt".into())).unwrap();
             assert!(untracked_diff.contains("+line1"));
             assert!(untracked_diff.contains("+line2"));
 
-            let staged_diff = git_diff_inner(repo.to_str().unwrap(), Some("staged.txt".into())).unwrap();
+            let staged_diff =
+                git_diff_inner(repo.to_str().unwrap(), Some("staged.txt".into())).unwrap();
             assert!(staged_diff.contains("+hello"));
         }
         let _ = fs::remove_dir_all(&repo);
@@ -1041,7 +1057,11 @@ mod tests {
     #[test]
     fn reads_text_and_detects_binary_files() {
         let dir = temp_workspace("preview");
-        fs::write(dir.join("hello.rs"), "fn main() {\n    println!(\"hi\");\n}\n").unwrap();
+        fs::write(
+            dir.join("hello.rs"),
+            "fn main() {\n    println!(\"hi\");\n}\n",
+        )
+        .unwrap();
         fs::write(dir.join("bin.dat"), [0u8, 159, 146, 150]).unwrap();
 
         let text_preview = read_file_inner(dir.to_str().unwrap(), "hello.rs").unwrap();

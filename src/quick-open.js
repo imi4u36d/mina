@@ -1,6 +1,6 @@
 import { iconSvg } from "./icons.js";
 
-function scoreFile(path, query) {
+export function scoreFile(path, query) {
   const haystack = path.toLowerCase();
   const needle = query.toLowerCase();
   if (!needle) return 1;

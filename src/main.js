@@ -19,6 +19,7 @@ import { createChecksPanel } from "./checks-panel.js";
 import { createCheckpointsPanel } from "./checkpoints-panel.js";
 import { createQuickOpen } from "./quick-open.js";
 import { createGitCommitDialog } from "./git-commit.js";
+import { createMcpSettings } from "./mcp-settings.js";
 
 // ---------------------------------------------------------------------------
 // Tauri Bridge (safe dynamic access)
@@ -70,6 +71,7 @@ const DEFAULT_PI_SETTINGS = {
   resume: true,
   approveProject: false,
   autoRetry: true,
+  budgetUsd: 0,
   sessionFile: "",
 };
 
@@ -145,6 +147,7 @@ let checkpointsPanel = null;
 let checkpointWarned = false;
 let quickOpen = null;
 let gitCommitDialog = null;
+let mcpSettings = null;
 let threadTitleInput = null;
 let stickToBottom = true;
 let threadTitleFallback = "";
@@ -288,6 +291,9 @@ const piNewSessionBtn = document.getElementById("pi-new-session");
 const piSessionFileEl = document.getElementById("pi-session-file");
 const piResumeInput = document.getElementById("pi-resume");
 const piApproveInput = document.getElementById("pi-approve");
+const piBudgetInput = document.getElementById("pi-budget");
+const diagCopyBtn = document.getElementById("diag-copy");
+const diagOpenBtn = document.getElementById("diag-open");
 
 const backendListEl = document.getElementById("backend-list");
 const backendsSyncBtn = document.getElementById("backends-sync-btn");
@@ -846,7 +852,7 @@ function setPage(page) {
 }
 
 function activateSettingsPanel(panel) {
-  if (!["appearance", "pi", "security", "verification", "backends", "about"].includes(panel)) {
+  if (!["appearance", "pi", "security", "verification", "extensions", "backends", "about"].includes(panel)) {
     panel = "appearance";
   }
   lastSettingsPanel = panel;
@@ -864,6 +870,9 @@ function activateSettingsPanel(panel) {
   }
   if (panel === "security" || panel === "verification") {
     securityCenter?.loadAll();
+  }
+  if (panel === "extensions") {
+    mcpSettings?.loadAll();
   }
 }
 
@@ -1001,6 +1010,7 @@ function createTabRecord({
   model,
   thinking,
   planText,
+  queue,
   updatedAt,
 } = {}) {
   return {
@@ -1015,6 +1025,12 @@ function createTabRecord({
     model: model || "",
     thinking: thinking === undefined ? "" : thinking,
     planText: planText || "",
+    queue: queue && typeof queue === "object"
+      ? {
+          steering: Array.isArray(queue.steering) ? queue.steering : [],
+          followUp: Array.isArray(queue.followUp) ? queue.followUp : [],
+        }
+      : { steering: [], followUp: [] },
     updatedAt: updatedAt || Math.floor(Date.now() / 1000),
     runtime: null,
     activeRun: false,
@@ -1166,8 +1182,9 @@ function persistTabs() {
           cwd: tab.cwd,
           model: tab.model,
           thinking: tab.thinking,
-          planText: tab.planText,
-          updatedAt: tab.updatedAt,
+         planText: tab.planText,
+         queue: tab.queue,
+         updatedAt: tab.updatedAt,
         })),
       })
     );
@@ -1242,6 +1259,10 @@ function snapshotActiveTab() {
     piSettings.model || piModelKey(pi.state?.model) || tab.model || "";
   tab.thinking = piSettings.thinking ?? tab.thinking ?? "";
   tab.activeRun = !!(piRun.active || streaming);
+  tab.queue = {
+    steering: [...piQueue.steering],
+    followUp: [...piQueue.followUp],
+  };
   if (tab.activeRun) {
     tab.status = "streaming";
     tab.subtitle = "";
@@ -1301,6 +1322,11 @@ function applyTabRuntime(tab) {
   if (tab.cwd) piSettings.cwd = tab.cwd;
   if (tab.model) piSettings.model = tab.model;
   if (tab.thinking !== undefined) piSettings.thinking = tab.thinking;
+  piQueue = {
+    steering: Array.isArray(tab.queue?.steering) ? [...tab.queue.steering] : [],
+    followUp: Array.isArray(tab.queue?.followUp) ? [...tab.queue.followUp] : [],
+  };
+  renderQueue();
   threadTitleFallback = tab.titleFallback || "";
 }
 
@@ -2433,6 +2459,7 @@ async function setWorkspaceDir(newDir, { restart = true } = {}) {
     await codexInspector?.setRootDir(resolvedDir);
     updateWorkspaceChrome(resolvedDir);
     securityCenter?.loadChecks();
+    mcpSettings?.load();
   }
 
   if (restart && target !== previous) {
@@ -3521,6 +3548,9 @@ function setPiStatus(state, text) {
 function renderPiSettings() {
   if (piResumeInput) piResumeInput.checked = !!piSettings.resume;
   if (piApproveInput) piApproveInput.checked = !!piSettings.approveProject;
+  if (piBudgetInput && document.activeElement !== piBudgetInput) {
+    piBudgetInput.value = String(Number(piSettings.budgetUsd) || 0);
+  }
   if (piVersionEl) {
     piVersionEl.textContent = piBundleVersion ? `内置 ${piBundleVersion}` : "内置引擎";
   }
@@ -5003,7 +5033,20 @@ async function sendPi() {
     await queuePiMessage(text, images);
     return;
   }
-
+ 
+  const budget = Number(piSettings.budgetUsd) || 0;
+  const spent = Number(piStats?.cost) || 0;
+  if (budget > 0 && spent >= budget) {
+    const ok = await openConfirmModal({
+      title: "已达到会话预算",
+      message: `本会话已花费 ${formatCost(spent)}，超过预算上限 ${formatCost(budget)}。`,
+      note: "继续发送会产生额外费用；可在设置 → 内置 Pi 中调整上限。",
+      confirmLabel: "仍然发送",
+      danger: true,
+    });
+    if (!ok) return;
+  }
+ 
   const protocolImages = images.map((image) => ({
     type: "image",
     data: image.data,
@@ -5451,6 +5494,10 @@ function handlePiEvent(record) {
           .map(queueItemText)
           .filter(Boolean),
       };
+      if (activeTab()) activeTab().queue = {
+        steering: [...piQueue.steering],
+        followUp: [...piQueue.followUp],
+      };
       renderQueue();
       updateComposerControls();
       break;
@@ -5576,6 +5623,14 @@ function buildGlobalCommandItems() {
         setPage("chat");
         openInspector("checkpoints");
       },
+    },
+    {
+      group: "快捷操作",
+      icon: "engines",
+      label: "管理 MCP 与扩展",
+      subtitle: "编辑用户级/项目级 MCP 配置",
+      keywords: "mcp extension 扩展 服务 配置",
+      run: () => openSettings("extensions"),
     },
     {
       group: "快捷操作",
@@ -6002,6 +6057,12 @@ piApproveInput?.addEventListener("change", () => {
   piSettings.approveProject = piApproveInput.checked;
   savePiSettings();
 });
+piBudgetInput?.addEventListener("change", () => {
+  const value = Math.max(0, Number(piBudgetInput.value) || 0);
+  piSettings.budgetUsd = value;
+  piBudgetInput.value = String(value);
+  savePiSettings();
+});
 piModelSelect?.addEventListener("change", () => {
   if (piModelSelect.value) applyPiModel(piModelSelect.value);
 });
@@ -6013,7 +6074,54 @@ piReconnectBtn?.addEventListener("click", async () => {
   const ok = await connectPi({ restart: true, restoreHistory: true });
   if (ok) toast("已重启内置 Pi 引擎", "success", 2000);
 });
-piNewSessionBtn?.addEventListener("click", newPiSession);
+ piNewSessionBtn?.addEventListener("click", newPiSession);
+ 
+ diagCopyBtn?.addEventListener("click", async () => {
+   try {
+     const [info, status, paths, audit, checkpoints] = await Promise.all([
+       invoke("pi_info").catch(() => null),
+       invoke("pi_status", { tabId: CURRENT_TAB_ID }).catch(() => null),
+       invoke("policy_paths").catch(() => null),
+       invoke("policy_audit_list", { limit: 20 }).catch(() => []),
+       invoke("checkpoint_list", {
+         root: effectiveTabCwd(activeTab()) || piSettings.cwd || resolvedDefaultDir,
+       }).catch(() => []),
+     ]);
+     const diagnosis = {
+       app: "mina",
+       version: "0.1.0",
+       platform: navigator.userAgent,
+       pi: info,
+       piStatus: status,
+       model: pi.state?.model ? piModelKey(pi.state.model) : piSettings.model,
+       thinking: pi.state?.thinkingLevel || piSettings.thinking,
+       safetyMode: securityCenter?.getMode?.() || "unknown",
+       checks: securityCenter?.getChecks?.() || null,
+       checkResults: securityCenter?.getResults?.() || [],
+       checkpointCount: Array.isArray(checkpoints) ? checkpoints.length : null,
+       recentAudit: audit,
+       stderr: String(pi.stderr || "").slice(-4000),
+       paths,
+     };
+     await copyText(JSON.stringify(diagnosis, null, 2));
+     toast("诊断信息已复制到剪贴板", "success", 2400);
+   } catch (error) {
+     toast(`生成诊断信息失败：${errorText(error)}`, "error");
+   }
+ });
+ diagOpenBtn?.addEventListener("click", async () => {
+   try {
+     const paths = await invoke("policy_paths");
+     if (paths?.dataDir) {
+       await invoke("workspace_open_external", {
+         path: paths.dataDir,
+         target: "finder",
+       });
+     }
+   } catch (error) {
+     toast(`打开数据目录失败：${errorText(error)}`, "error");
+   }
+ });
 
 // Pi Drawer Wiring
 drawerRename?.addEventListener("click", startRenameSession);
@@ -6218,7 +6326,18 @@ async function bootstrap() {
   archivedProjects = loadStoredSet(ARCHIVED_PROJECTS_KEY);
   archivedSessions = loadStoredSet(ARCHIVED_SESSIONS_KEY);
   initTabs();
-
+  const restoredQueue = activeTab()?.queue;
+  const queuedTexts = [
+    ...(restoredQueue?.steering || []),
+    ...(restoredQueue?.followUp || []),
+  ].filter(Boolean);
+  if (queuedTexts.length) {
+    typedInput.setValue(queuedTexts.join("\n\n"));
+    if (activeTab()) activeTab().queue = { steering: [], followUp: [] };
+    persistTabs();
+    toast("已把上次未发送的队列放回输入框", "info", 2600);
+  }
+ 
   try {
     const savedOpen = localStorage.getItem(SIDEBAR_OPEN_KEY);
     sidebarOpen = savedOpen !== "false";
@@ -6253,6 +6372,13 @@ async function bootstrap() {
       typedInput.focus();
       updateSendEnabled();
     },
+  });
+  mcpSettings = createMcpSettings({
+    invoke,
+    toast,
+    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    onRestart: () => connectPi({ restart: true, restoreHistory: true }),
+    onOpenSkills: () => openSkillsPage(),
   });
   gitCommitDialog = createGitCommitDialog({
     rootEl: gitCommitModalEl,

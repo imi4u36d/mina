@@ -1,6 +1,7 @@
 mod checkpoint;
 mod checks;
 mod git_ops;
+mod mcp;
 mod pi;
 mod pi_models;
 mod pi_sessions;
@@ -16,10 +17,10 @@ pub fn run() {
         .manage(pi::PiState::default())
         .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
-                if let Some(state) = window.app_handle().try_state::<pi::PiState>() {
-                    state.stop_all();
-                }
+            if let tauri::WindowEvent::CloseRequested { .. } = event
+                && let Some(state) = window.app_handle().try_state::<pi::PiState>()
+            {
+                state.stop_all();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -37,18 +38,19 @@ pub fn run() {
             workspace::workspace_list_dir,
             workspace::workspace_pick_folder,
             workspace::workspace_git_summary,
-             workspace::workspace_git_diff,
-             workspace::workspace_read_file,
-             workspace::workspace_open_external,
-             policy::policy_get,
-             policy::policy_set,
-             policy::policy_audit_append,
-             policy::policy_audit_list,
-             policy::policy_audit_clear,
-             checkpoint::checkpoint_create,
-             checkpoint::checkpoint_list,
-             checkpoint::checkpoint_restore,
-             checkpoint::checkpoint_diff,
+            workspace::workspace_git_diff,
+            workspace::workspace_read_file,
+            workspace::workspace_open_external,
+            policy::policy_get,
+            policy::policy_set,
+            policy::policy_audit_append,
+            policy::policy_audit_list,
+            policy::policy_audit_clear,
+            policy::policy_paths,
+            checkpoint::checkpoint_create,
+            checkpoint::checkpoint_list,
+            checkpoint::checkpoint_restore,
+            checkpoint::checkpoint_diff,
             checks::checks_get,
             checks::checks_detect,
             checks::checks_save,
@@ -59,8 +61,10 @@ pub fn run() {
             git_ops::git_unstage,
             git_ops::git_commit,
             git_ops::git_branches,
-            git_ops::git_checkout
-         ])
+            git_ops::git_checkout,
+            mcp::mcp_config_get,
+            mcp::mcp_config_save
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

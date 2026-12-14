@@ -38,8 +38,9 @@ pub struct PiSessionSummary {
 /// simply means there are no sessions yet. Individual files are best effort.
 #[tauri::command]
 pub fn pi_list_sessions(limit: Option<usize>) -> Result<Vec<PiSessionSummary>, String> {
-    let root = session_root()
-        .ok_or_else(|| "Could not locate the pi session directory (no home directory)".to_string())?;
+    let root = session_root().ok_or_else(|| {
+        "Could not locate the pi session directory (no home directory)".to_string()
+    })?;
 
     match fs::read_dir(&root) {
         Ok(_) => {}
@@ -48,7 +49,7 @@ pub fn pi_list_sessions(limit: Option<usize>) -> Result<Vec<PiSessionSummary>, S
             return Err(format!(
                 "Failed to read pi session directory {}: {err}",
                 root.display()
-            ))
+            ));
         }
     }
 
@@ -121,10 +122,11 @@ fn delete_session_in_root(root: &Path, raw_path: &str) -> Result<(), String> {
     fs::remove_file(&canon_path)
         .map_err(|e| format!("删除会话文件失败 {}: {e}", canon_path.display()))?;
 
-    if let Some(parent) = canon_path.parent() {
-        if parent != canon_root && parent.starts_with(&canon_root) {
-            let _ = fs::remove_dir(parent);
-        }
+    if let Some(parent) = canon_path.parent()
+        && parent != canon_root
+        && parent.starts_with(&canon_root)
+    {
+        let _ = fs::remove_dir(parent);
     }
     Ok(())
 }
@@ -132,8 +134,7 @@ fn delete_session_in_root(root: &Path, raw_path: &str) -> Result<(), String> {
 /// Permanently delete a pi `.jsonl` session file inside the pi session root.
 #[tauri::command]
 pub fn pi_delete_session(path: String) -> Result<(), String> {
-    let root = session_root()
-        .ok_or_else(|| "无法定位 Pi 会话目录（未找到主目录）".to_string())?;
+    let root = session_root().ok_or_else(|| "无法定位 Pi 会话目录（未找到主目录）".to_string())?;
     delete_session_in_root(&root, &path)
 }
 
@@ -160,10 +161,10 @@ fn file_facts(path: &Path) -> Option<FileFacts> {
 }
 
 fn session_root() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR") {
-        if !dir.to_string_lossy().trim().is_empty() {
-            return Some(PathBuf::from(dir));
-        }
+    if let Some(dir) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR")
+        && !dir.to_string_lossy().trim().is_empty()
+    {
+        return Some(PathBuf::from(dir));
     }
     home_dir().map(|home| home.join(".pi").join("agent").join("sessions"))
 }
@@ -249,12 +250,11 @@ fn read_session_file(path: &Path, facts: Option<FileFacts>) -> Option<PiSessionS
 
     let file = File::open(path).ok()?;
     // When the caller could not stat the file, enforce the size cap here.
-    if facts.is_none() {
-        if let Ok(meta) = file.metadata() {
-            if meta.len() > MAX_SESSION_FILE_BYTES {
-                return None;
-            }
-        }
+    if facts.is_none()
+        && let Ok(meta) = file.metadata()
+        && meta.len() > MAX_SESSION_FILE_BYTES
+    {
+        return None;
     }
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
@@ -287,7 +287,9 @@ fn read_session_file(path: &Path, facts: Option<FileFacts>) -> Option<PiSessionS
                         message_count += 1;
                         if first_user_text.is_none() {
                             let message = value.get("message");
-                            if message.and_then(|msg| msg.get("role")).and_then(Value::as_str)
+                            if message
+                                .and_then(|msg| msg.get("role"))
+                                .and_then(Value::as_str)
                                 == Some("user")
                             {
                                 first_user_text = message.and_then(extract_text);
@@ -318,13 +320,9 @@ fn read_session_file(path: &Path, facts: Option<FileFacts>) -> Option<PiSessionS
         cwd: header.cwd,
         name,
         first_user_text: first_user_text.unwrap_or_default(),
-        updated_at: modified_ms.or_else(|| {
-            header
-                .timestamp
-                .as_deref()
-                .and_then(parse_rfc3339_millis)
-        })
-        .unwrap_or(0),
+        updated_at: modified_ms
+            .or_else(|| header.timestamp.as_deref().and_then(parse_rfc3339_millis))
+            .unwrap_or(0),
         message_count,
         parent_session: header.parent_session,
     })
@@ -441,7 +439,10 @@ fn parse_rfc3339_millis(text: &str) -> Option<u64> {
         return None;
     }
     let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
-    u64::try_from(seconds).ok()?.checked_mul(1_000)?.checked_add(millis)
+    u64::try_from(seconds)
+        .ok()?
+        .checked_mul(1_000)?
+        .checked_add(millis)
 }
 
 fn is_leap_year(year: i64) -> bool {
@@ -466,10 +467,19 @@ mod tests {
 
     #[test]
     fn parses_header_timestamp() {
-        assert_eq!(parse_rfc3339_millis("2026-08-30T03:31:27.910Z"), Some(1_788_060_687_910));
-        assert_eq!(parse_rfc3339_millis("2026-08-30T03:31:27Z"), Some(1_788_060_687_000));
+        assert_eq!(
+            parse_rfc3339_millis("2026-08-30T03:31:27.910Z"),
+            Some(1_788_060_687_910)
+        );
+        assert_eq!(
+            parse_rfc3339_millis("2026-08-30T03:31:27Z"),
+            Some(1_788_060_687_000)
+        );
         assert_eq!(parse_rfc3339_millis("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_rfc3339_millis("2024-02-29T23:59:59.5Z"), Some(1_709_251_199_500));
+        assert_eq!(
+            parse_rfc3339_millis("2024-02-29T23:59:59.5Z"),
+            Some(1_709_251_199_500)
+        );
         assert_eq!(parse_rfc3339_millis("2024-02-30T00:00:00Z"), None);
         assert_eq!(parse_rfc3339_millis("2026-08-30 03:31:27.910Z"), None);
         assert_eq!(parse_rfc3339_millis("not a timestamp"), None);
@@ -477,7 +487,10 @@ mod tests {
 
     #[test]
     fn extracts_only_text_blocks() {
-        assert_eq!(extract_text(&json!({"content": "  hello  "})), Some("hello".into()));
+        assert_eq!(
+            extract_text(&json!({"content": "  hello  "})),
+            Some("hello".into())
+        );
         assert_eq!(
             extract_text(&json!({
                 "content": [
@@ -490,7 +503,10 @@ mod tests {
             Some("first\nsecond".into())
         );
         assert_eq!(extract_text(&json!({"content": []})), None);
-        assert_eq!(extract_text(&json!({"content": [{"type": "toolCall"}]})), None);
+        assert_eq!(
+            extract_text(&json!({"content": [{"type": "toolCall"}]})),
+            None
+        );
         assert_eq!(extract_text(&json!({})), None);
     }
 
@@ -519,10 +535,8 @@ mod tests {
 
     #[test]
     fn deletes_session_jsonl_and_empty_parent_but_rejects_outside_paths() {
-        let base = std::env::temp_dir().join(format!(
-            "mina-pi-sessions-del-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("mina-pi-sessions-del-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let root = base.join("sessions");
         let project_dir = root.join("--tmp-proj--");
