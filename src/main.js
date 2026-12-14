@@ -1012,6 +1012,7 @@ function createTabRecord({
   id,
   title,
   kind,
+  parentId,
   customTitle,
   sessionFile,
   sessionName,
@@ -1027,7 +1028,8 @@ function createTabRecord({
   return {
     id: id || makeTabId(),
     title: title || "",
-    kind: kind === "plan" ? "plan" : "chat",
+    kind: kind === "plan" ? "plan" : kind === "subagent" ? "subagent" : "chat",
+    parentId: parentId || "",
     customTitle: customTitle || "",
     sessionName: sessionName || "",
     titleFallback: titleFallback || "",
@@ -1187,6 +1189,7 @@ function persistTabs() {
           id: tab.id,
           title: tab.title,
           kind: tab.kind,
+          parentId: tab.parentId,
           customTitle: tab.customTitle,
           sessionFile: tab.sessionFile,
           sessionName: tab.sessionName,
@@ -1569,6 +1572,7 @@ async function createAgentTab({
   titleFallback = "",
   kind = "chat",
   title = "",
+  parentId = "",
 } = {}) {
   setPage("chat");
   if (pi.connecting) {
@@ -1580,6 +1584,7 @@ async function createAgentTab({
   const tab = createTabRecord({
     title: title || `线程 ${piTabs.length + 1}`,
     kind,
+    parentId,
     cwd: dir,
     sessionFile,
     sessionName,
@@ -1639,15 +1644,82 @@ async function createWorktreeThread() {
   }
 }
 
+async function delegateToSubagent() {
+  const task = typedInput.getValue().trim();
+  if (!task) {
+    toast("请先在输入框写下子任务目标", "warning");
+    return;
+  }
+  const root = effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir;
+  if (!root) {
+    toast("请先选择工作目录", "error");
+    return;
+  }
+  const parentId = activeTabId;
+  const name = `sub-${Date.now().toString(36)}`;
+  try {
+    const result = await invoke("worktree_create", { root, name });
+    if (!result?.path) throw new Error("未返回 worktree 路径");
+    rememberPinnedProject(result.path);
+    const tab = await createAgentTab({
+      cwd: result.path,
+      title: `子任务 ${name}`,
+      kind: "subagent",
+      parentId,
+    });
+    if (!tab) return;
+    typedInput.setValue(
+      `你是子任务代理，在独立 worktree 中完成以下任务。只修改当前 worktree，完成后给出摘要、变更文件与验证结果。\n\n${task}`
+    );
+    updateSendEnabled();
+    typedInput.focus();
+    await sendPi();
+    toast(`已把任务交给子代理 · ${result.branch}`, "success", 3200);
+  } catch (error) {
+    toast(`创建子代理失败：${errorText(error)}`, "error", 3600);
+  }
+}
+
+async function collectSubagentResults() {
+  const parent = activeTab();
+  if (!parent) return;
+  const children = piTabs.filter((tab) => tab.parentId === parent.id);
+  if (!children.length) {
+    toast("当前线程没有子任务", "info");
+    return;
+  }
+  const parts = [];
+  for (const child of children) {
+    try {
+      const data = await invoke("pi_request", {
+        tabId: child.id,
+        command: { type: "get_last_assistant_text" },
+      });
+      const text = String(data?.data?.text || data?.text || "").trim();
+      if (text) parts.push(`## ${tabTitle(child)}\n${text}`);
+    } catch (_) {
+      // A child that was never started has no last message; skip it.
+    }
+  }
+  if (!parts.length) {
+    toast("子任务还没有可汇总的结果", "info");
+    return;
+  }
+  typedInput.setValue(`以下是从子代理汇总的结果，请评估、合并或继续追问：\n\n${parts.join("\n\n")}`);
+  typedInput.focus();
+  updateSendEnabled();
+  toast(`已汇总 ${parts.length} 个子任务结果`, "success", 2400);
+}
+
 function updatePlanChrome() {
-   const tab = activeTab();
-   const isPlan = tab?.kind === "plan";
-   planBanner?.classList.toggle("hidden", !isPlan);
-   planTabBtn?.classList.toggle("is-active", isPlan);
-   if (planApproveBtn) {
-     planApproveBtn.disabled = !isPlan || streaming || !lastPlanText();
-   }
- }
+  const tab = activeTab();
+  const isPlan = tab?.kind === "plan";
+  planBanner?.classList.toggle("hidden", !isPlan);
+  planTabBtn?.classList.toggle("is-active", isPlan);
+  if (planApproveBtn) {
+    planApproveBtn.disabled = !isPlan || streaming || !lastPlanText();
+  }
+}
 
 async function startPlanTab() {
   if (streaming || piRun.active) {
@@ -3387,7 +3459,7 @@ function updateComposerControls() {
   renderPiStats();
   updatePlanChrome();
   updateSendEnabled();
- }
+}
 
 function setSendStop() {
   sendBtn.disabled = false;
@@ -5764,6 +5836,22 @@ function buildGlobalCommandItems() {
       subtitle: "为并行任务创建独立 Git 工作树",
       keywords: "worktree parallel branch 隔离 并行 分支",
       run: () => createWorktreeThread(),
+    },
+    {
+      group: "快捷操作",
+      icon: "persona",
+      label: "把输入框任务交给子代理",
+      subtitle: "在独立 worktree 中运行，完成后可汇总",
+      keywords: "subagent delegate 子代理 委托 并行",
+      run: () => delegateToSubagent(),
+    },
+    {
+      group: "快捷操作",
+      icon: "file",
+      label: "汇总子任务结果",
+      subtitle: "把当前线程的子代理结果放回输入框",
+      keywords: "subagent collect 汇总 子任务 结果",
+      run: () => collectSubagentResults(),
     },
     {
       group: "快捷操作",
