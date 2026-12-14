@@ -191,6 +191,15 @@ pub fn audit_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app_data_dir(app)?.join("audit.jsonl"))
 }
 
+#[cfg(unix)]
+fn set_private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn set_private(_path: &Path) {}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
@@ -212,7 +221,9 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("无法替换策略文件: {e}")
-    })
+    })?;
+    set_private(path);
+    Ok(())
 }
 
 fn normalize_policy(mut policy: PolicyConfig) -> PolicyConfig {
@@ -303,7 +314,9 @@ pub fn policy_audit_append(app: AppHandle, entry: AuditEntry) -> Result<(), Stri
         .append(true)
         .open(&path)
         .map_err(|e| format!("无法打开审计日志: {e}"))?;
-    writeln!(file, "{line}").map_err(|e| format!("无法写入审计日志: {e}"))
+    writeln!(file, "{line}").map_err(|e| format!("无法写入审计日志: {e}"))?;
+    set_private(&path);
+    Ok(())
 }
 
 #[tauri::command]

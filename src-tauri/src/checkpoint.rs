@@ -161,6 +161,16 @@ fn ensure_repo(git_dir: &Path, work_tree: &Path) -> Result<(), String> {
             "coverage/",
             "*.log",
             ".DS_Store",
+            ".env",
+            ".env.*",
+            ".ssh/",
+            ".aws/",
+            ".gnupg/",
+            "id_rsa",
+            "id_ed25519",
+            "*.pem",
+            "*.p12",
+            "*.pfx",
         ]
         .join("\n");
         fs::write(info.join("exclude"), format!("{excludes}\n"))
