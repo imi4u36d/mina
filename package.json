@@ -1,0 +1,20 @@
+{
+  "name": "mina",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "fetch:pi": "node scripts/fetch-pi.mjs",
+    "build:js": "esbuild src/main.js --bundle --format=esm --outfile=src/main.bundle.js --log-level=warning",
+    "watch:js": "esbuild src/main.js --bundle --format=esm --outfile=src/main.bundle.js --watch --log-level=warning"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.1"
+  }
+}

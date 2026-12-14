@@ -1,0 +1,872 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mina</title>
+    <link rel="icon" type="image/png" href="assets/app-icon.png" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="codex-shell.css" />
+    <link rel="stylesheet" href="pi-attachments.css" />
+    <link rel="stylesheet" href="pi-command-palette.css" />
+    <link rel="stylesheet" href="pi-diff.css" />
+    <script type="module" src="/main.bundle.js" defer></script>
+  </head>
+
+  <body>
+    <div class="app is-empty">
+      <!-- Full-Height Codex Left Sidebar -->
+      <aside class="codex-sidebar" id="codex-sidebar" aria-label="项目与线程"></aside>
+      <div class="pane-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度"></div>
+
+      <!-- Main Column (Topbar + Stage + Collapsible Right Inspector) -->
+      <div class="main-shell">
+        <header class="main-topbar" id="topbar" data-tauri-drag-region>
+          <div class="main-topbar-left">
+            <!-- Revealed only when sidebar is collapsed -->
+            <div class="topbar-collapsed-nav">
+              <button
+                class="topbar-icon-btn tactile"
+                id="sidebar-expand-btn"
+                type="button"
+                title="展开侧边栏 (⌘B)"
+                aria-label="展开侧边栏"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+                  <path d="M9.5 4.5v15" />
+                </svg>
+              </button>
+              <button
+                class="topbar-icon-btn tactile"
+                id="topbar-new-btn"
+                type="button"
+                title="新建线程 (⌘N)"
+                aria-label="新建线程"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12.5 5.5H6.6c-1 0-1.8.8-1.8 1.8v10c0 1 .8 1.8 1.8 1.8h10c1 0 1.8-.8 1.8-1.8v-5.9" />
+                  <path d="m10.2 13.8.6-2.6L17.2 5a1.7 1.7 0 0 1 2.4 2.4l-6.4 6.4-3 .9Z" />
+                </svg>
+              </button>
+            </div>
+
+            <!-- Subpage Header (visible on Skills or Settings page) -->
+            <div class="topbar-subpage-bar hidden" id="topbar-subpage-bar">
+              <button class="topbar-back-btn tactile" id="topbar-back-btn" type="button" title="返回对话 (Esc)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M19 12H5m0 0 6-6m-6 6 6 6" />
+                </svg>
+                <span>返回对话</span>
+              </button>
+              <span class="topbar-subpage-sep" aria-hidden="true">/</span>
+              <span class="topbar-subpage-title" id="topbar-subpage-title">设置</span>
+            </div>
+
+            <!-- Active Chat Thread & Project Context -->
+            <div class="topbar-chat-context" id="topbar-chat-context">
+              <button
+                class="topbar-thread-title"
+                id="chat-title"
+                type="button"
+                title="点击重命名线程"
+              >新线程</button>
+
+              <span class="topbar-ctx-sep" aria-hidden="true">/</span>
+
+              <div class="topbar-menu-anchor">
+                <button
+                  class="topbar-project-pill tactile"
+                  id="workspace-pill"
+                  type="button"
+                  title="切换项目工作目录"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3.5 7.2c0-1 .8-1.7 1.8-1.7h4l1.8 2h7.6c1 0 1.8.8 1.8 1.8v8.2c0 1-.8 1.7-1.8 1.7H5.3c-1 0-1.8-.8-1.8-1.7V7.2Z" />
+                  </svg>
+                  <span class="workspace-pill-label" id="workspace-pill-label">工作目录</span>
+                  <svg class="tray-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m6 9.5 6 6 6-6" />
+                  </svg>
+                </button>
+                <div class="codex-popover hidden" id="workspace-menu" role="menu"></div>
+              </div>
+
+              <button
+                class="topbar-git-branch hidden tactile"
+                id="topbar-git-branch"
+                type="button"
+                title="查看 Git 变更"
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="7" cy="6.5" r="2.2" />
+                  <circle cx="17" cy="8.5" r="2.2" />
+                  <circle cx="7" cy="17.5" r="2.2" />
+                  <path d="M7 8.7v6.6M17 10.7c0 3-2.2 4.3-6 4.3H9.2" />
+                </svg>
+                <span id="topbar-git-branch-label">main</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="main-topbar-right">
+            <div class="rate-readout" id="rate-readout" data-visible="false" data-live="false" aria-hidden="true" title="实时解码速度">
+              <div class="rate-readout-inner">
+                <span class="rate-value num" id="rate-value">0.0</span>
+                <span class="rate-unit">tok/s</span>
+              </div>
+            </div>
+
+            <div class="topbar-menu-anchor hidden" id="topbar-tabs-wrap">
+              <button
+                class="topbar-tabs-btn tactile"
+                id="topbar-tabs-btn"
+                type="button"
+                title="并发运行中的线程"
+                aria-haspopup="menu"
+                aria-expanded="false"
+              >
+                <span class="topbar-tabs-dot" id="topbar-tabs-dot" aria-hidden="true"></span>
+                <span class="num" id="topbar-tabs-count">1</span>
+                <span>并发</span>
+              </button>
+              <div class="codex-popover codex-popover-right hidden" id="topbar-tabs-menu" role="menu"></div>
+            </div>
+
+            <div class="topbar-menu-anchor">
+              <button
+                class="topbar-open-btn tactile"
+                id="topbar-open-btn"
+                type="button"
+                title="在外部应用中打开当前目录"
+                aria-haspopup="menu"
+                aria-expanded="false"
+              >
+                <span>打开</span>
+                <svg class="tray-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9.5 6 6 6-6" />
+                </svg>
+              </button>
+              <div class="codex-popover codex-popover-right hidden" id="topbar-open-menu" role="menu"></div>
+            </div>
+
+            <button
+              class="topbar-diff-btn tactile"
+              id="topbar-diff-btn"
+              type="button"
+              title="查看代码变更 (⌘⇧D)"
+              aria-label="查看代码变更"
+            >
+              <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4" y="4" width="16" height="16" rx="2.5" />
+                <path d="M9 9.5h4M11 7.5v4M9 15.5h6" />
+              </svg>
+              <span class="topbar-diff-add num hidden" id="topbar-diff-add">+0</span>
+              <span class="topbar-diff-del num hidden" id="topbar-diff-del">-0</span>
+            </button>
+
+            <button
+              class="topbar-icon-btn tactile"
+              id="inspector-toggle-btn"
+              type="button"
+              title="切换右侧检查器 (⌘\)"
+              aria-label="切换右侧检查器"
+              aria-pressed="false"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+                <path d="M14.5 4.5v15" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="main-body">
+          <div class="main-stage">
+            <!-- Chat Page -->
+            <section class="page-view animate-page-enter" id="view-chat">
+              <div class="chat-stage">
+                <div class="chat-scroll" id="chat">
+                  <div class="welcome-wrap" id="empty-state">
+                    <div class="welcome-inner">
+                      <div class="stagger-rise welcome-icon-wrap" style="--stagger: 0">
+                        <img src="assets/app-icon.png" alt="Mina" class="welcome-mark animate-float-slow" draggable="false" />
+                      </div>
+                      <h1 class="welcome-title stagger-rise" id="empty-title" style="--stagger: 1">今天想构建什么？</h1>
+                      <button
+                        class="welcome-project-chip stagger-rise tactile"
+                        id="welcome-project-chip"
+                        type="button"
+                        style="--stagger: 2"
+                        title="点击切换项目目录"
+                      >
+                        <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M3.5 7.2c0-1 .8-1.7 1.8-1.7h4l1.8 2h7.6c1 0 1.8.8 1.8 1.8v8.2c0 1-.8 1.7-1.8 1.7H5.3c-1 0-1.8-.8-1.8-1.7V7.2Z" />
+                        </svg>
+                        <span id="welcome-project-name">工作目录</span>
+                        <span class="welcome-branch-pill hidden" id="welcome-branch-pill">main</span>
+                      </button>
+
+                      <div class="welcome-starters stagger-rise" id="welcome-starters" style="--stagger: 3">
+                        <button type="button" class="welcome-starter-card tactile" data-starter="请分析当前工作目录的项目结构、技术栈与核心入口文件。">
+                          <span class="starter-title">梳理项目架构</span>
+                          <span class="starter-desc">快速理解目录结构、依赖与核心入口</span>
+                        </button>
+                        <button type="button" class="welcome-starter-card tactile" data-starter="请检查当前 Git 工作区的改动，评估潜在问题并给出改进建议。">
+                          <span class="starter-title">审查当前变更</span>
+                          <span class="starter-desc">基于 Git Diff 检查边界条件与代码质量</span>
+                        </button>
+                        <button type="button" class="welcome-starter-card tactile" data-starter="帮我运行项目测试或编译检查，定位并修复发现的问题。">
+                          <span class="starter-title">运行测试与构建</span>
+                          <span class="starter-desc">执行测试套件并自动排查报错</span>
+                        </button>
+                        <button type="button" class="welcome-starter-card tactile" data-starter="列出当前项目中值得优先重构或优化的地方，先给出方案再动手。">
+                          <span class="starter-title">规划重构方案</span>
+                          <span class="starter-desc">先设计清晰步骤，再分步安全修改</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="chat-column hidden" id="chat-inner"></div>
+                </div>
+
+                <!-- Composer Area -->
+                <div class="composer-area" id="composer-area">
+                  <div class="composer-top-scrim" id="composer-top-scrim" aria-hidden="true"></div>
+                  <button
+                    class="jump-bottom glass-panel tactile hidden"
+                    id="jump-bottom"
+                    type="button"
+                    title="跳到最新"
+                    aria-label="跳到最新"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 5v14m0 0 6-6m-6 6-6-6" />
+                    </svg>
+                  </button>
+
+                  <div class="composer-column composer-column-compact" id="composer-column">
+                    <div class="composer-shell" id="composer-shell">
+                      <div class="collapsible" id="composer-banner-collapse" aria-hidden="true" inert>
+                        <div class="collapsible-inner">
+                          <div class="composer-banner">
+                            <div class="extension-status hidden" id="extension-status"></div>
+                            <div class="queue-strip hidden" id="queue-strip"></div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="composer-body">
+                        <div class="attachment-strip" id="attachment-strip" hidden></div>
+                        <div class="composer-field" id="composer-field">
+                          <div class="composer-mirror" aria-hidden="true">
+                            <div class="composer-mirror-inner" id="composer-mirror"></div>
+                          </div>
+                          <textarea
+                            id="input"
+                            class="composer-input"
+                            rows="1"
+                            placeholder=""
+                            aria-label="消息输入框"
+                          ></textarea>
+                        </div>
+                      </div>
+
+                      <div class="composer-tray">
+                        <div class="tray-left">
+                          <button
+                            class="composer-icon-btn tactile"
+                            id="attach-btn"
+                            type="button"
+                            title="添加图片（最多 4 张）"
+                            aria-label="添加图片"
+                          >
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                              <path d="M12 5v14M5 12h14" />
+                            </svg>
+                          </button>
+
+                          <button
+                            class="composer-icon-btn tactile"
+                            id="mention-file-btn"
+                            type="button"
+                            title="浏览工作区文件并引用 @路径 (⌘⇧E)"
+                            aria-label="引用文件"
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <circle cx="12" cy="12" r="3.6" />
+                              <path d="M15.6 8.4v4.4a2.2 2.2 0 0 0 4.4 0V12a8 8 0 1 0-3.2 6.4" />
+                            </svg>
+                          </button>
+
+                          <button
+                            class="composer-queue-btn tactile hidden"
+                            id="queue-mode-btn"
+                            type="button"
+                            title="切换流式发送方式：引导或跟进"
+                            aria-label="切换流式发送方式"
+                            data-mode="steer"
+                          >
+                            <span id="queue-mode-label">引导</span>
+                          </button>
+                        </div>
+
+                        <div class="tray-right">
+                          <div class="composer-model-tray">
+                            <button
+                              class="model-picker-btn composer-tray-btn tactile"
+                              id="model-picker-btn"
+                              type="button"
+                              title="选择模型"
+                              aria-label="选择模型"
+                            >
+                              <span class="model-picker-mark" id="model-picker-mark"></span>
+                              <span class="model-label" id="model-label">选择模型</span>
+                              <svg class="tray-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="m6 9.5 6 6 6-6" />
+                              </svg>
+                            </button>
+
+                            <span class="composer-tray-sep hidden" id="thinking-sep" aria-hidden="true"></span>
+                            <div id="thinking-slider-host" class="hidden"></div>
+                          </div>
+
+                          <button
+                            class="send-btn"
+                            id="send-btn"
+                            type="button"
+                            title="发送"
+                            aria-label="发送消息"
+                            disabled
+                          >
+                            <svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <path d="M12 19V5m0 0-6 6m6-6 6 6" />
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Codex Composer Bottom Context Strip -->
+                    <div class="composer-context-bar" id="composer-context-bar">
+                      <button class="ctx-bar-item" id="ctx-bar-project" type="button" title="切换项目工作目录">
+                        <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M3.5 7.2c0-1 .8-1.7 1.8-1.7h4l1.8 2h7.6c1 0 1.8.8 1.8 1.8v8.2c0 1-.8 1.7-1.8 1.7H5.3c-1 0-1.8-.8-1.8-1.7V7.2Z" />
+                        </svg>
+                        <span id="ctx-bar-project-name">工作目录</span>
+                      </button>
+                      <button class="ctx-bar-item hidden" id="ctx-bar-branch" type="button" title="查看 Git 变更">
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <circle cx="7" cy="6.5" r="2.2" />
+                          <circle cx="17" cy="8.5" r="2.2" />
+                          <circle cx="7" cy="17.5" r="2.2" />
+                          <path d="M7 8.7v6.6M17 10.7c0 3-2.2 4.3-6 4.3H9.2" />
+                        </svg>
+                        <span id="ctx-bar-branch-name">main</span>
+                      </button>
+                      <span class="ctx-bar-spacer"></span>
+                      <button class="ctx-bar-item num" id="ctx-bar-usage" type="button" title="查看当前会话上下文统计">上下文 --</button>
+                      <button class="ctx-bar-item" id="ctx-bar-cmd" type="button" title="打开命令面板 (⌘K)">⌘K 命令</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="chat-stage-spacer chat-stage-spacer-active" id="chat-stage-spacer" aria-hidden="true"></div>
+              </div>
+            </section>
+
+            <!-- Skills & Commands View -->
+            <section class="page-view animate-page-enter hidden" id="view-skills" aria-label="命令与技能">
+              <div class="skills-scroll">
+                <div class="skills-layout">
+                  <div class="skills-head">
+                    <div>
+                      <h2 class="skills-title">命令与技能</h2>
+                      <p class="skills-sub">来自当前工作目录与 Pi 全局配置的斜杠命令、技能和提示词模板，点击即可填入对话使用。</p>
+                    </div>
+                    <button class="btn btn-sm" id="skills-refresh-btn" type="button">刷新列表</button>
+                  </div>
+                  <div class="skills-toolbar">
+                    <div class="skills-search-wrap">
+                      <svg class="skills-search-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="10.8" cy="10.8" r="6.2" />
+                        <path d="m15.4 15.4 4.1 4.1" />
+                      </svg>
+                      <input
+                        class="skills-search-input"
+                        id="skills-search-input"
+                        type="text"
+                        placeholder="搜索命令名、来源或描述…"
+                        autocomplete="off"
+                        spellcheck="false"
+                      />
+                    </div>
+                    <div class="skills-filter-pills" id="skills-filter-pills" role="group" aria-label="来源筛选">
+                      <button type="button" class="skills-filter-pill is-active" data-skill-filter="all">全部</button>
+                      <button type="button" class="skills-filter-pill" data-skill-filter="skill">技能</button>
+                      <button type="button" class="skills-filter-pill" data-skill-filter="extension">扩展</button>
+                      <button type="button" class="skills-filter-pill" data-skill-filter="prompt">提示词</button>
+                    </div>
+                  </div>
+                  <div class="skills-grid" id="skills-grid"></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Settings Page -->
+            <section class="page-view animate-page-enter hidden" id="view-settings" aria-label="设置">
+              <div class="settings-scroll">
+                <div class="settings-layout">
+                  <nav class="settings-nav" role="tablist" aria-orientation="vertical" aria-label="设置分组">
+                    <button
+                      class="settings-nav-item tactile is-active"
+                      id="tab-appearance"
+                      type="button"
+                      role="tab"
+                      aria-selected="true"
+                      aria-controls="panel-appearance"
+                      data-panel="appearance"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
+                        <circle cx="15" cy="7" r="2" />
+                        <circle cx="9" cy="17" r="2" />
+                      </svg>
+                      <span>通用</span>
+                    </button>
+                    <button
+                      class="settings-nav-item tactile"
+                      id="tab-pi"
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                      aria-controls="panel-pi"
+                      data-panel="pi"
+                      tabindex="-1"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+                        <path d="m7 9 3 3-3 3M12.5 15H17" />
+                      </svg>
+                      <span>内置 Pi</span>
+                    </button>
+                    <button
+                      class="settings-nav-item tactile"
+                      id="tab-backends"
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                      aria-controls="panel-backends"
+                      data-panel="backends"
+                      tabindex="-1"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="6" y="6" width="12" height="12" rx="2.2" />
+                        <path d="M9.5 9.5h5v5h-5zM9 2.8v3.2M15 2.8v3.2M9 18v3.2M15 18v3.2M2.8 9h3.2M2.8 15h3.2M18 9h3.2M18 15h3.2" />
+                      </svg>
+                      <span>模型服务</span>
+                    </button>
+                    <button
+                      class="settings-nav-item tactile"
+                      id="tab-about"
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                      aria-controls="panel-about"
+                      data-panel="about"
+                      tabindex="-1"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="8.6" />
+                        <path d="M12 10.6v5.4M12 7.7v.2" />
+                      </svg>
+                      <span>关于</span>
+                    </button>
+                  </nav>
+
+                  <div class="settings-content">
+                    <!-- General / Appearance -->
+                    <section class="settings-panel animate-page-enter" id="panel-appearance" role="tabpanel" aria-labelledby="tab-appearance" data-panel="appearance">
+                      <div class="settings-divide">
+                        <div class="setting-row">
+                          <div class="setting-row-main">
+                            <span class="setting-row-title">外观</span>
+                            <span class="setting-row-hint">跟随系统自动切换日间与夜间，或固定模式</span>
+                          </div>
+                          <div class="segmented" id="theme-segmented" role="group" aria-label="外观">
+                            <span class="segmented-thumb" aria-hidden="true"></span>
+                            <button class="segmented-btn" type="button" data-theme="auto">跟随系统</button>
+                            <button class="segmented-btn" type="button" data-theme="light">日间</button>
+                            <button class="segmented-btn" type="button" data-theme="dark">夜间</button>
+                          </div>
+                        </div>
+
+                        <div class="setting-row">
+                          <div class="setting-row-main">
+                            <span class="setting-row-title">界面字号</span>
+                            <span class="setting-row-hint">窗口内正文与字段的字号，12–18 px</span>
+                          </div>
+                          <div class="font-size-control">
+                            <input
+                              class="field-input font-size-input num"
+                              id="font-size-input"
+                              type="number"
+                              inputmode="numeric"
+                              min="12"
+                              max="18"
+                              value="15"
+                              aria-label="界面字号"
+                            />
+                            <span class="font-size-unit">px</span>
+                          </div>
+                        </div>
+
+                        <div class="setting-accent-block">
+                          <div class="setting-accent-head">
+                            <div class="setting-row-main">
+                              <span class="setting-row-title">主题色</span>
+                              <span class="setting-row-hint">默认图标橙；只影响强调色，状态色不跟随</span>
+                            </div>
+                            <button class="btn btn-xs btn-pill" id="accent-reset-btn" type="button">恢复默认</button>
+                          </div>
+                          <div class="accent-row">
+                            <div class="accent-swatches" id="accent-swatches"></div>
+                            <div class="accent-custom-wrap">
+                              <span class="accent-custom-label">自定义</span>
+                              <label class="accent-custom-pill" id="accent-custom-pill" title="自定义主题色">
+                                <input type="color" id="accent-color-input" value="#ff862f" aria-label="自定义主题色" />
+                              </label>
+                            </div>
+                          </div>
+                          <div class="accent-preview">
+                            <span class="accent-preview-pill">对话</span>
+                            <svg class="accent-preview-wave" viewBox="0 0 120 18" fill="none" aria-hidden="true">
+                              <path d="M2 12c14-10 24 8 38-2s24 8 38-2 24 8 40-2" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" />
+                            </svg>
+                            <span class="accent-preview-toggle"></span>
+                            <span class="accent-preview-dot">
+                              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="m5 12.5 4.2 4.2L19 7" />
+                              </svg>
+                            </span>
+                          </div>
+                        </div>
+
+                        <div class="setting-row">
+                          <div class="setting-row-main">
+                            <span class="setting-row-title">减少动态效果</span>
+                            <span class="setting-row-hint">关闭淡入、呼吸与打字晕开动画</span>
+                          </div>
+                          <label class="switch">
+                            <input type="checkbox" id="reduce-motion" />
+                            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                          </label>
+                        </div>
+                      </div>
+                    </section>
+
+                    <!-- Pi Agent -->
+                    <section class="settings-panel animate-page-enter hidden" id="panel-pi" role="tabpanel" aria-labelledby="tab-pi" data-panel="pi">
+                      <div class="settings-divide">
+                        <div class="settings-section-block">
+                          <div class="pi-status-row" data-state="idle">
+                            <span class="status-dot" id="pi-status-dot" aria-hidden="true"></span>
+                            <span class="pi-status-text" id="pi-status-text">就绪</span>
+                            <span class="pi-version-pill num" id="pi-version">内置引擎</span>
+                            <span class="pi-session num" id="pi-session-id"></span>
+                          </div>
+                          <div class="pi-form">
+                            <label class="field field-full">
+                              <span class="field-label">工作目录</span>
+                              <div class="field-input-row">
+                                <input class="field-input" id="pi-cwd" placeholder="留空使用当前目录或主目录" autocomplete="off" spellcheck="false" />
+                                <button class="btn btn-sm" id="pi-cwd-pick" type="button">选择目录…</button>
+                              </div>
+                            </label>
+                            <label class="field field-full">
+                              <span class="field-label">模型</span>
+                              <select class="field-select" id="pi-model">
+                                <option value="">暂无可用模型</option>
+                              </select>
+                            </label>
+                            <label class="field field-full">
+                              <span class="field-label">思考级别</span>
+                              <select class="field-select" id="pi-thinking">
+                                <option value="">默认</option>
+                              </select>
+                            </label>
+                          </div>
+                          <div class="settings-actions">
+                            <button class="btn btn-sm" id="pi-reconnect" type="button">重启引擎</button>
+                            <button class="btn btn-sm" id="pi-new-session" type="button">新建会话</button>
+                          </div>
+                        </div>
+
+                        <div class="setting-row">
+                          <div class="setting-row-main">
+                            <span class="setting-row-title">启动时恢复上次会话</span>
+                            <span class="setting-row-hint" id="pi-session-file">尚未建立会话</span>
+                          </div>
+                          <label class="switch">
+                            <input type="checkbox" id="pi-resume" checked />
+                            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                          </label>
+                        </div>
+
+                        <div class="setting-row">
+                          <div class="setting-row-main">
+                            <span class="setting-row-title">信任项目资源</span>
+                            <span class="setting-row-hint">启动时传入 --approve，加载项目级 AGENTS.md、扩展与技能；仅对可信目录开启</span>
+                          </div>
+                          <label class="switch">
+                            <input type="checkbox" id="pi-approve" />
+                            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                          </label>
+                        </div>
+                      </div>
+                    </section>
+
+                    <!-- Model Services -->
+                    <section class="settings-panel animate-page-enter hidden" id="panel-backends" role="tabpanel" aria-labelledby="tab-backends" data-panel="backends">
+                      <div class="settings-divide">
+                        <div class="settings-section-block">
+                          <div class="section-head section-head-row">
+                            <div>
+                              <h3>自定义模型服务</h3>
+                              <p>配置 Splash、LM Studio、Ollama 或任意 OpenAI 兼容端点；可用模型会自动同步到内置 Pi Agent，与云端模型统一使用</p>
+                            </div>
+                            <button class="btn btn-xs" id="backends-sync-btn" type="button">重新同步</button>
+                          </div>
+                          <div class="backend-list" id="backend-list"></div>
+                        </div>
+
+                        <div class="settings-section-block">
+                          <div class="section-head">
+                            <h3>添加服务</h3>
+                            <p>支持任意 OpenAI 兼容服务，如 Splash、LM Studio、Ollama、llama.cpp、vLLM</p>
+                          </div>
+                          <form class="backend-form" id="backend-form" novalidate>
+                            <label class="field">
+                              <span class="field-label">名称</span>
+                              <input class="field-input" id="b-name" placeholder="LM Studio" autocomplete="off" spellcheck="false" />
+                            </label>
+                            <label class="field">
+                              <span class="field-label">Base URL</span>
+                              <input class="field-input" id="b-url" placeholder="http://127.0.0.1:1234" autocomplete="off" spellcheck="false" />
+                            </label>
+                            <label class="field field-full">
+                              <span class="field-label">API Key（可选）</span>
+                              <input class="field-input" id="b-key" placeholder="留空即可" autocomplete="off" spellcheck="false" />
+                            </label>
+                            <p class="form-error" id="backend-error" role="alert" hidden>请填写名称和 Base URL。</p>
+                            <div class="form-actions">
+                              <button class="btn btn-primary btn-sm" id="add-backend" type="submit">添加服务</button>
+                            </div>
+                          </form>
+                        </div>
+                      </div>
+                    </section>
+
+                    <!-- About -->
+                    <section class="settings-panel animate-page-enter hidden" id="panel-about" role="tabpanel" aria-labelledby="tab-about" data-panel="about">
+                      <div class="about-hero">
+                        <img src="assets/app-icon.png" alt="Mina" class="about-icon" draggable="false" />
+                        <div>
+                          <div class="about-name">Mina</div>
+                          <div class="about-sub">内置 Pi Agent 的桌面 Coding Agent 客户端 · v0.1.0</div>
+                        </div>
+                      </div>
+
+                      <div class="settings-divide">
+                        <div class="info-row">
+                          <span>运行架构</span>
+                          <span class="info-value">Tauri 2 + Pi Agent RPC</span>
+                        </div>
+                        <div class="info-row">
+                          <span>数据存储</span>
+                          <span class="info-value">仅保存在本机</span>
+                        </div>
+                        <div class="info-row">
+                          <span>发送消息</span>
+                          <span class="info-value"><kbd>Enter</kbd></span>
+                        </div>
+                        <div class="info-row">
+                          <span>换行</span>
+                          <span class="info-value"><kbd>Shift</kbd> + <kbd>Enter</kbd></span>
+                        </div>
+                        <div class="info-row">
+                          <span>命令面板</span>
+                          <span class="info-value"><kbd>⌘</kbd> + <kbd>K</kbd></span>
+                        </div>
+                        <div class="info-row">
+                          <span>切换左侧边栏</span>
+                          <span class="info-value"><kbd>⌘</kbd> + <kbd>B</kbd></span>
+                        </div>
+                        <div class="info-row">
+                          <span>切换右侧检查器</span>
+                          <span class="info-value"><kbd>⌘</kbd> + <kbd>\</kbd></span>
+                        </div>
+                        <div class="info-row">
+                          <span>查看 Git 变更</span>
+                          <span class="info-value"><kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>D</kbd></span>
+                        </div>
+                        <div class="info-row">
+                          <span>浏览工作区文件</span>
+                          <span class="info-value"><kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>E</kbd></span>
+                        </div>
+                        <div class="info-row">
+                          <span>会话统计与分叉</span>
+                          <span class="info-value"><kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>S</kbd></span>
+                        </div>
+                        <div class="info-row">
+                          <span>新建线程</span>
+                          <span class="info-value"><kbd>⌘</kbd> + <kbd>N</kbd></span>
+                        </div>
+                        <div class="info-row">
+                          <span>打开设置</span>
+                          <span class="info-value"><kbd>⌘</kbd> + <kbd>,</kbd></span>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div class="pane-resizer hidden" id="inspector-resizer" role="separator" aria-orientation="vertical" aria-label="调整检查器宽度"></div>
+          <aside class="codex-inspector" id="codex-inspector" aria-label="代码变更、文件与会话检查器"></aside>
+        </div>
+      </div>
+    </div>
+
+    <!-- Live Pi Session Inspector DOM (mounted into Right Inspector 会话 tab) -->
+    <div class="hidden" id="session-inspector-mount">
+      <div class="pi-session-summary" id="pi-session-summary">
+        <div class="pi-session-card">
+          <div class="pi-session-head">
+            <div class="pi-session-title-wrap">
+              <button class="drawer-name" id="drawer-name" type="button" title="点击重命名会话">
+                未命名会话
+              </button>
+              <div class="drawer-cwd" id="drawer-cwd"></div>
+            </div>
+            <button class="icon-btn icon-btn-xs" id="drawer-rename" type="button" title="重命名会话" aria-label="重命名会话">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12.5 5.5H6.6c-1 0-1.8.8-1.8 1.8v10c0 1 .8 1.8 1.8 1.8h10c1 0 1.8-.8 1.8-1.8v-5.9" />
+                <path d="m10.2 13.8.6-2.6L17.2 5a1.7 1.7 0 0 1 2.4 2.4l-6.4 6.4-3 .9Z" />
+              </svg>
+            </button>
+          </div>
+          <div class="drawer-meta">
+            <span id="drawer-model">未选择模型</span>
+            <span id="drawer-msg-count">0 条消息</span>
+          </div>
+          <div class="context-block">
+            <div class="context-head">
+              <span>上下文用量</span>
+              <span class="context-label num" id="drawer-context-label">--</span>
+            </div>
+            <div class="context-bar" role="progressbar" aria-label="上下文用量">
+              <span class="context-fill" id="drawer-context-fill"></span>
+            </div>
+          </div>
+          <div class="drawer-stat-grid">
+            <div class="drawer-stat">
+              <span>输入</span>
+              <strong class="num" id="drawer-tokens-in">0</strong>
+            </div>
+            <div class="drawer-stat">
+              <span>输出</span>
+              <strong class="num" id="drawer-tokens-out">0</strong>
+            </div>
+            <div class="drawer-stat">
+              <span>费用</span>
+              <strong class="num" id="drawer-cost">$0</strong>
+            </div>
+          </div>
+          <div class="drawer-toggles">
+            <label class="drawer-toggle">
+              <span>自动压缩</span>
+              <span class="switch switch-sm">
+                <input type="checkbox" id="drawer-auto-compact" />
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              </span>
+            </label>
+            <label class="drawer-toggle">
+              <span>自动重试</span>
+              <span class="switch switch-sm">
+                <input type="checkbox" id="drawer-auto-retry" />
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div class="drawer-actions">
+          <button class="btn btn-xs" id="drawer-fork" type="button">分叉消息</button>
+          <button class="btn btn-xs" id="drawer-clone" type="button">复制分支</button>
+          <button class="btn btn-xs" id="drawer-compact" type="button">压缩上下文</button>
+          <button class="btn btn-xs" id="drawer-export" type="button">导出 HTML</button>
+          <button class="btn btn-xs" id="drawer-archive" type="button">归档会话</button>
+          <button class="btn btn-xs btn-danger" id="drawer-delete" type="button">删除会话</button>
+        </div>
+
+        <div class="drawer-forks hidden" id="drawer-forks">
+          <div class="drawer-forks-head">
+            <span>选择用户消息分叉</span>
+            <button class="icon-btn icon-btn-xs" id="drawer-forks-close" type="button" title="收起" aria-label="收起">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+                <path d="m6 6 12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </div>
+          <div class="drawer-fork-list" id="drawer-fork-list"></div>
+        </div>
+      </div>
+
+      <div class="drawer-foot" id="drawer-foot"></div>
+    </div>
+
+    <!-- Top-centered ToastHost -->
+    <div class="toast-host" id="toast-stack" aria-live="polite"></div>
+
+    <!-- Pi Extension UI Dialog -->
+    <div class="modal-root hidden" id="pi-ui-modal">
+      <div class="modal-scrim glass-scrim" id="pi-ui-scrim"></div>
+      <div class="modal-panel glass-panel pi-ui-card" role="dialog" aria-modal="true" aria-labelledby="pi-ui-title">
+        <h2 class="pi-ui-title" id="pi-ui-title">Pi 请求</h2>
+        <p class="pi-ui-message" id="pi-ui-message" hidden></p>
+        <div class="pi-ui-options" id="pi-ui-options" hidden></div>
+        <input class="field-input pi-ui-input" id="pi-ui-input" hidden />
+        <textarea class="field-textarea pi-ui-input" id="pi-ui-editor" rows="6" hidden></textarea>
+        <div class="pi-ui-actions">
+          <button class="btn btn-ghost btn-sm" id="pi-ui-cancel" type="button">取消</button>
+          <button class="btn btn-primary btn-sm" id="pi-ui-confirm" type="button">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Reusable Confirm Modal -->
+    <div class="modal-root hidden" id="confirm-modal">
+      <div class="modal-scrim glass-scrim" id="confirm-scrim"></div>
+      <div class="modal-panel glass-panel confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+        <h2 class="confirm-title" id="confirm-title">确认操作</h2>
+        <p class="confirm-message" id="confirm-message"></p>
+        <p class="confirm-note" id="confirm-note" hidden></p>
+        <div class="confirm-actions">
+          <button class="btn btn-ghost btn-sm" id="confirm-cancel" type="button">取消</button>
+          <button class="btn btn-primary btn-sm" id="confirm-ok" type="button">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Searchable Model Picker Modal -->
+    <div class="modal-root hidden" id="model-picker-modal"></div>
+
+    <!-- Global ⌘K Command Palette Modal -->
+    <div class="modal-root hidden" id="global-command-modal"></div>
+  </body>
+</html>

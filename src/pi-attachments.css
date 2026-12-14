@@ -1,0 +1,80 @@
+/* MIMI-aligned 52x52 image attachment thumbnails */
+
+.attachment-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid color-mix(in oklab, var(--line) 55%, transparent);
+}
+
+.attachment-strip[hidden] {
+  display: none;
+}
+
+.attachment-chip {
+  position: relative;
+  display: inline-flex;
+  animation: pop-in 220ms var(--ease-spring-snappy) both;
+}
+
+.attachment-thumb {
+  display: block;
+  width: 52px;
+  height: 52px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklab, var(--line) 85%, transparent);
+  background: var(--well);
+  object-fit: cover;
+  box-shadow: var(--shadow-xs);
+  transition: transform 150ms var(--ease-spring);
+}
+
+.attachment-chip:hover .attachment-thumb {
+  transform: scale(1.03);
+}
+
+.attachment-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--ink3);
+  font-size: 12px;
+  line-height: 1;
+  box-shadow: var(--shadow-xs);
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease, transform 150ms var(--ease-spring);
+}
+
+.attachment-remove:hover {
+  border-color: var(--line-strong);
+  color: var(--bad);
+}
+
+.attachment-remove:active {
+  transform: scale(0.92);
+}
+
+.attachment-count {
+  margin-left: auto;
+  align-self: flex-end;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink3);
+}
+
+.composer-shell.is-dragover {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
