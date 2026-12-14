@@ -5906,3 +5906,66 @@ button.quick-open-mode:hover {
   background: var(--accent);
   color: var(--on-accent);
 }
+
+/* Project context / rules */
+.rules-token-estimate {
+  flex: none;
+  color: var(--ink3);
+  font-size: 10.5px;
+}
+
+.rules-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 9px;
+}
+
+.rules-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas);
+  color: var(--ink2);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rules-tab.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.rules-tab code {
+  color: var(--ink3);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.rules-editor {
+  width: 100%;
+  min-height: 260px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.rules-actions {
+  justify-content: space-between;
+}
+
+.rules-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink3);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}

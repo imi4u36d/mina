@@ -225,6 +225,7 @@ export function createQuickOpen({ rootEl, invoke, getRoot, onInsertPath, onOpenF
         : "输入内容 · Enter 引用并定位 · Tab 切换文件 · Esc 关闭";
     activeIndex = 0;
     await refreshResults();
+    input.focus();
   }
  
   async function open(nextMode = "files") {

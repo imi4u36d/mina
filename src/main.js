@@ -20,6 +20,7 @@ import { createCheckpointsPanel } from "./checkpoints-panel.js";
 import { createQuickOpen } from "./quick-open.js";
 import { createGitCommitDialog } from "./git-commit.js";
 import { createMcpSettings } from "./mcp-settings.js";
+import { createProjectRules } from "./project-rules.js";
 
 // ---------------------------------------------------------------------------
 // Tauri Bridge (safe dynamic access)
@@ -148,6 +149,7 @@ let checkpointWarned = false;
 let quickOpen = null;
 let gitCommitDialog = null;
 let mcpSettings = null;
+let projectRules = null;
 const piEventLog = [];
 let threadTitleInput = null;
 let stickToBottom = true;
@@ -853,7 +855,7 @@ function setPage(page) {
 }
 
 function activateSettingsPanel(panel) {
-  if (!["appearance", "pi", "security", "verification", "extensions", "backends", "about"].includes(panel)) {
+  if (!["appearance", "pi", "security", "verification", "context", "extensions", "backends", "about"].includes(panel)) {
     panel = "appearance";
   }
   lastSettingsPanel = panel;
@@ -871,6 +873,9 @@ function activateSettingsPanel(panel) {
   }
   if (panel === "security" || panel === "verification") {
     securityCenter?.loadAll();
+  }
+  if (panel === "context") {
+    projectRules?.loadAll();
   }
   if (panel === "extensions") {
     mcpSettings?.loadAll();
@@ -1631,12 +1636,14 @@ async function createWorktreeThread() {
 }
 
 function updatePlanChrome() {
-  const tab = activeTab();
-  const isPlan = tab?.kind === "plan";
-  planBanner?.classList.toggle("hidden", !isPlan);
-  planTabBtn?.classList.toggle("is-active", isPlan);
-  if (planApproveBtn) planApproveBtn.disabled = !isPlan;
-}
+   const tab = activeTab();
+   const isPlan = tab?.kind === "plan";
+   planBanner?.classList.toggle("hidden", !isPlan);
+   planTabBtn?.classList.toggle("is-active", isPlan);
+   if (planApproveBtn) {
+     planApproveBtn.disabled = !isPlan || streaming || !lastPlanText();
+   }
+ }
 
 async function startPlanTab() {
   if (streaming || piRun.active) {
@@ -2494,6 +2501,7 @@ async function setWorkspaceDir(newDir, { restart = true } = {}) {
     updateWorkspaceChrome(resolvedDir);
     securityCenter?.loadChecks();
     mcpSettings?.load();
+    projectRules?.load();
   }
 
   if (restart && target !== previous) {
@@ -5229,10 +5237,12 @@ function finishPiRun(aborted = false) {
     tab.activeRun = false;
     if (tab.status !== "error") tab.status = "idle";
     tab.subtitle = "";
+    tab.queue = { steering: [], followUp: [] };
   }
   syncActiveTabFromPi();
   resetRate();
   refreshPiStats();
+  updatePlanChrome();
   codexInspector?.refreshFiles();
   scheduleGitRefresh();
   if (historyOpen) refreshSessionDrawer();
@@ -5726,6 +5736,14 @@ function buildGlobalCommandItems() {
         setPage("chat");
         openInspector("checkpoints");
       },
+    },
+    {
+      group: "快捷操作",
+      icon: "file",
+      label: "编辑项目规则",
+      subtitle: "AGENTS.md / CLAUDE.md / Pi 系统提示",
+      keywords: "rules agents memory 规则 记忆 上下文",
+      run: () => openSettings("context"),
     },
     {
       group: "快捷操作",
@@ -6494,6 +6512,11 @@ async function bootstrap() {
       typedInput.focus();
       updateSendEnabled();
     },
+  });
+  projectRules = createProjectRules({
+    invoke,
+    toast,
+    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
   });
   mcpSettings = createMcpSettings({
     invoke,

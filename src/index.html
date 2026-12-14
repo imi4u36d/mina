@@ -506,6 +506,22 @@
                     </button>
                     <button
                       class="settings-nav-item tactile"
+                      id="tab-context"
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                      aria-controls="panel-context"
+                      data-panel="context"
+                      tabindex="-1"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M7 4.2h6.8L18 8.4v10.4c0 1-.8 1.7-1.7 1.7H7c-1 0-1.7-.7-1.7-1.7V5.9c0-1 .7-1.7 1.7-1.7Z" />
+                        <path d="M13.5 4.2v4.5H18M9 13h6M9 16.5h4" />
+                      </svg>
+                      <span>上下文</span>
+                    </button>
+                    <button
+                      class="settings-nav-item tactile"
                       id="tab-extensions"
                       type="button"
                       role="tab"
@@ -867,6 +883,27 @@
                       </div>
                     </section>
 
+                    <!-- Project Context -->
+                    <section class="settings-panel animate-page-enter hidden" id="panel-context" role="tabpanel" aria-labelledby="tab-context" data-panel="context">
+                      <div class="settings-divide">
+                        <div class="settings-section-block">
+                          <div class="section-head section-head-row">
+                            <div>
+                              <h3>项目规则</h3>
+                              <p>Pi 会在会话启动时加载这些文件。保存后建议重启引擎或新建会话。</p>
+                            </div>
+                            <span class="rules-token-estimate num" id="rules-token-estimate"></span>
+                          </div>
+                          <div class="rules-tabs" id="rules-tabs" role="tablist" aria-label="项目规则文件"></div>
+                          <textarea class="field-textarea rules-editor" id="rules-editor" rows="14" spellcheck="false" placeholder="写下项目约定、命令、架构说明…"></textarea>
+                          <div class="settings-actions rules-actions">
+                            <span class="rules-status" id="rules-status"></span>
+                            <button class="btn btn-sm btn-primary" id="rules-save" type="button">保存规则</button>
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+
                     <!-- Extensions -->
                     <section class="settings-panel animate-page-enter hidden" id="panel-extensions" role="tabpanel" aria-labelledby="tab-extensions" data-panel="extensions">
                       <div class="settings-divide">
@@ -954,6 +991,14 @@
                         <div class="info-row">
                           <span>命令面板</span>
                           <span class="info-value"><kbd>⌘</kbd> + <kbd>K</kbd></span>
+                        </div>
+                        <div class="info-row">
+                          <span>快速打开文件</span>
+                          <span class="info-value"><kbd>⌘</kbd> + <kbd>P</kbd></span>
+                        </div>
+                        <div class="info-row">
+                          <span>搜索工作区内容</span>
+                          <span class="info-value"><kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>F</kbd></span>
                         </div>
                         <div class="info-row">
                           <span>切换左侧边栏</span>

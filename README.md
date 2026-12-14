@@ -1,3 +1,6 @@
+[![CI](https://github.com/imi4u36d/mina/actions/workflows/ci.yml/badge.svg)](https://github.com/imi4u36d/mina/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 # mina
 
 一个内置 Pi Agent 的桌面 AI 客户端（Tauri + Web 前端）。开箱即用内置 `pi` 引擎，自动同步本机 OpenAI 兼容推理服务（Splash / LM Studio / Ollama / vLLM 等）到 Pi，获得工具调用、多标签与会话管理能力。
@@ -21,6 +24,7 @@
 - 验证闭环：`.mina/checks.json` 配置测试 / 类型检查 / Lint，检查器展示结果、耗时与失败输出，可作为完成门禁
 - 计划模式：只读计划标签先给方案，批准后把计划交给执行标签；执行阶段恢复完整工具
 - 快速打开与搜索：⌘P 模糊打开文件、⌘⇧F 全文搜索、`@` 引用路径，输入框与文件树联动
+- 项目上下文：编辑 AGENTS.md、CLAUDE.md 与 Pi 系统提示，查看 token 估算，保存后下一轮生效
 - Git 交付：按文件选择性提交、查看分支并切换分支、显式确认后推送；提交不会带入未勾选的文件
 - 隔离 worktree：命令面板可为并行任务创建独立 Git 工作树，避免多个线程互相覆盖
 - MCP 与扩展：直接编辑用户级/项目级 MCP 配置，重启引擎后生效；技能与命令统一在技能页
@@ -69,6 +73,7 @@ npm run tauri build
 - `src-tauri/src/search.rs`：尊重 `.gitignore` 的文件列表与全文搜索，供 ⌘P / ⌘⇧F 使用
 - `src-tauri/src/git_ops.rs`：选择性 stage / commit、分支列表与切换，全部参数数组调用
 - `src-tauri/src/mcp.rs`：读写用户级/项目级 MCP 配置，Pi 负责连接、OAuth 与工具暴露
+- `src-tauri/src/rules.rs`：读取/保存 AGENTS.md、CLAUDE.md 与 Pi 系统提示
 - `src-tauri/src/worktree.rs`：在应用数据目录创建隔离 Git worktree，供并行线程使用
 - `src-tauri/resources/extensions/mina-guard.ts`：随包分发的 Pi 扩展，在 `tool_call` 执行前按策略拦截或确认
 - `src/main.js`：前端源码（ESM，import marked/dompurify），由 esbuild 打包成 `src/main.bundle.js` 供页面加载
@@ -77,6 +82,7 @@ npm run tauri build
 - `src/security-center.js` / `src/checks-panel.js` / `src/checkpoints-panel.js`：安全、验证与检查点 UI
 - `src/quick-open.js` / `src/git-commit.js`：快速打开、全文搜索与选择性提交对话框
 - `src/mcp-settings.js`：MCP 配置编辑、重启引擎与技能入口
+- `src/project-rules.js`：项目上下文编辑与 token 估算
 - `src/`：HTML/CSS + 打包后的 JS，通过 `window.__TAURI__` 调用后端命令、监听事件
 
 ## 默认模型服务

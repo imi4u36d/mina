@@ -154,9 +154,10 @@ pub fn git_branches(root: String) -> Result<Vec<GitBranch>, String> {
 pub fn git_checkout(root: String, branch: String, create: Option<bool>) -> Result<(), String> {
     let root = resolve_root(&root)?;
     let branch = branch.trim();
-    if branch.is_empty() {
-        return Err("分支名不能为空".to_string());
+    if branch.is_empty() || branch.starts_with('-') {
+        return Err("分支名无效".to_string());
     }
+    git(&root, &["check-ref-format", "--branch", branch])?;
     if create.unwrap_or(false) {
         git(&root, &["switch", "-c", branch])?;
     } else {

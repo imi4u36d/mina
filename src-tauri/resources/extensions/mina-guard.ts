@@ -165,6 +165,12 @@ function classify(tool: string, input: Record<string, unknown>, policy: Policy) 
     const command = String(input?.command || "");
     level = 1;
     reason = "命令执行";
+    if (
+      /(^|[\s"'=])(\.env|\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|credentials)([\s"'/]|$)/i.test(command) ||
+      /\/etc\/(passwd|shadow)/i.test(command)
+    ) {
+      return { level: 3, decision: "deny", reason: "命令访问受保护的敏感路径", summary, path: "" };
+    }
     if (/^\s*(ls|pwd|cat|head|tail|wc|rg|grep|find|git\s+(status|diff|log|show)|npm\s+(test|run\s+(test|typecheck|lint))|pnpm\s+(test|run)|cargo\s+(test|check|build|clippy))\b/i.test(command)) {
       level = 0;
       reason = "常规只读或验证命令";
