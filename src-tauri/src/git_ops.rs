@@ -176,3 +176,9 @@ mod tests {
         assert!(validate_paths(&root, &["/etc/passwd".to_string()]).is_err());
     }
 }
+
+#[tauri::command]
+pub fn git_push(root: String) -> Result<String, String> {
+    let root = resolve_root(&root)?;
+    git(&root, &["push"])
+}

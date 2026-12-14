@@ -148,6 +148,7 @@ let checkpointWarned = false;
 let quickOpen = null;
 let gitCommitDialog = null;
 let mcpSettings = null;
+const piEventLog = [];
 let threadTitleInput = null;
 let stickToBottom = true;
 let threadTitleFallback = "";
@@ -1011,6 +1012,7 @@ function createTabRecord({
   thinking,
   planText,
   queue,
+  interrupted,
   updatedAt,
 } = {}) {
   return {
@@ -1025,6 +1027,7 @@ function createTabRecord({
     model: model || "",
     thinking: thinking === undefined ? "" : thinking,
     planText: planText || "",
+    interrupted: !!interrupted,
     queue: queue && typeof queue === "object"
       ? {
           steering: Array.isArray(queue.steering) ? queue.steering : [],
@@ -1182,9 +1185,10 @@ function persistTabs() {
           cwd: tab.cwd,
           model: tab.model,
           thinking: tab.thinking,
-         planText: tab.planText,
-         queue: tab.queue,
-         updatedAt: tab.updatedAt,
+          planText: tab.planText,
+          queue: tab.queue,
+          interrupted: !!tab.interrupted,
+          updatedAt: tab.updatedAt,
         })),
       })
     );
@@ -1414,15 +1418,18 @@ function noteActivePiRecord(record) {
 function handleBackgroundPiEvent(tabId, record) {
   const tab = findTab(tabId);
   if (!tab || !record) return;
+  recordPiEvent(record, tabId);
   switch (record.type) {
     case "agent_start":
       tab.activeRun = true;
+      tab.interrupted = true;
       tab.status = "streaming";
       tab.subtitle = "";
       break;
     case "agent_end":
     case "agent_settled":
       tab.activeRun = false;
+      tab.interrupted = false;
       tab.status = tab.status === "error" ? "error" : "ok";
       tab.subtitle = "";
       break;
@@ -1554,6 +1561,7 @@ async function createAgentTab({
   kind = "chat",
   title = "",
 } = {}) {
+  setPage("chat");
   if (pi.connecting) {
     toast("内置引擎初始化中，请稍候。", "warning");
     return null;
@@ -1599,6 +1607,27 @@ async function createThreadInProject(dir) {
   }
 
   await createAgentTab({ cwd: targetDir });
+}
+
+async function createWorktreeThread() {
+  const root = effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir;
+  if (!root) {
+    toast("请先选择工作目录", "error");
+    return;
+  }
+  const name = `task-${Date.now().toString(36)}`;
+  try {
+    const result = await invoke("worktree_create", { root, name });
+    if (!result?.path) throw new Error("未返回 worktree 路径");
+    rememberPinnedProject(result.path);
+    await createAgentTab({
+      cwd: result.path,
+      title: `隔离 ${name}`,
+    });
+    toast(`已在 ${result.branch} 创建隔离 worktree`, "success", 3200);
+  } catch (error) {
+    toast(`创建隔离 worktree 失败：${errorText(error)}`, "error", 3600);
+  }
 }
 
 function updatePlanChrome() {
@@ -1648,6 +1677,10 @@ function lastPlanText() {
 }
 
 async function approvePlan() {
+  if (streaming || piRun.active) {
+    toast("请先停止计划生成，再批准执行。", "warning");
+    return;
+  }
   const plan = lastPlanText();
   if (!plan) {
     toast("还没有可批准的计划，请先生成计划内容。", "warning");
@@ -5033,7 +5066,7 @@ async function sendPi() {
     await queuePiMessage(text, images);
     return;
   }
- 
+
   const budget = Number(piSettings.budgetUsd) || 0;
   const spent = Number(piStats?.cost) || 0;
   if (budget > 0 && spent >= budget) {
@@ -5046,7 +5079,7 @@ async function sendPi() {
     });
     if (!ok) return;
   }
- 
+
   const protocolImages = images.map((image) => ({
     type: "image",
     data: image.data,
@@ -5116,7 +5149,7 @@ async function sendPi() {
     if (activeStateModelKey !== piSettings.model) {
       await applyPiModel(piSettings.model, { silent: true });
     }
- 
+
     const checkpointRoot = effectiveTabCwd(activeTab());
     if (checkpointRoot) {
       try {
@@ -5134,7 +5167,7 @@ async function sendPi() {
         }
       }
     }
- 
+
     setPiRunStatus("正在思考…");
     const response = await invoke("pi_request", {
       tabId: CURRENT_TAB_ID,
@@ -5435,11 +5468,35 @@ function handlePiUserMessage(message) {
   }
 }
 
+function recordPiEvent(record, tabId = CURRENT_TAB_ID) {
+  if (!record || typeof record !== "object") return;
+  const entry = {
+    at: Date.now(),
+    tabId,
+    type: record.type || "",
+  };
+  if (record.toolName) entry.toolName = record.toolName;
+  if (record.toolCallId) entry.toolCallId = record.toolCallId;
+  if (record.message?.role) entry.role = record.message.role;
+  if (record.method) entry.method = record.method;
+  if (record.error) entry.error = String(record.error).slice(0, 300);
+  if (record.finalError) entry.error = String(record.finalError).slice(0, 300);
+  if (record.success !== undefined) entry.success = Boolean(record.success);
+  if (record.attempt !== undefined) entry.attempt = record.attempt;
+  piEventLog.push(entry);
+  if (piEventLog.length > 600) piEventLog.splice(0, piEventLog.length - 600);
+}
+
 function handlePiEvent(record) {
+  recordPiEvent(record);
   if (!record || typeof record !== "object") return;
   switch (record.type) {
     case "agent_start":
       piRun.active = true;
+      if (activeTab()) {
+        activeTab().interrupted = true;
+        persistTabs();
+      }
       break;
     case "message_start":
       if (record.message?.role === "assistant") startPiMessage(record.message);
@@ -5498,6 +5555,7 @@ function handlePiEvent(record) {
         steering: [...piQueue.steering],
         followUp: [...piQueue.followUp],
       };
+      persistTabs();
       renderQueue();
       updateComposerControls();
       break;
@@ -5512,8 +5570,27 @@ function handlePiEvent(record) {
       handlePiUiRequest(record);
       break;
     case "agent_settled":
+      if (activeTab()) {
+        activeTab().interrupted = false;
+        persistTabs();
+      }
       if (piRun.active || streaming) finishPiRun(!!record.aborted);
-      securityCenter?.maybeAutoRun();
+      {
+        const run = securityCenter?.maybeAutoRun();
+        run?.then?.((results) => {
+          if (!Array.isArray(results) || !results.length) return;
+          const failed = results.filter((result) => result.status !== "passed");
+          if (!failed.length) return;
+          if (securityCenter?.getChecks?.().doneGate) {
+            setPiRunStatus(
+              `验证未通过：${failed.map((result) => result.name).join("、")}`,
+              "error"
+            );
+          } else {
+            toast(`${failed.length} 项检查未通过`, "warning", 2600);
+          }
+        });
+      }
       break;
     default:
       break;
@@ -5603,6 +5680,31 @@ function buildGlobalCommandItems() {
     {
       group: "快捷操作",
       icon: "gitBranch",
+      label: "推送当前分支…",
+      subtitle: "推送到已配置的远端",
+      keywords: "git push 推送 远端",
+      run: async () => {
+        const dir = effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir;
+        if (!dir) return;
+        const ok = await openConfirmModal({
+          title: "推送当前分支",
+          message: "将当前分支推送到已配置的远端。",
+          note: "推送不会自动执行，需要显式确认。",
+          confirmLabel: "推送",
+        });
+        if (!ok) return;
+        try {
+          await invoke("git_push", { root: dir });
+          toast("已推送当前分支", "success", 2400);
+          codexInspector?.refreshGit({ silent: true });
+        } catch (error) {
+          toast(`推送失败：${errorText(error)}`, "error", 3600);
+        }
+      },
+    },
+    {
+      group: "快捷操作",
+      icon: "gitBranch",
       label: "提交 Git 变更…",
       subtitle: "选择文件并写提交信息",
       keywords: "git commit 提交 变更",
@@ -5631,6 +5733,14 @@ function buildGlobalCommandItems() {
       subtitle: "编辑用户级/项目级 MCP 配置",
       keywords: "mcp extension 扩展 服务 配置",
       run: () => openSettings("extensions"),
+    },
+    {
+      group: "快捷操作",
+      icon: "folderPlus",
+      label: "在隔离 worktree 中新开线程",
+      subtitle: "为并行任务创建独立 Git 工作树",
+      keywords: "worktree parallel branch 隔离 并行 分支",
+      run: () => createWorktreeThread(),
     },
     {
       group: "快捷操作",
@@ -6074,54 +6184,55 @@ piReconnectBtn?.addEventListener("click", async () => {
   const ok = await connectPi({ restart: true, restoreHistory: true });
   if (ok) toast("已重启内置 Pi 引擎", "success", 2000);
 });
- piNewSessionBtn?.addEventListener("click", newPiSession);
- 
- diagCopyBtn?.addEventListener("click", async () => {
-   try {
-     const [info, status, paths, audit, checkpoints] = await Promise.all([
-       invoke("pi_info").catch(() => null),
-       invoke("pi_status", { tabId: CURRENT_TAB_ID }).catch(() => null),
-       invoke("policy_paths").catch(() => null),
-       invoke("policy_audit_list", { limit: 20 }).catch(() => []),
-       invoke("checkpoint_list", {
-         root: effectiveTabCwd(activeTab()) || piSettings.cwd || resolvedDefaultDir,
-       }).catch(() => []),
-     ]);
-     const diagnosis = {
-       app: "mina",
-       version: "0.1.0",
-       platform: navigator.userAgent,
-       pi: info,
-       piStatus: status,
-       model: pi.state?.model ? piModelKey(pi.state.model) : piSettings.model,
-       thinking: pi.state?.thinkingLevel || piSettings.thinking,
-       safetyMode: securityCenter?.getMode?.() || "unknown",
-       checks: securityCenter?.getChecks?.() || null,
-       checkResults: securityCenter?.getResults?.() || [],
-       checkpointCount: Array.isArray(checkpoints) ? checkpoints.length : null,
-       recentAudit: audit,
-       stderr: String(pi.stderr || "").slice(-4000),
-       paths,
-     };
-     await copyText(JSON.stringify(diagnosis, null, 2));
-     toast("诊断信息已复制到剪贴板", "success", 2400);
-   } catch (error) {
-     toast(`生成诊断信息失败：${errorText(error)}`, "error");
-   }
- });
- diagOpenBtn?.addEventListener("click", async () => {
-   try {
-     const paths = await invoke("policy_paths");
-     if (paths?.dataDir) {
-       await invoke("workspace_open_external", {
-         path: paths.dataDir,
-         target: "finder",
-       });
-     }
-   } catch (error) {
-     toast(`打开数据目录失败：${errorText(error)}`, "error");
-   }
- });
+piNewSessionBtn?.addEventListener("click", newPiSession);
+
+diagCopyBtn?.addEventListener("click", async () => {
+  try {
+    const [info, status, paths, audit, checkpoints] = await Promise.all([
+      invoke("pi_info").catch(() => null),
+      invoke("pi_status", { tabId: CURRENT_TAB_ID }).catch(() => null),
+      invoke("policy_paths").catch(() => null),
+      invoke("policy_audit_list", { limit: 20 }).catch(() => []),
+      invoke("checkpoint_list", {
+        root: effectiveTabCwd(activeTab()) || piSettings.cwd || resolvedDefaultDir,
+      }).catch(() => []),
+    ]);
+    const diagnosis = {
+      app: "mina",
+      version: "0.1.0",
+      platform: navigator.userAgent,
+      pi: info,
+      piStatus: status,
+      model: pi.state?.model ? piModelKey(pi.state.model) : piSettings.model,
+      thinking: pi.state?.thinkingLevel || piSettings.thinking,
+      safetyMode: securityCenter?.getMode?.() || "unknown",
+      checks: securityCenter?.getChecks?.() || null,
+      checkResults: securityCenter?.getResults?.() || [],
+      checkpointCount: Array.isArray(checkpoints) ? checkpoints.length : null,
+      recentAudit: audit,
+      recentEvents: piEventLog.slice(-160),
+      stderr: String(pi.stderr || "").slice(-4000),
+      paths,
+    };
+    await copyText(JSON.stringify(diagnosis, null, 2));
+    toast("诊断信息已复制到剪贴板", "success", 2400);
+  } catch (error) {
+    toast(`生成诊断信息失败：${errorText(error)}`, "error");
+  }
+});
+diagOpenBtn?.addEventListener("click", async () => {
+  try {
+    const paths = await invoke("policy_paths");
+    if (paths?.dataDir) {
+      await invoke("workspace_open_external", {
+        path: paths.dataDir,
+        target: "finder",
+      });
+    }
+  } catch (error) {
+    toast(`打开数据目录失败：${errorText(error)}`, "error");
+  }
+});
 
 // Pi Drawer Wiring
 drawerRename?.addEventListener("click", startRenameSession);
@@ -6185,7 +6296,7 @@ piUiEditor?.addEventListener("keydown", (e) => {
 document.addEventListener("keydown", (e) => {
    if (e.isComposing) return;
    if (quickOpen?.isOpen()) return;
- 
+
    if (e.key === "Escape") {
     closeAllTopbarMenus();
     if (isAppContextMenuOpen()) {
@@ -6252,19 +6363,19 @@ document.addEventListener("keydown", (e) => {
   }
 
   if (globalCommandModal.isOpen()) return;
- 
+
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === "p" || e.key === "P")) {
     e.preventDefault();
     quickOpen?.open("files");
     return;
   }
- 
+
   if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === "F" || e.key === "f")) {
     e.preventDefault();
     quickOpen?.open("text");
     return;
   }
- 
+
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === "b" || e.key === "B")) {
     e.preventDefault();
     toggleSidebar();
@@ -6337,7 +6448,17 @@ async function bootstrap() {
     persistTabs();
     toast("已把上次未发送的队列放回输入框", "info", 2600);
   }
- 
+  const interruptedTabs = piTabs.filter((tab) => tab.interrupted);
+  if (interruptedTabs.length) {
+    for (const tab of interruptedTabs) tab.interrupted = false;
+    persistTabs();
+    toast(
+      `检测到 ${interruptedTabs.length} 个上次运行中断的线程，可在检查点中回滚`,
+      "warning",
+      4200
+    );
+  }
+
   try {
     const savedOpen = localStorage.getItem(SIDEBAR_OPEN_KEY);
     sidebarOpen = savedOpen !== "false";

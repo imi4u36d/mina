@@ -430,15 +430,16 @@ export function createSecurityCenter({ invoke, toast, getRoot, onChecksUpdate, o
   }
 
   async function maybeAutoRun() {
-    if (!checks.autoRun?.length) return;
+    if (!checks.autoRun?.length) return [];
     const selected = checks.checks.filter((check) => checks.autoRun.includes(check.id));
-    if (!selected.length) return;
+    if (!selected.length) return [];
     const previous = checks.checks;
     checks.checks = selected;
-    await runChecks({ silent: true });
+    const results = await runChecks({ silent: true });
     checks.checks = previous;
     renderChecks();
     notifyChecks();
+    return results;
   }
 
   function bind() {

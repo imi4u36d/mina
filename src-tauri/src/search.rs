@@ -49,7 +49,7 @@ fn relative(root: &Path, path: &Path) -> String {
 }
 
 #[tauri::command]
-pub fn search_files(root: String, limit: Option<usize>) -> Result<Vec<FileEntry>, String> {
+fn search_files_inner(root: String, limit: Option<usize>) -> Result<Vec<FileEntry>, String> {
     let root = resolve_root(&root)?;
     let cap = limit.unwrap_or(20_000).clamp(1, MAX_FILE_SCAN);
     let mut entries = Vec::new();
@@ -85,7 +85,7 @@ pub fn search_files(root: String, limit: Option<usize>) -> Result<Vec<FileEntry>
 }
 
 #[tauri::command]
-pub fn search_text(
+fn search_text_inner(
     root: String,
     query: String,
     case_sensitive: Option<bool>,
@@ -149,6 +149,27 @@ pub fn search_text(
         }
     }
     Ok(matches)
+}
+
+#[tauri::command]
+pub async fn search_files(root: String, limit: Option<usize>) -> Result<Vec<FileEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || search_files_inner(root, limit))
+        .await
+        .map_err(|e| format!("搜索文件任务失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn search_text(
+    root: String,
+    query: String,
+    case_sensitive: Option<bool>,
+    limit: Option<usize>,
+) -> Result<Vec<TextMatch>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        search_text_inner(root, query, case_sensitive, limit)
+    })
+    .await
+    .map_err(|e| format!("搜索任务失败: {e}"))?
 }
 
 #[cfg(test)]

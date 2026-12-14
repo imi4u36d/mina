@@ -21,7 +21,10 @@
 - 验证闭环：`.mina/checks.json` 配置测试 / 类型检查 / Lint，检查器展示结果、耗时与失败输出，可作为完成门禁
 - 计划模式：只读计划标签先给方案，批准后把计划交给执行标签；执行阶段恢复完整工具
 - 快速打开与搜索：⌘P 模糊打开文件、⌘⇧F 全文搜索、`@` 引用路径，输入框与文件树联动
-- Git 交付：按文件选择性提交、查看分支并切换分支，提交不会带入未勾选的文件
+- Git 交付：按文件选择性提交、查看分支并切换分支、显式确认后推送；提交不会带入未勾选的文件
+- 隔离 worktree：命令面板可为并行任务创建独立 Git 工作树，避免多个线程互相覆盖
+- MCP 与扩展：直接编辑用户级/项目级 MCP 配置，重启引擎后生效；技能与命令统一在技能页
+- 预算与诊断：会话费用上限确认、复制脱敏诊断信息、打开应用数据目录
 - Enter 发送 / Shift+Enter 换行；⌘K 命令面板、⌘P 快速打开、⌘⇧F 搜索、⌘⇧S 会话面板、⌘N 新建会话
 
 ## 开发运行
@@ -66,6 +69,7 @@ npm run tauri build
 - `src-tauri/src/search.rs`：尊重 `.gitignore` 的文件列表与全文搜索，供 ⌘P / ⌘⇧F 使用
 - `src-tauri/src/git_ops.rs`：选择性 stage / commit、分支列表与切换，全部参数数组调用
 - `src-tauri/src/mcp.rs`：读写用户级/项目级 MCP 配置，Pi 负责连接、OAuth 与工具暴露
+- `src-tauri/src/worktree.rs`：在应用数据目录创建隔离 Git worktree，供并行线程使用
 - `src-tauri/resources/extensions/mina-guard.ts`：随包分发的 Pi 扩展，在 `tool_call` 执行前按策略拦截或确认
 - `src/main.js`：前端源码（ESM，import marked/dompurify），由 esbuild 打包成 `src/main.bundle.js` 供页面加载
 - `src/pi-attachments.js` / `src/pi-diff.js` / `src/pi-command-palette.js`：附件、diff 与斜杠命令面板模块

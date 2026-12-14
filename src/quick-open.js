@@ -44,7 +44,7 @@ export function createQuickOpen({ rootEl, invoke, getRoot, onInsertPath, onOpenF
       <div class="quick-open-search">
         <span class="quick-open-icon" data-quick-icon></span>
         <input class="quick-open-input" data-quick-input autocomplete="off" spellcheck="false" placeholder="搜索文件…" aria-label="搜索文件" />
-        <span class="quick-open-mode" data-quick-mode>文件</span>
+        <button type="button" class="quick-open-mode" data-quick-mode title="切换文件/内容搜索 (Tab)">文件</button>
       </div>
       <div class="quick-open-list sidebar-scroll-mask" data-quick-list></div>
       <div class="quick-open-foot">
@@ -140,17 +140,21 @@ export function createQuickOpen({ rootEl, invoke, getRoot, onInsertPath, onOpenF
     });
   }
 
-  function choose(index = activeIndex) {
+  function choose(index = activeIndex, { insert = false } = {}) {
     const item = results[index];
     if (!item) return;
     close();
-    if (mode === "files") {
+    if (mode === "files" && insert) {
       onInsertPath?.(item.path);
       onToast?.(`已引用 ${item.path}`, "success", 1500);
-    } else {
-      onInsertPath?.(item.path);
-      onOpenFile?.(item.path, item.line);
+      return;
     }
+    if (mode === "files") {
+      onOpenFile?.(item.path);
+      return;
+    }
+    onInsertPath?.(item.path);
+    onOpenFile?.(item.path, item.line);
   }
 
   async function loadFiles() {
@@ -209,23 +213,28 @@ export function createQuickOpen({ rootEl, invoke, getRoot, onInsertPath, onOpenF
     searchTimer = setTimeout(refreshResults, mode === "text" ? 180 : 30);
   }
 
-  async function open(nextMode = "files") {
+  async function applyMode(nextMode) {
     mode = nextMode === "text" ? "text" : "files";
-    isOpen = true;
     activeIndex = 0;
-    results = [];
-    input.value = "";
     input.placeholder = mode === "files" ? "搜索文件…" : "搜索工作区内容…";
     modeEl.textContent = mode === "files" ? "文件" : "内容";
     iconEl.innerHTML = iconSvg(mode === "files" ? "search" : "code", { size: 14 });
     hintEl.textContent =
       mode === "files"
-        ? "↑↓ 选择 · Enter 引用 · Esc 关闭"
-        : "输入内容搜索 · Enter 引用并定位 · Esc 关闭";
+        ? "↑↓ 选择 · Enter 打开 · ⇧Enter 引用 · Tab 切换内容"
+        : "输入内容 · Enter 引用并定位 · Tab 切换文件 · Esc 关闭";
+    activeIndex = 0;
+    await refreshResults();
+  }
+ 
+  async function open(nextMode = "files") {
+    isOpen = true;
+    results = [];
+    input.value = "";
     rootEl.classList.remove("hidden");
     render();
     requestAnimationFrame(() => input.focus());
-    await refreshResults();
+    await applyMode(nextMode);
   }
 
   input.addEventListener("input", scheduleSearch);
@@ -233,6 +242,21 @@ export function createQuickOpen({ rootEl, invoke, getRoot, onInsertPath, onOpenF
     if (event.key === "Escape") {
       event.preventDefault();
       close();
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      applyMode(mode === "files" ? "text" : "files");
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && event.shiftKey && (event.key === "F" || event.key === "f")) {
+      event.preventDefault();
+      applyMode("text");
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && (event.key === "P" || event.key === "p")) {
+      event.preventDefault();
+      applyMode("files");
       return;
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -246,10 +270,11 @@ export function createQuickOpen({ rootEl, invoke, getRoot, onInsertPath, onOpenF
     }
     if (event.key === "Enter" && !event.isComposing) {
       event.preventDefault();
-      choose();
+      choose(activeIndex, { insert: event.shiftKey });
     }
   });
   scrim.addEventListener("click", close);
+  modeEl.addEventListener("click", () => applyMode(mode === "files" ? "text" : "files"));
 
   return {
     open,

@@ -5891,3 +5891,18 @@ kbd {
     transform: translateY(0);
   }
 }
+
+.plan-banner {
+  animation: mina-row-in 160ms var(--ease-spring-out) both;
+}
+
+button.quick-open-mode {
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+button.quick-open-mode:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+}

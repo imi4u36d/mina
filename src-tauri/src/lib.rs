@@ -8,6 +8,7 @@ mod pi_sessions;
 mod policy;
 mod search;
 mod workspace;
+mod worktree;
 
 use tauri::Manager;
 
@@ -62,6 +63,9 @@ pub fn run() {
             git_ops::git_commit,
             git_ops::git_branches,
             git_ops::git_checkout,
+            git_ops::git_push,
+            worktree::worktree_create,
+            worktree::worktree_list,
             mcp::mcp_config_get,
             mcp::mcp_config_save
         ])
