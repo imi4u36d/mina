@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::oneshot;
 
 /// Session-specific env vars inherited from an enclosing pi/agent process.
-/// They must not leak into Mina's own pi process or it will attach to the
+/// They must not leak into mina's own pi process or it will attach to the
 /// caller's session instead of creating its own.
 const PI_ENV_PREFIXES: &[&str] = &[
     "PI_SESSION",

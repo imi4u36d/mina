@@ -966,7 +966,7 @@ mod tests {
         fs::create_dir_all(dir.join(".git")).unwrap();
         fs::write(dir.join(".env"), "SECRET=1").unwrap();
         fs::write(dir.join(".DS_Store"), "junk").unwrap();
-        fs::write(dir.join("README.md"), "# Mina").unwrap();
+        fs::write(dir.join("README.md"), "# mina").unwrap();
 
         let without_hidden = list_dir_inner(dir.to_str().unwrap(), false).unwrap();
         let names_default: Vec<&str> = without_hidden

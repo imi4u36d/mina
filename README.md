@@ -1,4 +1,4 @@
-# Mina
+# mina
 
 一个内置 Pi Agent 的桌面 AI 客户端（Tauri + Web 前端）。开箱即用内置 `pi` 引擎，自动同步本机 OpenAI 兼容推理服务（Splash / LM Studio / Ollama / vLLM 等）到 Pi，获得工具调用、多标签与会话管理能力。
 
@@ -66,7 +66,7 @@ npm run tauri build
 
 ## Pi Agent
 
-Mina 启动时会自动拉起内置的 Pi Agent，并复用 `~/.pi/agent/` 下的认证、扩展、技能与历史会话。
+mina 启动时会自动拉起内置的 Pi Agent，并复用 `~/.pi/agent/` 下的认证、扩展、技能与历史会话。
 
 1. 在设置 → **Pi Agent** 中可配置工作目录、默认模型、思考级别，以及「启动时恢复上次会话」「信任项目资源」等选项。
 2. 工作目录留空时使用当前目录（开发运行为项目目录），打包运行时回退到用户主目录。

@@ -348,7 +348,7 @@ function errorText(error) {
 }
 
 function modelShortName(id) {
-  if (!id) return "Mina";
+  if (!id) return "mina";
   const parts = String(id).split("/");
   return parts.length > 1 ? parts[parts.length - 1] : id;
 }
@@ -3032,9 +3032,9 @@ async function deleteProjectWorkspace(cwd, countHint = 0) {
     title: totalCount > 0 ? "移除工作区并删除会话" : "移除工作区",
     message:
       totalCount > 0
-        ? `确定从 Mina 移除工作区「${name}」，并永久删除其关联的 ${totalCount} 条会话记录吗？`
-        : `确定从 Mina 侧边栏移除工作区「${name}」吗？`,
-    note: "仅清理 Mina 中的工作区记录与会话历史，不会删除你电脑磁盘上的项目文件夹或代码。",
+        ? `确定从 mina 移除工作区「${name}」，并永久删除其关联的 ${totalCount} 条会话记录吗？`
+        : `确定从 mina 侧边栏移除工作区「${name}」吗？`,
+    note: "仅清理 mina 中的工作区记录与会话历史，不会删除你电脑磁盘上的项目文件夹或代码。",
     confirmLabel: totalCount > 0 ? "移除并删除会话" : "移除工作区",
     danger: totalCount > 0,
   });

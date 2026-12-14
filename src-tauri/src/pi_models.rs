@@ -1,7 +1,7 @@
 //! Probe OpenAI-compatible model services and safely merge them into
 //! Pi's `~/.pi/agent/models.json` (respecting `PI_CODING_AGENT_DIR`).
 //!
-//! Only providers listed in `.mina-managed-providers.json` are owned by Mina;
+//! Only providers listed in `.mina-managed-providers.json` are owned by mina;
 //! any manual entries in `models.json` are preserved untouched.
 
 use futures_util::future::join_all;
