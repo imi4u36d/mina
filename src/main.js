@@ -61,11 +61,8 @@ const PROJECTS_KEY = "mina.projects";
 const ARCHIVED_SESSIONS_KEY = "mina.archivedSessions";
 const ARCHIVED_PROJECTS_KEY = "mina.archivedProjects";
 
-const DEFAULT_BACKENDS = [
-  { id: "default-0", name: "Splash (本地)", baseUrl: "http://127.0.0.1:8000", apiKey: "" },
-  { id: "default-1", name: "LM Studio", baseUrl: "http://127.0.0.1:1234", apiKey: "" },
-  { id: "default-2", name: "Ollama", baseUrl: "http://127.0.0.1:11434", apiKey: "" },
-];
+const DEFAULT_BACKENDS = [];
+const LEGACY_DEFAULT_BACKEND_IDS = new Set(["default-0", "default-1", "default-2"]);
 
 const DEFAULT_PI_SETTINGS = {
   cwd: "",
@@ -75,6 +72,8 @@ const DEFAULT_PI_SETTINGS = {
   approveProject: false,
   autoRetry: true,
   budgetUsd: 0,
+  importSessions: null,
+  autoSuspendIdle: true,
   sessionFile: "",
 };
 
@@ -129,7 +128,6 @@ let piQueue = { steering: [], followUp: [] };
 let piSessionInput = null;
 
 let piConnectPromise = null;
-let bootstrapSyncPromise = null;
 
 // Shared UI & Streaming State
 let currentPage = "chat"; // "chat" | "skills" | "settings"
@@ -277,6 +275,7 @@ const sendBtn = document.getElementById("send-btn");
 // Settings DOM
 const settingsNavItems = [...document.querySelectorAll(".settings-nav-item")];
 const settingsPanels = [...document.querySelectorAll(".settings-panel")];
+const settingsScrollEl = document.querySelector(".settings-scroll");
 const themeSegmentedEl = document.getElementById("theme-segmented");
 const fontSizeInput = document.getElementById("font-size-input");
 const accentSwatchesEl = document.getElementById("accent-swatches");
@@ -289,16 +288,14 @@ const piStatusRow = document.querySelector(".pi-status-row");
 const piStatusText = document.getElementById("pi-status-text");
 const piVersionEl = document.getElementById("pi-version");
 const piSessionIdEl = document.getElementById("pi-session-id");
-const piCwdInput = document.getElementById("pi-cwd");
-const piCwdPickBtn = document.getElementById("pi-cwd-pick");
-const piModelSelect = document.getElementById("pi-model");
-const piThinkingSelect = document.getElementById("pi-thinking");
 const piReconnectBtn = document.getElementById("pi-reconnect");
 const piNewSessionBtn = document.getElementById("pi-new-session");
 const piSessionFileEl = document.getElementById("pi-session-file");
 const piResumeInput = document.getElementById("pi-resume");
 const piApproveInput = document.getElementById("pi-approve");
 const piBudgetInput = document.getElementById("pi-budget");
+const piImportSessionsInput = document.getElementById("pi-import-sessions");
+const piAutoSuspendInput = document.getElementById("pi-auto-suspend");
 const diagCopyBtn = document.getElementById("diag-copy");
 const diagOpenBtn = document.getElementById("diag-open");
 const checkUpdateBtn = document.getElementById("check-update");
@@ -674,7 +671,15 @@ function loadBackends() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length) return parsed;
+      if (Array.isArray(parsed) && parsed.length) {
+        const cleaned = parsed.filter(
+          (b) => !(LEGACY_DEFAULT_BACKEND_IDS.has(b?.id) && !b?.apiKey)
+        );
+        if (cleaned.length !== parsed.length) {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+        }
+        if (cleaned.length) return cleaned;
+      }
     }
   } catch (_) {}
   return DEFAULT_BACKENDS.map((b) => ({ ...b }));
@@ -814,10 +819,10 @@ function setStatus(state, label, title) {
       (state === "busy"
         ? "正在初始化内置引擎"
         : state === "warn"
-          ? "未检测到运行中的模型服务 · 点击重新检测"
+          ? "未配置模型 · 点击刷新"
           : state === "error"
             ? "内置 Pi 异常 · 点击重启"
-            : "检测本地模型服务"),
+            : "检测本地模型"),
   };
   codexSidebar?.setEngineStatus(lastEngineStatus);
   updateRateVisibility();
@@ -860,7 +865,7 @@ function setPage(page) {
 }
 
 function activateSettingsPanel(panel) {
-  if (!["appearance", "pi", "security", "verification", "context", "extensions", "backends", "about"].includes(panel)) {
+  if (!["appearance", "security", "verification", "context", "extensions", "backends", "about"].includes(panel)) {
     panel = "appearance";
   }
   lastSettingsPanel = panel;
@@ -871,8 +876,15 @@ function activateSettingsPanel(panel) {
     item.tabIndex = active ? 0 : -1;
   }
   for (const sec of settingsPanels) {
-    sec.classList.toggle("hidden", sec.dataset.panel !== panel);
+    const active = sec.dataset.panel === panel;
+    sec.classList.toggle("hidden", !active);
+    if (active) {
+      sec.classList.remove("animate-page-enter");
+      void sec.offsetWidth;
+      sec.classList.add("animate-page-enter");
+    }
   }
+  if (settingsScrollEl) settingsScrollEl.scrollTop = 0;
   if (panel === "appearance") {
     requestAnimationFrame(() => renderThemeSegmented(currentTheme()));
   }
@@ -926,12 +938,13 @@ function updateChatTitle() {
   if (!chatTitleEl || threadTitleInput) return;
   const tab = activeTab();
   const summary = currentSessionSummary();
-  const title =
+  const title = displayThreadTitle(
     (tab ? tab.customTitle || tab.sessionName || tab.titleFallback : "") ||
-    threadTitleFallback ||
-    summary?.firstUserText ||
-    tab?.title ||
-    "新线程";
+      threadTitleFallback ||
+      summary?.firstUserText ||
+      tab?.title ||
+      "新会话"
+  );
   chatTitleEl.textContent = title;
   chatTitleEl.title = `${title}（点击重命名）`;
 }
@@ -1024,6 +1037,8 @@ function createTabRecord({
   planText,
   phase,
   queue,
+  suspended,
+  lastActiveAt,
   interrupted,
   updatedAt,
 } = {}) {
@@ -1041,6 +1056,8 @@ function createTabRecord({
     thinking: thinking === undefined ? "" : thinking,
     planText: planText || "",
     phase: phase || "idle",
+    suspended: !!suspended,
+    lastActiveAt: lastActiveAt || Date.now(),
     interrupted: !!interrupted,
     queue: queue && typeof queue === "object"
       ? {
@@ -1117,17 +1134,21 @@ function removePinnedProject(dir) {
   renderSidebar();
 }
 
+function displayThreadTitle(text) {
+  return String(text || "").replace(/^线程\s*(\d+)$/, "会话 $1");
+}
+
 function effectiveTabCwd(tab) {
-  return normalizeDirPath(tab?.cwd || piSettings.cwd || resolvedDefaultDir || "");
+  return normalizeDirPath(tab?.cwd || "");
 }
 
 function tabTitle(tab) {
-  return (
+  return displayThreadTitle(
     tab?.customTitle ||
-    tab?.sessionName ||
-    tab?.titleFallback ||
-    tab?.title ||
-    "新线程"
+      tab?.sessionName ||
+      tab?.titleFallback ||
+      tab?.title ||
+      "新会话"
   );
 }
 
@@ -1151,6 +1172,7 @@ function renderSidebar() {
     archivedSessions,
     tabs: piTabs,
     sessions: piSessions,
+    sessionsEnabled: piSettings.importSessions === true,
     activeTabId,
     activeSessionFile: pi.state?.sessionFile || active?.sessionFile || "",
     activeCwd: effectiveTabCwd(active),
@@ -1175,6 +1197,12 @@ function renderTopbarTabsBadge() {
   const show = piTabs.length > 1 || anyBackgroundRunning;
   topbarTabsWrap.classList.toggle("hidden", !show);
   topbarTabsCount.textContent = String(piTabs.length);
+  const connected = piTabs.filter((tab) =>
+    tab.id === activeTabId ? pi.connected : tab.runtime?.connected
+  ).length;
+  topbarTabsBtn.title =
+    `${piTabs.length} 个已打开会话 · ${connected} 个保留 Pi 进程` +
+    "（后台空闲会话会自动休眠以释放内存）";
   topbarTabsBtn.classList.toggle(
     "has-streaming",
     piTabs.some((t) => t.activeRun || t.status === "streaming")
@@ -1204,6 +1232,8 @@ function persistTabs() {
           queue: tab.queue,
           interrupted: !!tab.interrupted,
           phase: tab.phase,
+          suspended: !!tab.suspended,
+          lastActiveAt: tab.lastActiveAt,
           updatedAt: tab.updatedAt,
         })),
       })
@@ -1224,8 +1254,8 @@ function initTabs() {
     piTabs.push(
       createTabRecord({
         ...raw,
-        title: raw.title || `线程 ${index + 1}`,
-        cwd: raw.cwd || piSettings.cwd || "",
+        title: displayThreadTitle(raw.title) || `会话 ${index + 1}`,
+        cwd: raw.cwd || "",
         model: raw.model || piSettings.model,
         thinking: raw.thinking ?? piSettings.thinking,
       })
@@ -1235,9 +1265,9 @@ function initTabs() {
   if (!piTabs.length) {
     piTabs.push(
       createTabRecord({
-        title: "线程 1",
+        title: "会话 1",
         sessionFile: piSettings.sessionFile || "",
-        cwd: piSettings.cwd || "",
+        cwd: "",
         model: piSettings.model,
         thinking: piSettings.thinking,
       })
@@ -1262,6 +1292,7 @@ function initTabs() {
 function snapshotActiveTab() {
   const tab = activeTab();
   if (!tab) return;
+  tab.lastActiveAt = Date.now();
   tab.runtime = {
     connected: pi.connected,
     pid: pi.pid,
@@ -1434,6 +1465,7 @@ function noteActivePiRecord(record) {
 function handleBackgroundPiEvent(tabId, record) {
   const tab = findTab(tabId);
   if (!tab || !record) return;
+  tab.lastActiveAt = Date.now();
   recordPiEvent(record, tabId);
   switch (record.type) {
     case "agent_start":
@@ -1502,6 +1534,7 @@ async function switchTab(id, { force = false } = {}) {
   resetTransientTabState();
 
   activeTabId = target.id;
+  target.lastActiveAt = Date.now();
   applyTabRuntime(target);
   clearChatUi();
   threadTitleFallback = target.titleFallback || "";
@@ -1586,10 +1619,10 @@ async function createAgentTab({
     toast("内置引擎初始化中，请稍候。", "warning");
     return null;
   }
-  const dir = normalizeDirPath(cwd || piSettings.cwd || resolvedDefaultDir || "");
+  const dir = normalizeDirPath(cwd || "");
   if (dir) rememberPinnedProject(dir);
   const tab = createTabRecord({
-    title: title || `线程 ${piTabs.length + 1}`,
+    title: title || `会话 ${piTabs.length + 1}`,
     kind,
     parentId,
     cwd: dir,
@@ -1606,9 +1639,46 @@ async function createAgentTab({
   return tab;
 }
 
+async function suspendTabProcess(tab) {
+  if (!tab || tab.id === activeTabId) return false;
+  if (tab.activeRun || tab.status === "streaming" || tab.pendingUi?.length) return false;
+  if (tab.queue?.steering?.length || tab.queue?.followUp?.length) return false;
+  if (!tab.runtime?.connected) return false;
+  tab.suspending = true;
+  await invoke("pi_stop", { tabId: tab.id }).catch(() => {});
+  tab.suspending = false;
+  tab.runtime = null;
+  tab.suspended = true;
+  tab.status = "idle";
+  tab.subtitle = "已休眠";
+  persistTabs();
+  renderTabs();
+  renderTopbarTabsBadge();
+  return true;
+}
+
+async function suspendIdleTabs() {
+  if (piSettings.autoSuspendIdle === false || pi.connecting) return;
+  const cutoff = Date.now() - 10 * 60 * 1000;
+  let count = 0;
+  for (const tab of piTabs) {
+    if (tab.id === activeTabId || (tab.lastActiveAt || 0) > cutoff) continue;
+    if (await suspendTabProcess(tab)) count += 1;
+  }
+  if (count) toast(`已休眠 ${count} 个后台会话，释放内存`, "info", 2600);
+}
+
+async function suspendBackgroundTabs() {
+  let count = 0;
+  for (const tab of piTabs) {
+    if (await suspendTabProcess(tab)) count += 1;
+  }
+  toast(count ? `已休眠 ${count} 个后台会话` : "没有可休眠的后台会话", "info", 2200);
+}
+
 async function createThreadInProject(dir) {
   setPage("chat");
-  const targetDir = normalizeDirPath(dir || effectiveTabCwd(activeTab()) || resolvedDefaultDir || "");
+  const targetDir = normalizeDirPath(dir || effectiveTabCwd(activeTab()) || "");
   if (targetDir) rememberPinnedProject(targetDir);
 
   const cur = activeTab();
@@ -1631,7 +1701,7 @@ async function createThreadInProject(dir) {
 }
 
 async function createWorktreeThread() {
-  const root = effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir;
+  const root = effectiveTabCwd(activeTab());
   if (!root) {
     toast("请先选择工作目录", "error");
     return;
@@ -1657,7 +1727,7 @@ async function delegateToSubagent() {
     toast("请先在输入框写下子任务目标", "warning");
     return;
   }
-  const root = effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir;
+  const root = effectiveTabCwd(activeTab());
   if (!root) {
     toast("请先选择工作目录", "error");
     return;
@@ -1692,7 +1762,7 @@ async function collectSubagentResults() {
   if (!parent) return;
   const children = piTabs.filter((tab) => tab.parentId === parent.id);
   if (!children.length) {
-    toast("当前线程没有子任务", "info");
+    toast("当前会话没有子任务", "info");
     return;
   }
   const parts = [];
@@ -1780,7 +1850,7 @@ async function exitPlanTab() {
     return;
   }
   tab.kind = "chat";
-  tab.title = tab.customTitle || "线程";
+  tab.title = tab.customTitle || "会话";
   persistTabs();
   updatePlanChrome();
   await connectPi({ restart: true, restoreHistory: true });
@@ -1857,7 +1927,7 @@ async function closeAgentTab(id, { silent = false } = {}) {
   const index = piTabs.findIndex((tab) => tab.id === id);
   if (index < 0) return;
   if (piTabs.length <= 1) {
-    if (!silent) toast("至少保留一个线程标签。", "warning");
+    if (!silent) toast("至少保留一个会话标签。", "warning");
     return;
   }
   if (id === activeTabId && pi.connecting) {
@@ -1891,7 +1961,7 @@ async function closeAgentTab(id, { silent = false } = {}) {
   } else {
     renderTabs();
   }
-  if (!silent) toast("已关闭线程标签", "info", 1600);
+  if (!silent) toast("已关闭会话标签", "info", 1600);
 }
 
 function renameAgentTab(id, title) {
@@ -2484,9 +2554,6 @@ function updateWorkspaceChrome(dirPath) {
   if (workspacePill) workspacePill.title = path ? `项目目录：${path}（点击切换）` : "切换项目目录";
   if (welcomeProjectName) welcomeProjectName.textContent = label;
   if (ctxBarProjectName) ctxBarProjectName.textContent = label;
-  if (piCwdInput && document.activeElement !== piCwdInput) {
-    piCwdInput.value = path;
-  }
 }
 
 function updateGitChrome(summary) {
@@ -2524,7 +2591,7 @@ function updateGitChrome(summary) {
 }
 
 async function showBranchMenu(anchorEl) {
-  const dir = effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir;
+  const dir = effectiveTabCwd(activeTab());
   if (!dir) return;
   try {
     const branches = await invoke("git_branches", { root: dir });
@@ -2586,7 +2653,6 @@ async function setWorkspaceDir(newDir, { restart = true } = {}) {
   const previous = normalizeDirPath(piSettings.cwd || "");
   if (streaming || piRun.active) {
     toast("请先停止当前回答再切换工作目录。", "warning");
-    if (piCwdInput) piCwdInput.value = previous;
     return false;
   }
 
@@ -2595,24 +2661,43 @@ async function setWorkspaceDir(newDir, { restart = true } = {}) {
   if (tab) tab.cwd = target;
   savePiSettings();
   persistTabs();
-  updateWorkspaceChrome(target || resolvedDefaultDir || "");
 
-  let resolvedDir = target;
-  if (!resolvedDir) {
-    try {
-      resolvedDir = await invoke("workspace_default_dir");
-      resolvedDefaultDir = normalizeDirPath(resolvedDir);
-    } catch (_) {}
+  if (!target) {
+    if (pi.connected) {
+      await invoke("pi_stop", { tabId: CURRENT_TAB_ID }).catch(() => {});
+    }
+    pi.connected = false;
+    pi.connecting = false;
+    pi.state = null;
+    pi.pid = null;
+    piSettings.sessionFile = "";
+    if (tab) {
+      tab.sessionFile = "";
+      tab.sessionName = "";
+      tab.titleFallback = "";
+      tab.status = "idle";
+      tab.subtitle = "";
+      tab.phase = "idle";
+    }
+    savePiSettings();
+    persistTabs();
+    updateWorkspaceChrome("");
+    clearChatUi();
+    setPiStatus("idle", "未选择工作目录");
+    renderTabs();
+    renderPiSettings();
+    toast("已清除工作目录", "info", 2000);
+    return true;
   }
-  if (resolvedDir) {
-    rememberPinnedProject(resolvedDir);
-    if (tab && !tab.cwd) tab.cwd = normalizeDirPath(resolvedDir);
-    await codexInspector?.setRootDir(resolvedDir);
-    updateWorkspaceChrome(resolvedDir);
-    securityCenter?.loadChecks();
-    mcpSettings?.load();
-    projectRules?.load();
-  }
+
+  const resolvedDir = target;
+  rememberPinnedProject(resolvedDir);
+  if (tab && !tab.cwd) tab.cwd = normalizeDirPath(resolvedDir);
+  await codexInspector?.setRootDir(resolvedDir);
+  updateWorkspaceChrome(resolvedDir);
+  securityCenter?.loadChecks();
+  mcpSettings?.load();
+  projectRules?.load();
 
   if (restart && target !== previous) {
     piSettings.sessionFile = "";
@@ -2725,6 +2810,7 @@ function initCodexShell() {
       onUnarchiveSession: (path) => unarchiveSessionItem(path),
       onDeleteSession: (session) => deleteSessionFile(session),
       onRefreshSessions: () => refreshSessionDrawer(),
+      onEnableSessions: () => enableSessionImport(),
       onStatusClick: () => refreshModels(),
     });
   }
@@ -2835,7 +2921,7 @@ function toggleWorkspaceMenu() {
 }
 
 async function openExternalTarget(target, customDir = null) {
-  const dir = customDir || effectiveTabCwd(activeTab()) || resolvedDefaultDir;
+  const dir = customDir || effectiveTabCwd(activeTab());
   if (!dir) {
     toast("当前没有可用的工作目录", "warning");
     return;
@@ -2853,7 +2939,7 @@ function toggleTopbarOpenMenu() {
   closeAllTopbarMenus();
   if (!willOpen) return;
 
-  const dir = effectiveTabCwd(activeTab()) || resolvedDefaultDir;
+  const dir = effectiveTabCwd(activeTab());
   topbarOpenMenu.innerHTML = "";
   const entries = [
     { label: "在 Finder 中显示", icon: "folderOpen", run: () => openExternalTarget("finder") },
@@ -2903,7 +2989,7 @@ function toggleTopbarTabsMenu() {
   topbarTabsMenu.innerHTML = "";
   const head = document.createElement("div");
   head.className = "codex-popover-label";
-  head.textContent = "运行中的并发线程";
+  head.textContent = "已打开的会话";
   topbarTabsMenu.appendChild(head);
 
   for (const tab of piTabs) {
@@ -3075,6 +3161,7 @@ function openConfirmModal({
   message = "",
   note = "",
   confirmLabel = "确定",
+  cancelLabel = "取消",
   danger = false,
 } = {}) {
   if (!confirmModalEl) return Promise.resolve(true);
@@ -3090,6 +3177,7 @@ function openConfirmModal({
     confirmOkBtn.textContent = confirmLabel;
     confirmOkBtn.classList.toggle("btn-danger-solid", Boolean(danger));
   }
+  if (confirmCancelBtn) confirmCancelBtn.textContent = cancelLabel;
 
   confirmModalEl.classList.remove("hidden");
   requestAnimationFrame(() => confirmOkBtn?.focus());
@@ -3140,7 +3228,7 @@ async function resetActiveTabToCleanSession(nextCwd = null) {
   tab.sessionName = "";
   tab.titleFallback = "";
   tab.customTitle = "";
-  tab.title = "线程 1";
+  tab.title = "会话 1";
   tab.activeRun = false;
   tab.status = "idle";
   tab.subtitle = "";
@@ -3155,7 +3243,7 @@ async function archiveLiveTab(tabId) {
   const tab = findTab(tabId);
   if (!tab) return;
   if (tab.activeRun || tab.status === "streaming" || (tab.id === activeTabId && streaming)) {
-    toast("请先停止当前正在运行的生成，再归档线程。", "warning");
+    toast("请先停止当前正在运行的生成，再归档会话。", "warning");
     return;
   }
 
@@ -3173,7 +3261,7 @@ async function archiveLiveTab(tabId) {
   }
   await fetchPiSessionList();
   renderSidebar();
-  toast(sessionFile ? "已归档线程（可在「已归档」中恢复）" : "已归档并重置空线程", "info", 2200);
+  toast(sessionFile ? "已归档会话（可在「已归档」中恢复）" : "已归档并重置空会话", "info", 2200);
 }
 
 async function deleteSessionFile(session, { skipConfirm = false } = {}) {
@@ -3247,10 +3335,10 @@ async function deleteLiveTab(tabId) {
     tab.sessionFile || (tab.id === activeTabId ? pi.state?.sessionFile : "") || "";
 
   const ok = await openConfirmModal({
-    title: sessionFile ? "永久删除会话" : "关闭空白线程",
+    title: sessionFile ? "永久删除会话" : "关闭空白会话",
     message: sessionFile
       ? `确定永久删除「${label}」及其会话记录吗？`
-      : `确定关闭线程「${label}」吗？`,
+      : `确定关闭会话「${label}」吗？`,
     note: sessionFile ? "此操作会删除该会话的磁盘记录文件，无法恢复。" : "",
     confirmLabel: sessionFile ? "永久删除" : "关闭",
     danger: Boolean(sessionFile),
@@ -3280,14 +3368,14 @@ async function deleteLiveTab(tabId) {
 
   renderSessionDrawer();
   renderSidebar();
-  toast(sessionFile ? "已永久删除会话" : "已重置线程", "success", 1800);
+  toast(sessionFile ? "已永久删除会话" : "已重置会话", "success", 1800);
 }
 
 function fallbackActiveCwdExcluding(excludedCwd) {
   const normEx = normalizeDirPath(excludedCwd);
   const candidate =
     pinnedProjects.find((p) => p !== normEx && !archivedProjects.has(p)) ||
-    (resolvedDefaultDir && resolvedDefaultDir !== normEx ? resolvedDefaultDir : "");
+    "";
   return candidate;
 }
 
@@ -3302,7 +3390,7 @@ async function relocateOrCloseTabsForProject(normCwd) {
       const nextDir = fallbackActiveCwdExcluding(normCwd);
       await invoke("pi_stop", { tabId: tab.id }).catch(() => {});
       pi.connected = false;
-      await resetActiveTabToCleanSession(nextDir || resolvedDefaultDir || "");
+      await resetActiveTabToCleanSession(nextDir || "");
     }
   }
 }
@@ -3316,7 +3404,7 @@ async function archiveProjectDir(cwd) {
       (t.activeRun || t.status === "streaming" || (t.id === activeTabId && streaming))
   );
   if (busy) {
-    toast("该工作区有线程正在生成回答，请先停止后再归档。", "warning");
+    toast("该工作区有会话正在生成回答，请先停止后再归档。", "warning");
     return;
   }
 
@@ -3349,7 +3437,7 @@ async function deleteProjectWorkspace(cwd, countHint = 0) {
       (t.activeRun || t.status === "streaming" || (t.id === activeTabId && streaming))
   );
   if (busy) {
-    toast("该工作区有线程正在生成回答，请先停止后再删除。", "warning");
+    toast("该工作区有会话正在生成回答，请先停止后再删除。", "warning");
     return;
   }
 
@@ -3522,7 +3610,7 @@ function renderBackendList() {
   if (!backends.length) {
     const empty = document.createElement("div");
     empty.className = "backend-empty";
-    empty.textContent = "还没有添加模型服务";
+    empty.textContent = "还没有添加模型";
     backendListEl.appendChild(empty);
     return;
   }
@@ -3634,7 +3722,7 @@ async function syncBackendsToPi({ silent = false, reloadPi = true } = {}) {
     }
     return result;
   } catch (err) {
-    if (!silent) toast(`同步模型服务失败：${errorText(err)}`, "error");
+    if (!silent) toast(`同步模型失败：${errorText(err)}`, "error");
     return null;
   } finally {
     if (backendsSyncBtn) {
@@ -3685,8 +3773,8 @@ function setPiStatus(state, text) {
     } else {
       setStatus(
         "warn",
-        "未检测到模型服务",
-        "内置 Pi 已就绪，但未检测到运行中的本地模型服务 · 点击重新检测"
+        "未配置模型",
+        "内置 Pi 已就绪，但尚未配置模型 · 点击刷新"
       );
     }
   } else if (state === "busy") {
@@ -3694,66 +3782,21 @@ function setPiStatus(state, text) {
   } else if (state === "error") {
     setStatus("error", "引擎异常", "内置 Pi 异常，点击重启");
   } else {
-    setStatus("idle", "内置 Pi", "内置 Pi 就绪 · 点击检测模型服务");
+    setStatus("idle", "内置 Pi", "内置 Pi 就绪 · 点击刷新模型");
   }
 }
 
 function renderPiSettings() {
   if (piResumeInput) piResumeInput.checked = !!piSettings.resume;
   if (piApproveInput) piApproveInput.checked = !!piSettings.approveProject;
+  if (piImportSessionsInput) piImportSessionsInput.checked = piSettings.importSessions === true;
+  if (piAutoSuspendInput) piAutoSuspendInput.checked = piSettings.autoSuspendIdle !== false;
   if (piBudgetInput && document.activeElement !== piBudgetInput) {
     piBudgetInput.value = String(Number(piSettings.budgetUsd) || 0);
   }
   if (piVersionEl) {
     piVersionEl.textContent = piBundleVersion ? `内置 ${piBundleVersion}` : "内置引擎";
   }
-  if (piCwdInput && document.activeElement !== piCwdInput) {
-    piCwdInput.value = piSettings.cwd ?? "";
-  }
-
-  if (piModelSelect && document.activeElement !== piModelSelect) {
-    const options = [];
-    if (!pi.models.length) {
-      options.push({
-        value: "",
-        label: pi.connecting ? "加载模型中…" : "暂无可用模型",
-      });
-    } else {
-      for (const model of pi.models) {
-        options.push({
-          value: piModelKey(model),
-          label: `${model.name || model.id} · ${model.provider}`,
-        });
-      }
-    }
-    piModelSelect.innerHTML = "";
-    for (const option of options) {
-      const el = document.createElement("option");
-      el.value = option.value;
-      el.textContent = option.label;
-      piModelSelect.appendChild(el);
-    }
-    piModelSelect.value = piSettings.model || "";
-  }
-
-  if (piThinkingSelect && document.activeElement !== piThinkingSelect) {
-    const levels = pi.levels.length
-      ? pi.levels
-      : ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-    piThinkingSelect.innerHTML = "";
-    const defaultOption = document.createElement("option");
-    defaultOption.value = "";
-    defaultOption.textContent = "默认";
-    piThinkingSelect.appendChild(defaultOption);
-    for (const level of levels) {
-      const el = document.createElement("option");
-      el.value = level;
-      el.textContent = level;
-      piThinkingSelect.appendChild(el);
-    }
-    piThinkingSelect.value = piSettings.thinking || "";
-  }
-
   if (piSessionFileEl) {
     if (pi.state?.sessionFile) {
       piSessionFileEl.textContent = pi.state.sessionFile;
@@ -3893,6 +3936,14 @@ async function connectPi(
   const run = (async () => {
     const tab = activeTab();
     if (!tab) return false;
+    const cwd = effectiveTabCwd(tab);
+    if (!cwd) {
+      setPiStatus("idle", "未选择工作目录");
+      tab.status = "idle";
+      tab.subtitle = "";
+      renderTabs();
+      return false;
+    }
     piSettings.sessionFile = tab.sessionFile || "";
     const readOnlyTools =
       tab.kind === "plan" || securityCenter?.getMode() === "read-only";
@@ -3917,7 +3968,7 @@ async function connectPi(
       const state = await invoke("pi_start", {
         tabId: CURRENT_TAB_ID,
         opts: {
-          cwd: effectiveTabCwd(tab) || piSettings.cwd.trim() || null,
+          cwd,
           sessionFile:
             piSettings.resume && piSettings.sessionFile
               ? piSettings.sessionFile
@@ -3932,6 +3983,7 @@ async function connectPi(
       pi.pid = status?.pid ?? null;
       pi.state = state || null;
       pi.connected = true;
+      tab.suspended = false;
       if (state?.sessionFile) {
         piSettings.sessionFile = state.sessionFile;
         tab.sessionFile = state.sessionFile;
@@ -4028,9 +4080,6 @@ async function connectPi(
 }
 
 async function ensurePiReady({ restoreHistory = false } = {}) {
-  if (bootstrapSyncPromise) {
-    await bootstrapSyncPromise.catch(() => {});
-  }
   if (pi.connected) return true;
   return connectPi({ restoreHistory });
 }
@@ -4294,7 +4343,38 @@ function renderSessionDrawer() {
   renderHistoryList();
 }
 
+async function ensureSessionImportChoice() {
+  if (piSettings.importSessions !== null) return;
+  const ok = await openConfirmModal({
+    title: "导入本机 Pi 会话？",
+    message:
+      "Mina 可以显示 ~/.pi/agent/sessions 中的历史会话，方便继续之前的 Pi 对话；也可以只显示当前会话。",
+    note: "之后随时可在设置 → 通用 中修改。",
+    confirmLabel: "导入会话",
+    cancelLabel: "暂不导入",
+  });
+  piSettings.importSessions = ok;
+  savePiSettings();
+  renderPiSettings();
+  if (ok) await fetchPiSessionList();
+  renderSidebar();
+}
+
+async function enableSessionImport() {
+  piSettings.importSessions = true;
+  savePiSettings();
+  await fetchPiSessionList();
+  renderPiSettings();
+  renderSidebar();
+  if (historyOpen) refreshSessionDrawer();
+  toast("已导入本机 Pi 会话", "success", 2000);
+}
+
 async function fetchPiSessionList() {
+  if (piSettings.importSessions !== true) {
+    piSessions = [];
+    return;
+  }
   try {
     const sessions = await invoke("pi_list_sessions", { limit: 120 });
     piSessions = Array.isArray(sessions) ? sessions : [];
@@ -4800,7 +4880,7 @@ function handlePiMessageEnd(message) {
     finalizePiMessage(msg, message);
   } else if (message.stopReason === "error") {
     addAssistantError(
-      stripAnsi(message.errorMessage || "模型请求失败，请检查模型服务是否正常运行。")
+      stripAnsi(message.errorMessage || "模型请求失败，请检查模型是否正常运行。")
     );
   }
   piRun.msg = null;
@@ -5182,6 +5262,11 @@ async function sendPi() {
   const text = typedInput.getValue().trim();
   const images = attachments.getImages();
   if (!text && !images.length) return;
+  if (!effectiveTabCwd(activeTab())) {
+    toast("请先选择工作目录，再发送消息", "warning", 2600);
+    await pickWorkspaceFolder({ createThread: false });
+    return;
+  }
   if (streaming) {
     await queuePiMessage(text, images);
     return;
@@ -5193,7 +5278,7 @@ async function sendPi() {
     const ok = await openConfirmModal({
       title: "已达到会话预算",
       message: `本会话已花费 ${formatCost(spent)}，超过预算上限 ${formatCost(budget)}。`,
-      note: "继续发送会产生额外费用；可在设置 → 内置 Pi 中调整上限。",
+      note: "继续发送会产生额外费用；可在设置 → 模型 中调整上限。",
       confirmLabel: "仍然发送",
       danger: true,
     });
@@ -5243,13 +5328,8 @@ async function sendPi() {
     }
 
     if (!hasAvailablePiModel(piSettings.model)) {
-      setPiRunStatus("正在检测本地 AI 服务…");
-      const syncRes = await syncBackendsToPi({ silent: true, reloadPi: false });
-      if (syncRes?.changed) {
-        await connectPi({ restart: true, restoreHistory: false });
-      } else {
-        await loadPiModelsAndLevels();
-      }
+      setPiRunStatus("正在读取已配置模型…");
+      await loadPiModelsAndLevels();
       const best = pickBestPiModel(pi.state?.model);
       if (best) {
         await applyPiModel(best, { silent: true });
@@ -5258,7 +5338,7 @@ async function sendPi() {
 
     if (!hasAvailablePiModel(piSettings.model)) {
       throw new Error(
-        "未检测到可用的 AI 模型服务。请确认本地 AI 服务（如 Splash / LM Studio / Ollama）已启动，或在右上角设置 → 模型服务中配置端点。"
+        "未配置可用模型。请在设置 → 模型 中手动添加 OpenAI 兼容端点，或先在 Pi 中配置模型。"
       );
     }
 
@@ -5788,11 +5868,19 @@ function buildGlobalCommandItems() {
     {
       group: "快捷操作",
       icon: "compose",
-      label: "新建线程",
-      subtitle: "在当前项目中开启新线程",
-      keywords: "new chat thread 新建 线程",
+      label: "新建会话",
+      subtitle: "在当前项目中开启新会话",
+      keywords: "new chat thread 新建 会话",
       shortcut: "⌘N",
       run: () => startNewChat(),
+    },
+    {
+      group: "快捷操作",
+      icon: "moon",
+      label: "休眠后台会话",
+      subtitle: "停止后台 Pi 进程以释放内存；切回时自动恢复",
+      keywords: "sleep suspend memory 休眠 后台 内存",
+      run: () => suspendBackgroundTabs(),
     },
     {
       group: "快捷操作",
@@ -5831,7 +5919,7 @@ function buildGlobalCommandItems() {
       subtitle: "推送到已配置的远端",
       keywords: "git push 推送 远端",
       run: async () => {
-        const dir = effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir;
+        const dir = effectiveTabCwd(activeTab());
         if (!dir) return;
         const ok = await openConfirmModal({
           title: "推送当前分支",
@@ -5892,7 +5980,7 @@ function buildGlobalCommandItems() {
     {
       group: "快捷操作",
       icon: "folderPlus",
-      label: "在隔离 worktree 中新开线程",
+      label: "在隔离 worktree 中新开会话",
       subtitle: "为并行任务创建独立 Git 工作树",
       keywords: "worktree parallel branch 隔离 并行 分支",
       run: () => createWorktreeThread(),
@@ -5909,7 +5997,7 @@ function buildGlobalCommandItems() {
       group: "快捷操作",
       icon: "file",
       label: "汇总子任务结果",
-      subtitle: "把当前线程的子代理结果放回输入框",
+      subtitle: "把当前会话的子代理结果放回输入框",
       keywords: "subagent collect 汇总 子任务 结果",
       run: () => collectSubagentResults(),
     },
@@ -6123,8 +6211,10 @@ listen("pi-exit", (event) => {
       tab.runtime = { connected: false, stderr: payload?.stderr || "" };
       tab.activeRun = false;
       tab.pendingUi = [];
-      tab.status = "error";
-      tab.subtitle = "引擎已退出";
+      const intentional = !!tab.suspending || !!tab.suspended;
+      tab.status = intentional ? "idle" : "error";
+      tab.subtitle = intentional ? "已休眠" : "引擎已退出";
+      if (intentional) tab.suspended = true;
       persistTabs();
       renderTabs();
     }
@@ -6324,12 +6414,6 @@ backendForm?.addEventListener("submit", async (e) => {
 });
 
 // Pi Settings Wiring
-piCwdInput?.addEventListener("change", () => {
-  setWorkspaceDir(piCwdInput.value.trim(), { restart: true });
-});
-piCwdPickBtn?.addEventListener("click", () => {
-  pickWorkspaceFolder();
-});
 piResumeInput?.addEventListener("change", () => {
   piSettings.resume = piResumeInput.checked;
   savePiSettings();
@@ -6338,17 +6422,33 @@ piApproveInput?.addEventListener("change", () => {
   piSettings.approveProject = piApproveInput.checked;
   savePiSettings();
 });
+piAutoSuspendInput?.addEventListener("change", () => {
+  piSettings.autoSuspendIdle = piAutoSuspendInput.checked;
+  savePiSettings();
+  if (piSettings.autoSuspendIdle) suspendIdleTabs();
+  toast(
+    piSettings.autoSuspendIdle ? "已开启后台会话自动休眠" : "已关闭后台会话自动休眠",
+    "info",
+    1800
+  );
+});
+piImportSessionsInput?.addEventListener("change", async () => {
+  if (piImportSessionsInput.checked) {
+    await enableSessionImport();
+    return;
+  }
+  piSettings.importSessions = false;
+  savePiSettings();
+  piSessions = [];
+  renderSidebar();
+  if (historyOpen) refreshSessionDrawer();
+  toast("已隐藏本机 Pi 会话", "info", 2000);
+});
 piBudgetInput?.addEventListener("change", () => {
   const value = Math.max(0, Number(piBudgetInput.value) || 0);
   piSettings.budgetUsd = value;
   piBudgetInput.value = String(value);
   savePiSettings();
-});
-piModelSelect?.addEventListener("change", () => {
-  if (piModelSelect.value) applyPiModel(piModelSelect.value);
-});
-piThinkingSelect?.addEventListener("change", () => {
-  applyPiThinking(piThinkingSelect.value);
 });
 piReconnectBtn?.addEventListener("click", async () => {
   await syncBackendsToPi({ silent: true, reloadPi: false });
@@ -6365,7 +6465,7 @@ diagCopyBtn?.addEventListener("click", async () => {
       invoke("policy_paths").catch(() => null),
       invoke("policy_audit_list", { limit: 20 }).catch(() => []),
       invoke("checkpoint_list", {
-        root: effectiveTabCwd(activeTab()) || piSettings.cwd || resolvedDefaultDir,
+        root: effectiveTabCwd(activeTab()),
       }).catch(() => []),
     ]);
     const diagnosis = {
@@ -6656,7 +6756,7 @@ async function bootstrap() {
     for (const tab of interruptedTabs) tab.interrupted = false;
     persistTabs();
     toast(
-      `检测到 ${interruptedTabs.length} 个上次运行中断的线程，可在检查点中回滚`,
+      `检测到 ${interruptedTabs.length} 个上次运行中断的会话，可在检查点中回滚`,
       "warning",
       4200
     );
@@ -6680,7 +6780,7 @@ async function bootstrap() {
   securityCenter = createSecurityCenter({
     invoke,
     toast,
-    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    getRoot: () => effectiveTabCwd(activeTab()),
     onChecksUpdate: () => checksPanel?.refresh(),
     onModeChange: async () => {
       if (pi.connected) await connectPi({ restart: true, restoreHistory: true });
@@ -6700,7 +6800,7 @@ async function bootstrap() {
   hunkReview = createHunkReview({
     invoke,
     toast,
-    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    getRoot: () => effectiveTabCwd(activeTab()),
     getTabId: () => activeTabId,
     requestConfirm: openConfirmModal,
     onReverted: () => {
@@ -6713,19 +6813,19 @@ async function bootstrap() {
   projectRules = createProjectRules({
     invoke,
     toast,
-    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    getRoot: () => effectiveTabCwd(activeTab()),
   });
   mcpSettings = createMcpSettings({
     invoke,
     toast,
-    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    getRoot: () => effectiveTabCwd(activeTab()),
     onRestart: () => connectPi({ restart: true, restoreHistory: true }),
     onOpenSkills: () => openSkillsPage(),
   });
   gitCommitDialog = createGitCommitDialog({
     rootEl: gitCommitModalEl,
     invoke,
-    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    getRoot: () => effectiveTabCwd(activeTab()),
     onCommitted: () => {
       codexInspector?.refreshGit({ silent: true });
       codexInspector?.refreshFiles();
@@ -6737,7 +6837,7 @@ async function bootstrap() {
   quickOpen = createQuickOpen({
     rootEl: quickOpenModalEl,
     invoke,
-    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    getRoot: () => effectiveTabCwd(activeTab()),
     onInsertPath: (rel) => insertWorkspacePath(rel),
     onOpenFile: (rel, line) => {
       setPage("chat");
@@ -6749,12 +6849,12 @@ async function bootstrap() {
   checkpointsPanel = createCheckpointsPanel({
     invoke,
     toast,
-    getRoot: () => effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir,
+    getRoot: () => effectiveTabCwd(activeTab()),
     getTabId: () => activeTabId,
     requestConfirm: openConfirmModal,
     isBusy: () => !!(streaming || piRun.active),
     onReviewHunks: async (item) => {
-      const dir = effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir;
+      const dir = effectiveTabCwd(activeTab());
       if (!dir) return;
       try {
         const diff = await invoke("checkpoint_diff", { root: dir, id: item.id });
@@ -6781,19 +6881,22 @@ async function bootstrap() {
   resolvedDefaultDir = normalizeDirPath(
     await invoke("workspace_default_dir").catch(() => "")
   );
-  const initialDir =
-    effectiveTabCwd(activeTab()) || piSettings.cwd.trim() || resolvedDefaultDir;
+  const initialDir = normalizeDirPath(activeTab()?.cwd || "");
+  updateWorkspaceChrome(initialDir);
   if (initialDir) {
-    rememberPinnedProject(initialDir);
     const active = activeTab();
     if (active && !active.cwd) {
       active.cwd = initialDir;
       persistTabs();
     }
-    updateWorkspaceChrome(initialDir);
     codexInspector?.setRootDir(initialDir).catch(() => {});
     securityCenter?.loadChecks();
+  } else {
+    setPiStatus("idle", "未选择工作目录");
   }
+
+  // Ask once whether to show the user's existing Pi sessions.
+  await ensureSessionImportChoice();
 
   // Populate sidebar history immediately without waiting for Pi RPC
   fetchPiSessionList().then(() => renderSidebar());
@@ -6807,9 +6910,12 @@ async function bootstrap() {
     })
     .catch(() => {});
 
-  bootstrapSyncPromise = syncBackendsToPi({ silent: true, reloadPi: false });
-  await bootstrapSyncPromise;
-  await connectPi({ restoreHistory: true });
+  if (initialDir) await connectPi({ restoreHistory: true });
+  window.setInterval(() => {
+    if (piSettings.autoSuspendIdle !== false) {
+      suspendIdleTabs().catch(() => {});
+    }
+  }, 60_000);
 }
 
 bootstrap();

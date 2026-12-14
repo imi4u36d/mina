@@ -16,7 +16,7 @@
   <body>
     <div class="app is-empty">
       <!-- Full-Height Codex Left Sidebar -->
-      <aside class="codex-sidebar" id="codex-sidebar" aria-label="项目与线程"></aside>
+      <aside class="codex-sidebar" id="codex-sidebar" aria-label="项目与会话"></aside>
       <div class="pane-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度"></div>
 
       <!-- Main Column (Topbar + Stage + Collapsible Right Inspector) -->
@@ -41,8 +41,8 @@
                 class="topbar-icon-btn tactile"
                 id="topbar-new-btn"
                 type="button"
-                title="新建线程 (⌘N)"
-                aria-label="新建线程"
+                title="新建会话 (⌘N)"
+                aria-label="新建会话"
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12.5 5.5H6.6c-1 0-1.8.8-1.8 1.8v10c0 1 .8 1.8 1.8 1.8h10c1 0 1.8-.8 1.8-1.8v-5.9" />
@@ -69,8 +69,8 @@
                 class="topbar-thread-title"
                 id="chat-title"
                 type="button"
-                title="点击重命名线程"
-              >新线程</button>
+                title="点击重命名会话"
+              >新会话</button>
 
               <span class="topbar-ctx-sep" aria-hidden="true">/</span>
 
@@ -124,13 +124,13 @@
                 class="topbar-tabs-btn tactile"
                 id="topbar-tabs-btn"
                 type="button"
-                title="并发运行中的线程"
+                title="已打开的会话；每个会话独立运行 Pi 进程"
                 aria-haspopup="menu"
                 aria-expanded="false"
               >
                 <span class="topbar-tabs-dot" id="topbar-tabs-dot" aria-hidden="true"></span>
                 <span class="num" id="topbar-tabs-count">1</span>
-                <span>并发</span>
+                <span>会话</span>
               </button>
               <div class="codex-popover codex-popover-right hidden" id="topbar-tabs-menu" role="menu"></div>
             </div>
@@ -459,22 +459,6 @@
                     </button>
                     <button
                       class="settings-nav-item tactile"
-                      id="tab-pi"
-                      type="button"
-                      role="tab"
-                      aria-selected="false"
-                      aria-controls="panel-pi"
-                      data-panel="pi"
-                      tabindex="-1"
-                    >
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
-                        <path d="m7 9 3 3-3 3M12.5 15H17" />
-                      </svg>
-                      <span>内置 Pi</span>
-                    </button>
-                    <button
-                      class="settings-nav-item tactile"
                       id="tab-security"
                       type="button"
                       role="tab"
@@ -551,7 +535,7 @@
                         <rect x="6" y="6" width="12" height="12" rx="2.2" />
                         <path d="M9.5 9.5h5v5h-5zM9 2.8v3.2M15 2.8v3.2M9 18v3.2M15 18v3.2M2.8 9h3.2M2.8 15h3.2M18 9h3.2M18 15h3.2" />
                       </svg>
-                      <span>模型服务</span>
+                      <span>模型</span>
                     </button>
                     <button
                       class="settings-nav-item tactile"
@@ -650,38 +634,18 @@
                           </label>
                         </div>
                       </div>
-                    </section>
 
-                    <!-- Pi Agent -->
-                    <section class="settings-panel animate-page-enter hidden" id="panel-pi" role="tabpanel" aria-labelledby="tab-pi" data-panel="pi">
                       <div class="settings-divide">
                         <div class="settings-section-block">
+                          <div class="section-head">
+                            <h3>会话与引擎</h3>
+                            <p>Pi 是内置引擎，通常无需手动配置；模型与工作目录分别在输入栏和顶部项目选择器中切换。</p>
+                          </div>
                           <div class="pi-status-row" data-state="idle">
                             <span class="status-dot" id="pi-status-dot" aria-hidden="true"></span>
                             <span class="pi-status-text" id="pi-status-text">就绪</span>
                             <span class="pi-version-pill num" id="pi-version">内置引擎</span>
                             <span class="pi-session num" id="pi-session-id"></span>
-                          </div>
-                          <div class="pi-form">
-                            <label class="field field-full">
-                              <span class="field-label">工作目录</span>
-                              <div class="field-input-row">
-                                <input class="field-input" id="pi-cwd" placeholder="留空使用当前目录或主目录" autocomplete="off" spellcheck="false" />
-                                <button class="btn btn-sm" id="pi-cwd-pick" type="button">选择目录…</button>
-                              </div>
-                            </label>
-                            <label class="field field-full">
-                              <span class="field-label">模型</span>
-                              <select class="field-select" id="pi-model">
-                                <option value="">暂无可用模型</option>
-                              </select>
-                            </label>
-                            <label class="field field-full">
-                              <span class="field-label">思考级别</span>
-                              <select class="field-select" id="pi-thinking">
-                                <option value="">默认</option>
-                              </select>
-                            </label>
                           </div>
                           <div class="settings-actions">
                             <button class="btn btn-sm" id="pi-reconnect" type="button">重启引擎</button>
@@ -702,24 +666,24 @@
 
                         <div class="setting-row">
                           <div class="setting-row-main">
-                            <span class="setting-row-title">信任项目资源</span>
-                            <span class="setting-row-hint">启动时传入 --approve，加载项目级 AGENTS.md、扩展与技能；仅对可信目录开启</span>
+                            <span class="setting-row-title">导入本机 Pi 会话</span>
+                            <span class="setting-row-hint">显示 ~/.pi/agent/sessions 中的历史；关闭后只显示当前会话</span>
                           </div>
                           <label class="switch">
-                            <input type="checkbox" id="pi-approve" />
+                            <input type="checkbox" id="pi-import-sessions" />
                             <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
                           </label>
                         </div>
- 
+
                         <div class="setting-row">
                           <div class="setting-row-main">
-                            <span class="setting-row-title">会话预算上限</span>
-                            <span class="setting-row-hint">达到上限后发送前会再次确认；0 表示不限制</span>
+                            <span class="setting-row-title">后台会话自动休眠</span>
+                            <span class="setting-row-hint">后台空闲 10 分钟后停止 Pi 进程以释放内存；切回时自动恢复会话</span>
                           </div>
-                          <div class="budget-input-wrap">
-                            <span class="budget-currency">$</span>
-                            <input class="field-input num" id="pi-budget" type="number" min="0" step="0.01" value="0" aria-label="会话预算上限（美元）" />
-                          </div>
+                          <label class="switch">
+                            <input type="checkbox" id="pi-auto-suspend" checked />
+                            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                          </label>
                         </div>
                       </div>
                     </section>
@@ -730,8 +694,8 @@
                         <div class="settings-section-block">
                           <div class="section-head section-head-row">
                             <div>
-                              <h3>自定义模型服务</h3>
-                              <p>配置 Splash、LM Studio、Ollama 或任意 OpenAI 兼容端点；可用模型会自动同步到内置 Pi Agent，与云端模型统一使用</p>
+                              <h3>已添加的模型</h3>
+                              <p>手动添加任意 OpenAI 兼容端点；Mina 只在你添加或点击同步时探测，不会自动导入本机服务。</p>
                             </div>
                             <button class="btn btn-xs" id="backends-sync-btn" type="button">重新同步</button>
                           </div>
@@ -740,8 +704,8 @@
 
                         <div class="settings-section-block">
                           <div class="section-head">
-                            <h3>添加服务</h3>
-                            <p>支持任意 OpenAI 兼容服务，如 Splash、LM Studio、Ollama、llama.cpp、vLLM</p>
+                            <h3>添加模型</h3>
+                            <p>填写名称与 Base URL；API Key 可选。添加后点击“重新同步”才会写入 Pi。</p>
                           </div>
                           <form class="backend-form" id="backend-form" novalidate>
                             <label class="field">
@@ -761,6 +725,16 @@
                               <button class="btn btn-primary btn-sm" id="add-backend" type="submit">添加服务</button>
                             </div>
                           </form>
+                        </div>
+                        <div class="setting-row">
+                          <div class="setting-row-main">
+                            <span class="setting-row-title">会话预算上限</span>
+                            <span class="setting-row-hint">达到上限后发送前会再次确认；0 表示不限制</span>
+                          </div>
+                          <div class="budget-input-wrap">
+                            <span class="budget-currency">$</span>
+                            <input class="field-input num" id="pi-budget" type="number" min="0" step="0.01" value="0" aria-label="会话预算上限（美元）" />
+                          </div>
                         </div>
                       </div>
                     </section>
@@ -830,6 +804,16 @@
                             </div>
                           </div>
                           <div class="policy-audit-list" id="policy-audit-list"></div>
+                        </div>
+                        <div class="setting-row">
+                          <div class="setting-row-main">
+                            <span class="setting-row-title">信任项目资源</span>
+                            <span class="setting-row-hint">启动时传入 --approve，加载项目级 AGENTS.md、扩展与技能；仅对可信目录开启</span>
+                          </div>
+                          <label class="switch">
+                            <input type="checkbox" id="pi-approve" />
+                            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                          </label>
                         </div>
                       </div>
                     </section>
@@ -1023,7 +1007,7 @@
                           <span class="info-value"><kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>S</kbd></span>
                         </div>
                         <div class="info-row">
-                          <span>新建线程</span>
+                          <span>新建会话</span>
                           <span class="info-value"><kbd>⌘</kbd> + <kbd>N</kbd></span>
                         </div>
                         <div class="info-row">

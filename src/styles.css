@@ -3811,7 +3811,6 @@ kbd {
   color: var(--ink3);
 }
 
-.pi-form,
 .backend-form {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -4701,7 +4700,6 @@ kbd {
     flex: none;
   }
 
-  .pi-form,
   .backend-form {
     grid-template-columns: 1fr;
   }

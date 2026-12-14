@@ -341,13 +341,7 @@ fn spawn_pi(app: &AppHandle, tab_id: &str, opts: PiStartOptions) -> Result<Arc<P
         }
         cmd.current_dir(dir);
     } else {
-        let fallback = std::env::current_dir()
-            .ok()
-            .filter(|dir| dir != &PathBuf::from("/"))
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
-        if let Some(dir) = fallback.filter(|dir| dir.is_dir()) {
-            cmd.current_dir(dir);
-        }
+        return Err("请先选择工作目录".to_string());
     }
 
     // Drop inherited agent-session environment.

@@ -19,6 +19,10 @@ function baseName(dirPath) {
   return idx >= 0 ? norm.slice(idx + 1) || "/" : norm;
 }
 
+function displayThreadTitle(text) {
+  return String(text || "").replace(/^线程\s*(\d+)$/, "会话 $1");
+}
+
 function compactPath(dirPath) {
   if (!dirPath) return "";
   return dirPath.replace(/^\/Users\/[^/]+/, "~").replace(/^\/home\/[^/]+/, "~");
@@ -82,6 +86,7 @@ export function createCodexSidebar({
   onUnarchiveSession,
   onDeleteSession,
   onRefreshSessions,
+  onEnableSessions,
   onStatusClick,
 } = {}) {
   if (!rootEl) throw new Error("createCodexSidebar: rootEl is required");
@@ -112,8 +117,8 @@ export function createCodexSidebar({
             type="button"
             class="codex-head-btn tactile"
             data-sb-new-top
-            title="新建线程 (⌘N)"
-            aria-label="新建线程"
+            title="新建会话 (⌘N)"
+            aria-label="新建会话"
           >
             ${iconSvg("compose", { size: 15 })}
           </button>
@@ -123,7 +128,7 @@ export function createCodexSidebar({
       <nav class="codex-nav" aria-label="主导航">
         <button type="button" class="codex-nav-item tactile" data-sb-nav="new">
           <span class="codex-nav-icon">${iconSvg("compose", { size: 14.5 })}</span>
-          <span class="codex-nav-label">新建线程</span>
+          <span class="codex-nav-label">新建会话</span>
           <kbd class="codex-nav-kbd">⌘N</kbd>
         </button>
         <button type="button" class="codex-nav-item tactile" data-sb-nav="skills">
@@ -138,14 +143,14 @@ export function createCodexSidebar({
       </nav>
 
       <div class="codex-section-head">
-        <span class="codex-section-title" data-sb-section-title>线程</span>
+        <span class="codex-section-title" data-sb-section-title>会话</span>
         <div class="codex-section-actions">
           <button
             type="button"
             class="codex-section-btn tactile"
             data-sb-search-toggle
-            title="搜索线程"
-            aria-label="搜索线程"
+            title="搜索会话"
+            aria-label="搜索会话"
             aria-pressed="false"
           >
             ${iconSvg("search", { size: 13 })}
@@ -173,8 +178,8 @@ export function createCodexSidebar({
             type="button"
             class="codex-section-btn tactile"
             data-sb-refresh
-            title="刷新线程列表"
-            aria-label="刷新线程列表"
+            title="刷新会话列表"
+            aria-label="刷新会话列表"
           >
             ${iconSvg("refresh", { size: 13 })}
           </button>
@@ -187,7 +192,7 @@ export function createCodexSidebar({
           type="text"
           class="codex-search-input"
           data-sb-search-input
-          placeholder="搜索项目、线程或内容…"
+          placeholder="搜索项目、会话或内容…"
           autocomplete="off"
           spellcheck="false"
         />
@@ -196,7 +201,7 @@ export function createCodexSidebar({
         </button>
       </div>
 
-      <div class="codex-projects-scroll sidebar-scroll-mask" data-sb-tree role="tree" aria-label="按项目分组的线程列表"></div>
+      <div class="codex-projects-scroll sidebar-scroll-mask" data-sb-tree role="tree" aria-label="按项目分组的会话列表"></div>
 
       <footer class="codex-sidebar-foot">
         <button
@@ -408,7 +413,7 @@ export function createCodexSidebar({
     const items = [
       {
         icon: "compose",
-        label: "在此项目新建线程",
+        label: "在此项目新建会话",
         run: () => onNewThread?.(group.cwd),
       },
       {
@@ -449,12 +454,12 @@ export function createCodexSidebar({
     const items = [
       {
         icon: "edit",
-        label: "重命名线程",
+        label: "重命名会话",
         run: () => startInlineRename(tab, titleEl, rowEl),
       },
       {
         icon: "archive",
-        label: "归档线程",
+        label: "归档会话",
         run: () => onArchiveTab?.(tab.id),
       },
     ];
@@ -488,7 +493,7 @@ export function createCodexSidebar({
         },
         {
           icon: "plus",
-          label: "在新线程标签中打开",
+          label: "在新会话标签中打开",
           run: () => onOpenSession?.(session, { inNewTab: true }),
         },
         {
@@ -518,12 +523,13 @@ export function createCodexSidebar({
     row.setAttribute("role", "treeitem");
     row.setAttribute("aria-selected", isActive ? "true" : "false");
 
-    const titleText =
+    const titleText = displayThreadTitle(
       tab.customTitle ||
-      tab.sessionName ||
-      tab.titleFallback ||
-      tab.title ||
-      "新线程";
+        tab.sessionName ||
+        tab.titleFallback ||
+        tab.title ||
+        "新会话"
+    );
     row.title = tab.subtitle ? `${titleText} · ${tab.subtitle}` : titleText;
 
     const glyph = buildThreadStatusGlyph(tab.status);
@@ -563,7 +569,7 @@ export function createCodexSidebar({
     const archiveBtn = document.createElement("button");
     archiveBtn.type = "button";
     archiveBtn.className = "codex-thread-act";
-    archiveBtn.title = "归档线程";
+    archiveBtn.title = "归档会话";
     archiveBtn.setAttribute("aria-label", `归档 ${titleText}`);
     archiveBtn.innerHTML = iconSvg("archive", { size: 11 });
     archiveBtn.addEventListener("click", (e) => {
@@ -601,8 +607,9 @@ export function createCodexSidebar({
     row.setAttribute("role", "treeitem");
     row.setAttribute("aria-selected", isActive ? "true" : "false");
 
-    const titleText =
-      session.name || session.firstUserText || "未命名线程";
+    const titleText = displayThreadTitle(
+      session.name || session.firstUserText || "未命名会话"
+    );
     row.title = `${titleText}\n${compactPath(session.cwd || "")}`;
 
     const glyph = buildThreadStatusGlyph("idle");
@@ -849,7 +856,7 @@ export function createCodexSidebar({
     if (sectionTitleEl) {
       sectionTitleEl.textContent = showArchived
         ? `已归档${totalArchived ? ` (${totalArchived})` : ""}`
-        : "线程";
+        : "会话";
     }
     archivedToggleBtn.classList.toggle("is-active", showArchived);
     archivedToggleBtn.setAttribute("aria-pressed", showArchived ? "true" : "false");
@@ -882,6 +889,18 @@ export function createCodexSidebar({
     const groups = buildGroups(state);
     const activeCwd = normalizePath(state.activeCwd);
     const fragment = document.createDocumentFragment();
+    if (state.sessionsEnabled === false) {
+      const notice = document.createElement("div");
+      notice.className = "codex-session-import-notice";
+      const text = document.createElement("span");
+      text.textContent = "本地 Pi 会话未导入";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "导入";
+      button.addEventListener("click", () => onEnableSessions?.());
+      notice.append(text, button);
+      fragment.appendChild(notice);
+    }
     let totalRenderedThreads = 0;
 
     for (const group of groups) {
@@ -955,8 +974,8 @@ export function createCodexSidebar({
         const addThreadBtn = document.createElement("button");
         addThreadBtn.type = "button";
         addThreadBtn.className = "codex-project-act";
-        addThreadBtn.title = `在 ${group.name} 中新建线程`;
-        addThreadBtn.setAttribute("aria-label", `在 ${group.name} 中新建线程`);
+        addThreadBtn.title = `在 ${group.name} 中新建会话`;
+        addThreadBtn.setAttribute("aria-label", `在 ${group.name} 中新建会话`);
         addThreadBtn.innerHTML = iconSvg("plus", { size: 11.5 });
         addThreadBtn.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -1004,7 +1023,7 @@ export function createCodexSidebar({
           const moreBtn = document.createElement("button");
           moreBtn.type = "button";
           moreBtn.className = "codex-more-threads";
-          moreBtn.textContent = `展开其余 ${remaining} 个线程`;
+          moreBtn.textContent = `展开其余 ${remaining} 个会话`;
           moreBtn.addEventListener("click", () => {
             expandedLists.add(group.key);
             render(lastRenderState);
@@ -1015,7 +1034,7 @@ export function createCodexSidebar({
         if (filteredLive.length === 0 && filteredHist.length === 0) {
           const empty = document.createElement("div");
           empty.className = "codex-project-empty";
-          empty.textContent = "暂无历史线程";
+          empty.textContent = "暂无历史会话";
           list.appendChild(empty);
         }
 
@@ -1041,8 +1060,8 @@ export function createCodexSidebar({
       const empty = document.createElement("div");
       empty.className = "codex-tree-empty";
       empty.innerHTML = query
-        ? `<div>没有匹配的线程或项目</div><button type="button" class="history-empty-clear">清除搜索</button>`
-        : `<div>暂无项目或线程</div>`;
+        ? `<div>没有匹配的会话或项目</div><button type="button" class="history-empty-clear">清除搜索</button>`
+        : `<div>暂无项目或会话</div>`;
       empty.querySelector(".history-empty-clear")?.addEventListener("click", () => {
         searchQuery = "";
         searchInput.value = "";
