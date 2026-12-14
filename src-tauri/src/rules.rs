@@ -106,3 +106,30 @@ mod tests {
         assert!(allowed_path(&root, "AGENTS.md").is_ok());
     }
 }
+
+#[cfg(test)]
+mod roundtrip_tests {
+    use super::*;
+
+    #[test]
+    fn saves_and_reads_agents_md() {
+        let root = std::env::temp_dir().join(format!("mina-rules-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        rules_save(
+            root.to_string_lossy().into_owned(),
+            "AGENTS.md".into(),
+            "# rules\n".into(),
+        )
+        .unwrap();
+        let payload = rules_get(root.to_string_lossy().into_owned()).unwrap();
+        let file = payload
+            .files
+            .iter()
+            .find(|file| file.path == "AGENTS.md")
+            .unwrap();
+        assert!(file.exists);
+        assert_eq!(file.content, "# rules\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
