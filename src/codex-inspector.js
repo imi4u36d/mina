@@ -595,7 +595,25 @@ export function createCodexInspector({
 
   async function setRootDir(dir, { remember = true } = {}) {
     const next = String(dir || "").trim();
-    if (!next) return;
+    if (!next) {
+      currentDir = "";
+      selectedDiffFile = null;
+      previewFile = null;
+      gitLoading = false;
+      gitError = "";
+      gitSummary = {
+        isRepo: false,
+        root: null,
+        branch: null,
+        totalAdditions: 0,
+        totalDeletions: 0,
+        files: [],
+      };
+      renderFilePreview();
+      renderDiffPanel();
+      await workspaceTree.setRootDir("", { remember: false }).catch(() => {});
+      return;
+    }
     if (next !== currentDir) {
       selectedDiffFile = null;
       previewFile = null;

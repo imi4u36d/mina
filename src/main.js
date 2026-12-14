@@ -1547,6 +1547,10 @@ async function switchTab(id, { force = false } = {}) {
   if (targetDir) {
     updateWorkspaceChrome(targetDir);
     codexInspector?.setRootDir(targetDir).catch(() => {});
+  } else {
+    updateWorkspaceChrome("");
+    updateGitChrome(null);
+    codexInspector?.setRootDir("").catch(() => {});
   }
   updateChatTitle();
   renderTabs();
@@ -1678,7 +1682,7 @@ async function suspendBackgroundTabs() {
 
 async function createThreadInProject(dir) {
   setPage("chat");
-  const targetDir = normalizeDirPath(dir || effectiveTabCwd(activeTab()) || "");
+  const targetDir = normalizeDirPath(dir || "");
   if (targetDir) rememberPinnedProject(targetDir);
 
   const cur = activeTab();
@@ -5455,7 +5459,7 @@ function send() {
 }
 
 async function startNewChat() {
-  await createThreadInProject(effectiveTabCwd(activeTab()));
+  await createThreadInProject("");
 }
 
 async function newPiSession() {

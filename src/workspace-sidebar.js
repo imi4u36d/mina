@@ -383,6 +383,13 @@ export function createWorkspaceSidebar({
     const query = filterText.trim().toLowerCase();
     filterClear.classList.toggle("hidden", !filterText);
 
+    if (!rootDir) {
+      treeEl.innerHTML = `<div class="ws-empty"><div class="ws-empty-title">未选择工作目录</div><div class="ws-empty-detail">选择项目后，Agent 读写的文件会显示在这里</div></div>`;
+      footEl.textContent = "未选择工作目录";
+      footEl.title = "";
+      return;
+    }
+
     if (loading && !childrenCache.has(rootDir)) {
       treeEl.innerHTML = `<div class="ws-empty"><div class="ws-empty-title">正在读取目录…</div></div>`;
       footEl.textContent = rootDir || "";
@@ -502,7 +509,19 @@ export function createWorkspaceSidebar({
 
   async function setRootDir(dir, { remember = true } = {}) {
     const target = String(dir || "").trim();
-    if (!target) return;
+    if (!target) {
+      loadToken++;
+      rootDir = "";
+      rootName = "工作目录";
+      parentDir = null;
+      loading = false;
+      loadError = "";
+      expandedPaths.clear();
+      childrenCache.clear();
+      renderHeader();
+      renderTree();
+      return;
+    }
     if (target !== rootDir) {
       expandedPaths.clear();
       childrenCache.clear();
