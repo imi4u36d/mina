@@ -45,6 +45,7 @@ function listen(eventName, handler) {
 // ---------------------------------------------------------------------------
 // Storage Keys & State
 // ---------------------------------------------------------------------------
+const APP_VERSION = "0.1.0";
 const STORAGE_KEY = "mina.backends";
 const PI_KEY = "mina.pi";
 const TABS_KEY = "mina.tabs";
@@ -299,6 +300,7 @@ const piApproveInput = document.getElementById("pi-approve");
 const piBudgetInput = document.getElementById("pi-budget");
 const diagCopyBtn = document.getElementById("diag-copy");
 const diagOpenBtn = document.getElementById("diag-open");
+const checkUpdateBtn = document.getElementById("check-update");
 
 const backendListEl = document.getElementById("backend-list");
 const backendsSyncBtn = document.getElementById("backends-sync-btn");
@@ -6220,7 +6222,7 @@ diagCopyBtn?.addEventListener("click", async () => {
     ]);
     const diagnosis = {
       app: "mina",
-      version: "0.1.0",
+      version: APP_VERSION,
       platform: navigator.userAgent,
       pi: info,
       piStatus: status,
@@ -6241,18 +6243,50 @@ diagCopyBtn?.addEventListener("click", async () => {
     toast(`生成诊断信息失败：${errorText(error)}`, "error");
   }
 });
-diagOpenBtn?.addEventListener("click", async () => {
+checkUpdateBtn?.addEventListener("click", async () => {
+  checkUpdateBtn.disabled = true;
+  checkUpdateBtn.textContent = "检查中…";
   try {
-    const paths = await invoke("policy_paths");
-    if (paths?.dataDir) {
-      await invoke("workspace_open_external", {
-        path: paths.dataDir,
-        target: "finder",
-      });
+    const info = await invoke("check_update");
+    const latest = String(info?.tag || "").replace(/^v/, "");
+    if (!latest || latest === APP_VERSION) {
+      toast(`已是最新版本 v${APP_VERSION}`, "success", 2200);
+      return;
+    }
+    const ok = await openConfirmModal({
+      title: `发现新版本 ${info.tag || latest}`,
+      message: info.name || latest,
+      note: String(info.body || "").slice(0, 500),
+      confirmLabel: "打开发布页",
+    });
+    if (!ok) return;
+    const openUrl = window.__TAURI__?.opener?.openUrl;
+    if (typeof openUrl === "function") {
+      await openUrl(info.url);
+    } else {
+      await copyText(info.url);
+      toast("发布页链接已复制到剪贴板", "info", 2400);
     }
   } catch (error) {
-    toast(`打开数据目录失败：${errorText(error)}`, "error");
+    toast(`检查更新失败：${errorText(error)}`, "error", 3200);
+  } finally {
+    checkUpdateBtn.disabled = false;
+    checkUpdateBtn.textContent = "检查更新";
   }
+});
+
+diagOpenBtn?.addEventListener("click", async () => {
+try {
+  const paths = await invoke("policy_paths");
+  if (paths?.dataDir) {
+    await invoke("workspace_open_external", {
+      path: paths.dataDir,
+      target: "finder",
+    });
+  }
+} catch (error) {
+  toast(`打开数据目录失败：${errorText(error)}`, "error");
+}
 });
 
 // Pi Drawer Wiring

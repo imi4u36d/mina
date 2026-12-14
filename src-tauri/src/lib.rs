@@ -6,6 +6,7 @@ mod pi;
 mod pi_models;
 mod pi_sessions;
 mod policy;
+mod release;
 mod rules;
 mod search;
 mod workspace;
@@ -71,7 +72,8 @@ pub fn run() {
             mcp::mcp_config_get,
             mcp::mcp_config_save,
             rules::rules_get,
-            rules::rules_save
+            rules::rules_save,
+            release::check_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
