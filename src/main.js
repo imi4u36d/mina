@@ -263,6 +263,7 @@ const ctxBarProjectBtn = document.getElementById("ctx-bar-project");
 const ctxBarProjectName = document.getElementById("ctx-bar-project-name");
 const ctxBarBranchBtn = document.getElementById("ctx-bar-branch");
 const ctxBarBranchName = document.getElementById("ctx-bar-branch-name");
+const ctxBarPhase = document.getElementById("ctx-bar-phase");
 const ctxBarUsageBtn = document.getElementById("ctx-bar-usage");
 const ctxBarCmdBtn = document.getElementById("ctx-bar-cmd");
 
@@ -1021,6 +1022,7 @@ function createTabRecord({
   model,
   thinking,
   planText,
+  phase,
   queue,
   interrupted,
   updatedAt,
@@ -1038,6 +1040,7 @@ function createTabRecord({
     model: model || "",
     thinking: thinking === undefined ? "" : thinking,
     planText: planText || "",
+    phase: phase || "idle",
     interrupted: !!interrupted,
     queue: queue && typeof queue === "object"
       ? {
@@ -1200,6 +1203,7 @@ function persistTabs() {
           planText: tab.planText,
           queue: tab.queue,
           interrupted: !!tab.interrupted,
+          phase: tab.phase,
           updatedAt: tab.updatedAt,
         })),
       })
@@ -1435,6 +1439,7 @@ function handleBackgroundPiEvent(tabId, record) {
     case "agent_start":
       tab.activeRun = true;
       tab.interrupted = true;
+      tab.phase = tab.kind === "plan" ? "planning" : "executing";
       tab.status = "streaming";
       tab.subtitle = "";
       break;
@@ -1442,6 +1447,7 @@ function handleBackgroundPiEvent(tabId, record) {
     case "agent_settled":
       tab.activeRun = false;
       tab.interrupted = false;
+      tab.phase = tab.kind === "plan" ? "plan_review" : "done";
       tab.status = tab.status === "error" ? "error" : "ok";
       tab.subtitle = "";
       break;
@@ -1474,6 +1480,7 @@ function handleBackgroundPiEvent(tabId, record) {
     default:
       return;
   }
+  persistTabs();
   renderTabs();
 }
 
@@ -1709,6 +1716,33 @@ async function collectSubagentResults() {
   typedInput.focus();
   updateSendEnabled();
   toast(`已汇总 ${parts.length} 个子任务结果`, "success", 2400);
+}
+
+const PHASE_LABELS = {
+  idle: "空闲",
+  planning: "计划中",
+  plan_review: "待批准",
+  executing: "执行中",
+  verifying: "验证中",
+  done: "已完成",
+  needs_fix: "需修复",
+  failed: "失败",
+};
+
+function setTabPhase(phase) {
+  const tab = activeTab();
+  if (!tab) return;
+  tab.phase = phase || "idle";
+  persistTabs();
+  renderPhase();
+}
+
+function renderPhase() {
+  if (!ctxBarPhase) return;
+  const phase = activeTab()?.phase || "idle";
+  ctxBarPhase.textContent = PHASE_LABELS[phase] || phase;
+  ctxBarPhase.dataset.phase = phase;
+  ctxBarPhase.classList.toggle("hidden", phase === "idle");
 }
 
 function updatePlanChrome() {
@@ -3458,6 +3492,7 @@ function updateComposerControls() {
   attachments.setEnabled(true);
   renderPiStats();
   updatePlanChrome();
+  renderPhase();
   updateSendEnabled();
 }
 
@@ -5164,7 +5199,9 @@ async function sendPi() {
     });
     if (!ok) return;
   }
-
+ 
+  setTabPhase(activeTab()?.kind === "plan" ? "planning" : "executing");
+ 
   const protocolImages = images.map((image) => ({
     type: "image",
     data: image.data,
@@ -5267,6 +5304,7 @@ async function sendPi() {
     }
   } catch (error) {
     addAssistantError(errorText(error));
+    setTabPhase("failed");
     finishPiRun(false);
   }
 }
@@ -5322,7 +5360,10 @@ function finishPiRun(aborted = false) {
   codexInspector?.refreshFiles();
   scheduleGitRefresh();
   if (historyOpen) refreshSessionDrawer();
-  if (aborted) toast("已停止生成", "info", 1800);
+  if (aborted) {
+    setTabPhase("idle");
+    toast("已停止生成", "info", 1800);
+  }
   if (pendingBackendReload && !pi.connecting) {
     pendingBackendReload = false;
     connectPi({ restart: true, restoreHistory: true });
@@ -5582,6 +5623,7 @@ function handlePiEvent(record) {
       piRun.active = true;
       if (activeTab()) {
         activeTab().interrupted = true;
+        setTabPhase(activeTab().kind === "plan" ? "planning" : "executing");
         persistTabs();
       }
       break;
@@ -5659,15 +5701,33 @@ function handlePiEvent(record) {
     case "agent_settled":
       if (activeTab()) {
         activeTab().interrupted = false;
+        if (!record.aborted) setTabPhase("verifying");
         persistTabs();
       }
       if (piRun.active || streaming) finishPiRun(!!record.aborted);
       {
         const run = securityCenter?.maybeAutoRun();
         run?.then?.((results) => {
-          if (!Array.isArray(results) || !results.length) return;
+          const tab = activeTab();
+          if (!tab) return;
+          if (record.aborted) {
+            setTabPhase("idle");
+            return;
+          }
+          if (tab.kind === "plan" && (!Array.isArray(results) || !results.length)) {
+            setTabPhase("plan_review");
+            return;
+          }
+          if (!Array.isArray(results) || !results.length) {
+            setTabPhase("done");
+            return;
+          }
           const failed = results.filter((result) => result.status !== "passed");
-          if (!failed.length) return;
+          if (!failed.length) {
+            setTabPhase("done");
+            return;
+          }
+          setTabPhase("needs_fix");
           if (securityCenter?.getChecks?.().doneGate) {
             setPiRunStatus(
               `验证未通过：${failed.map((result) => result.name).join("、")}`,

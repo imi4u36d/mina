@@ -6116,3 +6116,40 @@ button.quick-open-mode:hover {
   display: flex;
   gap: 6px;
 }
+
+/* Explicit agent phase chip */
+.ctx-bar-phase {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--ink3) 12%, transparent);
+  color: var(--ink3);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ctx-bar-phase[data-phase="planning"],
+.ctx-bar-phase[data-phase="plan_review"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ctx-bar-phase[data-phase="executing"],
+.ctx-bar-phase[data-phase="verifying"] {
+  background: color-mix(in oklab, var(--info) 13%, transparent);
+  color: var(--info);
+}
+
+.ctx-bar-phase[data-phase="done"] {
+  background: color-mix(in oklab, var(--good) 13%, transparent);
+  color: var(--good);
+}
+
+.ctx-bar-phase[data-phase="needs_fix"],
+.ctx-bar-phase[data-phase="failed"] {
+  background: color-mix(in oklab, var(--bad) 13%, transparent);
+  color: var(--bad);
+}
