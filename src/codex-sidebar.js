@@ -58,8 +58,7 @@ function saveCollapsedSet(set) {
 
 /**
  * Create the full-height Codex-style left sidebar with top navigation,
- * project-grouped live + historical threads, archive view, right-click menus,
- * and bottom utility footer.
+ * project-grouped live + historical threads, archive view, and right-click menus.
  */
 export function createCodexSidebar({
   rootEl,
@@ -67,8 +66,6 @@ export function createCodexSidebar({
   onNewThread,
   onOpenSkills,
   onOpenFiles,
-  onOpenSettings,
-  onCycleTheme,
   onAddProject,
   onArchiveProject,
   onUnarchiveProject,
@@ -87,7 +84,6 @@ export function createCodexSidebar({
   onDeleteSession,
   onRefreshSessions,
   onEnableSessions,
-  onStatusClick,
 } = {}) {
   if (!rootEl) throw new Error("createCodexSidebar: rootEl is required");
 
@@ -202,39 +198,6 @@ export function createCodexSidebar({
       </div>
 
       <div class="codex-projects-scroll sidebar-scroll-mask" data-sb-tree role="tree" aria-label="按项目分组的会话列表"></div>
-
-      <footer class="codex-sidebar-foot">
-        <button
-          type="button"
-          class="codex-engine-btn tactile"
-          data-sb-status
-          data-state="idle"
-          title="检测本地模型服务"
-        >
-          <span class="codex-engine-dot" aria-hidden="true"></span>
-          <span class="codex-engine-label" data-sb-status-text>内置 Pi</span>
-        </button>
-        <div class="codex-foot-actions">
-          <button
-            type="button"
-            class="codex-foot-btn tactile"
-            data-sb-theme
-            title="切换外观"
-            aria-label="切换外观"
-          >
-            ${iconSvg("sun", { size: 14 })}
-          </button>
-          <button
-            type="button"
-            class="codex-foot-btn tactile"
-            data-sb-settings
-            title="设置 (⌘,)"
-            aria-label="设置"
-          >
-            ${iconSvg("settings", { size: 14 })}
-          </button>
-        </div>
-      </footer>
     </div>
   `;
 
@@ -252,10 +215,6 @@ export function createCodexSidebar({
   const searchInput = rootEl.querySelector("[data-sb-search-input]");
   const searchClearBtn = rootEl.querySelector("[data-sb-search-clear]");
   const treeEl = rootEl.querySelector("[data-sb-tree]");
-  const statusBtn = rootEl.querySelector("[data-sb-status]");
-  const statusTextEl = rootEl.querySelector("[data-sb-status-text]");
-  const themeBtn = rootEl.querySelector("[data-sb-theme]");
-  const settingsBtn = rootEl.querySelector("[data-sb-settings]");
 
   function toggleSearch(force) {
     searchOpen = force === undefined ? !searchOpen : Boolean(force);
@@ -866,20 +825,6 @@ export function createCodexSidebar({
       "is-active",
       state.activePage === "chat" && state.inspectorOpen && state.inspectorTab === "files"
     );
-    settingsBtn.classList.toggle("is-active", state.activePage === "settings");
-
-    if (state.theme === "dark") {
-      themeBtn.innerHTML = iconSvg("moon", { size: 14 });
-      themeBtn.title = "外观：夜间（点击切换）";
-    } else if (state.theme === "light") {
-      themeBtn.innerHTML = iconSvg("sun", { size: 14 });
-      themeBtn.title = "外观：日间（点击切换）";
-    } else {
-      themeBtn.innerHTML = iconSvg("sliders", { size: 14 });
-      themeBtn.title = "外观：跟随系统（点击切换）";
-    }
-
-    if (state.piStatus) setEngineStatus(state.piStatus);
 
     if (showArchived) {
       renderArchivedView(state, query);
@@ -1073,12 +1018,6 @@ export function createCodexSidebar({
     }
   }
 
-  function setEngineStatus({ state = "idle", label = "内置 Pi", title = "" } = {}) {
-    statusBtn.dataset.state = state;
-    statusTextEl.textContent = label || "内置 Pi";
-    statusBtn.title = title || label || "检测本地模型服务";
-  }
-
   collapseBtn.addEventListener("click", () => onToggleCollapse?.());
   newTopBtn.addEventListener("click", () => onNewThread?.());
   navNewBtn.addEventListener("click", () => onNewThread?.());
@@ -1091,9 +1030,6 @@ export function createCodexSidebar({
   });
   addProjectBtn.addEventListener("click", () => onAddProject?.());
   refreshBtn.addEventListener("click", () => onRefreshSessions?.());
-  statusBtn.addEventListener("click", () => onStatusClick?.());
-  themeBtn.addEventListener("click", () => onCycleTheme?.());
-  settingsBtn.addEventListener("click", () => onOpenSettings?.());
 
   searchInput.addEventListener("input", () => {
     searchQuery = searchInput.value;
@@ -1108,7 +1044,6 @@ export function createCodexSidebar({
 
   return {
     render,
-    setEngineStatus,
     focusSearch: () => toggleSearch(true),
     setShowArchived: (next) => {
       showArchived = Boolean(next);
