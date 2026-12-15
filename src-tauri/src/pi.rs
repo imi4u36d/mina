@@ -41,6 +41,10 @@ pub struct PiStartOptions {
     /// Optional `--tools` allowlist. Used by plan/read-only modes.
     #[serde(default)]
     pub tools: Option<String>,
+    /// Per-session permission mode consumed by the bundled `mina-guard`
+    /// extension. Never shared between tabs.
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -133,6 +137,7 @@ struct PiSession {
     pending: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     stderr_tail: Mutex<VecDeque<String>>,
     exited: AtomicBool,
+    stopped: AtomicBool,
 }
 
 impl PiSession {
@@ -150,6 +155,7 @@ impl PiSession {
     }
 
     fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
         self.exited.store(true, Ordering::SeqCst);
         // Closing stdin asks pi to shut down in an orderly way.
         if let Ok(mut guard) = self.stdin.lock() {
@@ -289,6 +295,7 @@ fn spawn_pi(app: &AppHandle, tab_id: &str, opts: PiStartOptions) -> Result<Arc<P
     let bin = resolve_bundled_pi(app)?;
 
     let mut args: Vec<String> = vec!["--mode".to_string(), "rpc".to_string()];
+    args.push("--no-mcp".to_string());
     if let Some(file) = opts
         .session_file
         .as_deref()
@@ -362,6 +369,13 @@ fn spawn_pi(app: &AppHandle, tab_id: &str, opts: PiStartOptions) -> Result<Arc<P
         cmd.env("MINA_AUDIT_PATH", path);
     }
     cmd.env("MINA_TAB_ID", tab_id);
+    let mode = match opts.mode.as_deref().map(str::trim) {
+        Some("read-only") => "read-only",
+        Some("auto") => "auto",
+        Some("full") => "full",
+        _ => "standard",
+    };
+    cmd.env("MINA_POLICY_MODE", mode);
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -390,6 +404,7 @@ fn spawn_pi(app: &AppHandle, tab_id: &str, opts: PiStartOptions) -> Result<Arc<P
         pending: Mutex::new(HashMap::new()),
         stderr_tail: Mutex::new(VecDeque::new()),
         exited: AtomicBool::new(false),
+        stopped: AtomicBool::new(false),
     });
 
     let stdout_session = session.clone();
@@ -492,6 +507,7 @@ fn read_stdout(app: AppHandle, session: Arc<PiSession>, stdout: std::process::Ch
             "code": code,
             "stderr": stderr_tail,
             "pid": pid,
+            "stopped": session.stopped.load(Ordering::SeqCst),
         }),
     );
 }
