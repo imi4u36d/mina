@@ -1,6 +1,8 @@
 [![CI](https://github.com/imi4u36d/mina/actions/workflows/ci.yml/badge.svg)](https://github.com/imi4u36d/mina/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+<img src="src-tauri/icons/128x128.png" width="88" align="right" alt="mina" />
+
 # mina
 
 一个内置 Pi Agent 的桌面 AI 客户端（Tauri + Web 前端）。开箱即用内置 `pi` 引擎，手动添加 OpenAI 兼容模型端点，获得工具调用、多会话与本地优先的工程工作流。
@@ -137,6 +139,16 @@ pi 在本机拥有文件与命令工具权限。只有可信目录才建议开�
 ```
 
 未配置时，检查器会从 `package.json`、`Cargo.toml`、`pyproject.toml`、`go.mod` 自动探测候选命令。
+
+## 官方形象
+
+<img src="docs/assets/mascot/mina-chibi.jpg" width="120" align="right" alt="米娜娘" />
+
+**米娜娘（MINA）** 是 mina 的官方紫罗兰星芒猫娘（默认主题色 `#7c3aed`）：月光白渐变薰衣草紫长发配四角星芒发卡 ✦，掌管影子 Git 检查点回滚、`mina-guard` 安全策略与 `.mina/checks.json` 验证闭环。
+
+完整设定集、角色三视图、四宫格表情、色板规范与初代橙色图标存档见 [docs/mascot.md](docs/mascot.md)。
+
+<br clear="right" />
 
 ## License
 
