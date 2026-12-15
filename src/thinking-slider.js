@@ -217,11 +217,10 @@ function resolvePiLevel(stopId, availableLevels) {
   return stopId;
 }
 
-export function createThinkingSlider({ container, onChange, onOpenSession }) {
+export function createThinkingSlider({ container, onChange }) {
   let open = false;
   let currentLevel = "off";
   let availableLevels = [];
-  let contextText = "上下文 --";
   let dragPos = null;
   let activePointerId = null;
 
@@ -263,13 +262,6 @@ export function createThinkingSlider({ container, onChange, onOpenSession }) {
       <span class="thinking-handle hidden" aria-hidden="true"></span>
     </div>
     <div class="thinking-stops"></div>
-    <div class="thinking-pop-foot">
-      <div class="thinking-pop-divider"></div>
-      <button type="button" class="thinking-context-btn">
-        <span class="thinking-context-left">${iconSvg("sliders", { size: 12, className: "thinking-context-icon" })}<span class="thinking-context-text">上下文 --</span></span>
-        ${iconSvg("chevronRight", { size: 11, className: "thinking-context-chevron" })}
-      </button>
-    </div>
   `;
 
   root.append(trigger, popover);
@@ -284,8 +276,6 @@ export function createThinkingSlider({ container, onChange, onOpenSession }) {
   const sheenEl = popover.querySelector(".thinking-sheen");
   const handleEl = popover.querySelector(".thinking-handle");
   const stopsEl = popover.querySelector(".thinking-stops");
-  const contextBtn = popover.querySelector(".thinking-context-btn");
-  const contextTextEl = popover.querySelector(".thinking-context-text");
 
   const stopButtons = THINKING_STOPS.map((stop, idx) => {
     const btn = document.createElement("button");
@@ -353,8 +343,6 @@ export function createThinkingSlider({ container, onChange, onOpenSession }) {
       btn.classList.toggle("is-active", active);
       btn.style.color = active ? visual.inkColor : "";
     });
-
-    contextTextEl.textContent = contextText;
   }
 
   function posFromClientX(clientX) {
@@ -450,11 +438,6 @@ export function createThinkingSlider({ container, onChange, onOpenSession }) {
     }
   });
 
-  contextBtn.addEventListener("click", () => {
-    setOpen(false);
-    onOpenSession?.();
-  });
-
   document.addEventListener("pointerdown", (event) => {
     if (!open) return;
     if (root.contains(event.target)) return;
@@ -468,10 +451,6 @@ export function createThinkingSlider({ container, onChange, onOpenSession }) {
       if (Array.isArray(levels)) availableLevels = levels;
       currentLevel = level || "off";
       render();
-    },
-    setContextLabel(text) {
-      contextText = text || "上下文 --";
-      contextTextEl.textContent = contextText;
     },
     isOpen() {
       return open;

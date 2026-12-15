@@ -825,34 +825,6 @@
   color: var(--ink);
 }
 
-.topbar-git-branch {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  max-width: 140px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--well);
-  color: var(--ink2);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  cursor: pointer;
-  transition: border-color 130ms ease, color 130ms ease;
-}
-
-.topbar-git-branch:hover {
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-
-.topbar-git-branch > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .main-topbar-right {
   display: flex;
   align-items: center;
@@ -914,39 +886,6 @@
   background: var(--well);
   border-color: var(--line-strong);
   color: var(--ink);
-}
-
-.topbar-diff-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 27px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--ink2);
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
-}
-
-.topbar-diff-btn:hover,
-.topbar-diff-btn.is-active {
-  background: var(--well);
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-
-.topbar-diff-add {
-  color: var(--good);
-  font-family: var(--font-mono);
-}
-
-.topbar-diff-del {
-  color: var(--bad);
-  font-family: var(--font-mono);
 }
 
 /* Topbar Glass Popover Menus */
@@ -1796,12 +1735,6 @@
 
   .welcome-starters {
     grid-template-columns: 1fr;
-  }
-
-  .topbar-git-branch,
-  .topbar-diff-add,
-  .topbar-diff-del {
-    display: none;
   }
 }
 

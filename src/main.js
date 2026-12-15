@@ -177,20 +177,12 @@ const topbarChatContext = document.getElementById("topbar-chat-context");
 const workspacePill = document.getElementById("workspace-pill");
 const workspacePillLabel = document.getElementById("workspace-pill-label");
 const workspaceMenu = document.getElementById("workspace-menu");
-const topbarGitBranchBtn = document.getElementById("topbar-git-branch");
-const topbarGitBranchLabel = document.getElementById("topbar-git-branch-label");
-
-const rateReadout = document.getElementById("rate-readout");
-const rateValueEl = document.getElementById("rate-value");
 const topbarTabsWrap = document.getElementById("topbar-tabs-wrap");
 const topbarTabsBtn = document.getElementById("topbar-tabs-btn");
 const topbarTabsCount = document.getElementById("topbar-tabs-count");
 const topbarTabsMenu = document.getElementById("topbar-tabs-menu");
 const topbarOpenBtn = document.getElementById("topbar-open-btn");
 const topbarOpenMenu = document.getElementById("topbar-open-menu");
-const topbarDiffBtn = document.getElementById("topbar-diff-btn");
-const topbarDiffAdd = document.getElementById("topbar-diff-add");
-const topbarDiffDel = document.getElementById("topbar-diff-del");
 const topbarSettingsBtn = document.getElementById("topbar-settings-btn");
 const inspectorToggleBtn = document.getElementById("inspector-toggle-btn");
 
@@ -251,7 +243,6 @@ const composerMirror = document.getElementById("composer-mirror");
 const inputEl = document.getElementById("input");
 
 const attachBtn = document.getElementById("attach-btn");
-const mentionFileBtn = document.getElementById("mention-file-btn");
 const queueModeBtn = document.getElementById("queue-mode-btn");
 const planTabBtn = document.getElementById("plan-tab-btn");
 const planBanner = document.getElementById("plan-banner");
@@ -260,10 +251,7 @@ const planDismissBtn = document.getElementById("plan-dismiss");
 const queueModeLabel = document.getElementById("queue-mode-label");
 const ctxBarProjectBtn = document.getElementById("ctx-bar-project");
 const ctxBarProjectName = document.getElementById("ctx-bar-project-name");
-const ctxBarBranchBtn = document.getElementById("ctx-bar-branch");
-const ctxBarBranchName = document.getElementById("ctx-bar-branch-name");
 const ctxBarPhase = document.getElementById("ctx-bar-phase");
-const ctxBarUsageBtn = document.getElementById("ctx-bar-usage");
 const ctxBarCmdBtn = document.getElementById("ctx-bar-cmd");
 
 const modelPickerBtn = document.getElementById("model-picker-btn");
@@ -466,9 +454,6 @@ const thinkingSlider = createThinkingSlider({
   container: thinkingSliderHost,
   onChange: (level) => {
     applyPiThinking(level);
-  },
-  onOpenSession: () => {
-    openHistoryPanel();
   },
 });
 
@@ -759,58 +744,8 @@ function currentPiModel() {
 }
 
 // ---------------------------------------------------------------------------
-// Topbar Decode Rate & Status
+// Engine Status
 // ---------------------------------------------------------------------------
-let rateChars = 0;
-let rateLastAt = 0;
-let rateTimer = null;
-let rateSmooth = 0;
-
-function updateRateVisibility() {
-  if (!rateReadout) return;
-  const visible = streaming || pi.connected;
-  rateReadout.dataset.visible = visible ? "true" : "false";
-  rateReadout.dataset.live = rateSmooth > 0.05 ? "true" : "false";
-  rateReadout.setAttribute("aria-hidden", visible ? "false" : "true");
-}
-
-function tickRate() {
-  const now = performance.now();
-  const dt = Math.max(0.2, (now - (rateLastAt || now - 400)) / 1000);
-  rateLastAt = now;
-  const tps = rateChars / 3.2 / dt;
-  rateChars = 0;
-  rateSmooth = rateSmooth * 0.28 + tps * 0.72;
-  if (!streaming && !piRun.active) {
-    rateSmooth *= 0.45;
-    if (rateSmooth < 0.05) rateSmooth = 0;
-  }
-  if (rateValueEl) rateValueEl.textContent = rateSmooth.toFixed(1);
-  updateRateVisibility();
-  if (rateSmooth === 0 && !streaming && !piRun.active) {
-    clearInterval(rateTimer);
-    rateTimer = null;
-    rateLastAt = 0;
-  }
-}
-
-function noteStreamChars(count) {
-  if (!(count > 0)) return;
-  rateChars += count;
-  if (!rateTimer) {
-    rateLastAt = performance.now();
-    rateTimer = setInterval(tickRate, 400);
-  }
-  updateRateVisibility();
-}
-
-function resetRate() {
-  rateChars = 0;
-  rateSmooth = 0;
-  if (rateValueEl) rateValueEl.textContent = "0.0";
-  updateRateVisibility();
-}
-
 function setStatus(state, label, title) {
   lastEngineStatus = {
     state: state || "idle",
@@ -825,7 +760,6 @@ function setStatus(state, label, title) {
             ? "内置 Pi 异常 · 点击重启"
             : "检测本地模型"),
   };
-  updateRateVisibility();
 }
 
 // ---------------------------------------------------------------------------
@@ -2516,7 +2450,6 @@ function syncSidebarUi() {
 
   inspectorToggleBtn?.classList.toggle("is-active", inspectorOpen);
   inspectorToggleBtn?.setAttribute("aria-pressed", inspectorOpen ? "true" : "false");
-  topbarDiffBtn?.classList.toggle("is-active", inspectorOpen && inspectorTab === "diff");
 }
 
 function openSidebar() {
@@ -2581,16 +2514,8 @@ function toggleInspector(tab) {
   else openInspector(tab || inspectorTab);
 }
 
-function openHistoryPanel() {
-  openInspector("session");
-}
-
 function closeHistoryPanel() {
   closeInspector();
-}
-
-function toggleHistoryPanel() {
-  toggleInspector("session");
 }
 
 function dirBaseName(dirPath) {
@@ -2614,34 +2539,9 @@ function updateGitChrome(summary) {
   gitSummaryState = summary || null;
   const isRepo = Boolean(summary?.isRepo);
   const branch = summary?.branch || "";
-  const adds = summary?.totalAdditions || 0;
-  const dels = summary?.totalDeletions || 0;
-  const fileCount = summary?.files?.length || 0;
-
-  topbarGitBranchBtn?.classList.toggle("hidden", !isRepo || !branch);
-  if (topbarGitBranchLabel && branch) topbarGitBranchLabel.textContent = branch;
 
   welcomeBranchPill?.classList.toggle("hidden", !isRepo || !branch);
   if (welcomeBranchPill && branch) welcomeBranchPill.textContent = branch;
-
-  ctxBarBranchBtn?.classList.toggle("hidden", !isRepo || !branch);
-  if (ctxBarBranchName && branch) ctxBarBranchName.textContent = branch;
-
-  if (topbarDiffAdd) {
-    topbarDiffAdd.textContent = `+${adds}`;
-    topbarDiffAdd.classList.toggle("hidden", !isRepo || (adds === 0 && dels === 0 && fileCount === 0));
-  }
-  if (topbarDiffDel) {
-    topbarDiffDel.textContent = `-${dels}`;
-    topbarDiffDel.classList.toggle("hidden", !isRepo || (adds === 0 && dels === 0 && fileCount === 0));
-  }
-  if (topbarDiffBtn) {
-    topbarDiffBtn.title = isRepo
-      ? fileCount
-        ? `${fileCount} 个变更文件 (+${adds} -${dels}) · 查看 Diff (⌘⇧D)`
-        : "工作区无未提交变更 · 查看 Diff (⌘⇧D)"
-      : "当前目录非 Git 仓库";
-  }
 }
 
 async function showBranchMenu(anchorEl) {
@@ -2821,10 +2721,6 @@ function initCodexShell() {
         else startNewChat();
       },
       onOpenSkills: () => openSkillsPage(),
-      onOpenFiles: () => {
-        setPage("chat");
-        openInspector("files");
-      },
       onAddProject: () => pickWorkspaceFolder({ createThread: true }),
       onArchiveProject: (dir) => archiveProjectDir(dir),
       onUnarchiveProject: (dir) => unarchiveProjectDir(dir),
@@ -4218,17 +4114,6 @@ function renderPiStats() {
   if (drawerTokensOut) drawerTokensOut.textContent = formatTokenCount(piStats?.tokens?.output) || "0";
   if (drawerCost) drawerCost.textContent = formatCost(piStats?.cost);
 
-  const ctxText =
-    percent === null
-      ? "上下文 --"
-      : `上下文 ${Math.round(percent)}%`;
-  if (ctxBarUsageBtn) ctxBarUsageBtn.textContent = ctxText;
-
-  thinkingSlider.setContextLabel(
-    percent === null
-      ? "上下文 --"
-      : `上下文 ${Math.round(percent)}%（点击查看会话）`
-  );
 }
 
 async function refreshPiStats() {
@@ -4911,7 +4796,6 @@ function handlePiMessageUpdate(record) {
         if (msg.thinkingStartedAt && !msg.thinkingEndedAt) {
           msg.thinkingEndedAt = performance.now();
         }
-        noteStreamChars((event.delta || "").length);
       }
       ensurePiMessageUi(msg);
       clearPiRunStatus();
@@ -5370,7 +5254,6 @@ async function sendPi() {
   piRun.msg = null;
   piRun.preRenderedUser = true;
   piTools.clear();
-  resetRate();
   const active = activeTab();
   if (active) {
     active.activeRun = true;
@@ -5502,7 +5385,6 @@ function finishPiRun(aborted = false) {
     tab.queue = { steering: [], followUp: [] };
   }
   syncActiveTabFromPi();
-  resetRate();
   refreshPiStats();
   updatePlanChrome();
   codexInspector?.refreshFiles();
@@ -6313,10 +6195,6 @@ workspacePill?.addEventListener("click", (e) => {
   e.stopPropagation();
   toggleWorkspaceMenu();
 });
-topbarGitBranchBtn?.addEventListener("click", () => {
-  setPage("chat");
-  openInspector("diff");
-});
 topbarTabsBtn?.addEventListener("click", (e) => {
   e.stopPropagation();
   toggleTopbarTabsMenu();
@@ -6324,10 +6202,6 @@ topbarTabsBtn?.addEventListener("click", (e) => {
 topbarOpenBtn?.addEventListener("click", (e) => {
   e.stopPropagation();
   toggleTopbarOpenMenu();
-});
-topbarDiffBtn?.addEventListener("click", () => {
-  setPage("chat");
-  toggleInspector("diff");
 });
 inspectorToggleBtn?.addEventListener("click", () => {
   setPage("chat");
@@ -6378,22 +6252,10 @@ welcomeStarters?.addEventListener("click", (e) => {
   updateSendEnabled();
 });
 
-mentionFileBtn?.addEventListener("click", () => {
-  setPage("chat");
-  openInspector("files");
-});
 planTabBtn?.addEventListener("click", startPlanTab);
 planApproveBtn?.addEventListener("click", approvePlan);
 planDismissBtn?.addEventListener("click", exitPlanTab);
 ctxBarProjectBtn?.addEventListener("click", () => toggleWorkspaceMenu());
-ctxBarBranchBtn?.addEventListener("click", () => {
-  setPage("chat");
-  openInspector("diff");
-});
-ctxBarUsageBtn?.addEventListener("click", () => {
-  setPage("chat");
-  openInspector("session");
-});
 ctxBarCmdBtn?.addEventListener("click", () => globalCommandModal.open());
 
 skillsRefreshBtn?.addEventListener("click", async () => {

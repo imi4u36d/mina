@@ -65,7 +65,6 @@ export function createCodexSidebar({
   onToggleCollapse,
   onNewThread,
   onOpenSkills,
-  onOpenFiles,
   onAddProject,
   onArchiveProject,
   onUnarchiveProject,
@@ -130,11 +129,6 @@ export function createCodexSidebar({
         <button type="button" class="codex-nav-item tactile" data-sb-nav="skills">
           <span class="codex-nav-icon">${iconSvg("spark", { size: 14.5 })}</span>
           <span class="codex-nav-label">命令与技能</span>
-        </button>
-        <button type="button" class="codex-nav-item tactile" data-sb-nav="files">
-          <span class="codex-nav-icon">${iconSvg("folderOpen", { size: 14.5 })}</span>
-          <span class="codex-nav-label">工作区文件</span>
-          <kbd class="codex-nav-kbd">⌘⇧E</kbd>
         </button>
       </nav>
 
@@ -205,7 +199,6 @@ export function createCodexSidebar({
   const newTopBtn = rootEl.querySelector("[data-sb-new-top]");
   const navNewBtn = rootEl.querySelector('[data-sb-nav="new"]');
   const navSkillsBtn = rootEl.querySelector('[data-sb-nav="skills"]');
-  const navFilesBtn = rootEl.querySelector('[data-sb-nav="files"]');
   const sectionTitleEl = rootEl.querySelector("[data-sb-section-title]");
   const searchToggleBtn = rootEl.querySelector("[data-sb-search-toggle]");
   const archivedToggleBtn = rootEl.querySelector("[data-sb-archived-toggle]");
@@ -821,10 +814,6 @@ export function createCodexSidebar({
     archivedToggleBtn.setAttribute("aria-pressed", showArchived ? "true" : "false");
 
     navSkillsBtn.classList.toggle("is-active", state.activePage === "skills");
-    navFilesBtn.classList.toggle(
-      "is-active",
-      state.activePage === "chat" && state.inspectorOpen && state.inspectorTab === "files"
-    );
 
     if (showArchived) {
       renderArchivedView(state, query);
@@ -1022,7 +1011,6 @@ export function createCodexSidebar({
   newTopBtn.addEventListener("click", () => onNewThread?.());
   navNewBtn.addEventListener("click", () => onNewThread?.());
   navSkillsBtn.addEventListener("click", () => onOpenSkills?.());
-  navFilesBtn.addEventListener("click", () => onOpenFiles?.());
   searchToggleBtn.addEventListener("click", () => toggleSearch());
   archivedToggleBtn.addEventListener("click", () => {
     showArchived = !showArchived;
