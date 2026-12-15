@@ -3,7 +3,7 @@ import DOMPurify from "dompurify";
 import { createAttachments } from "./pi-attachments.js";
 import { buildToolDetails } from "./pi-diff.js";
 import { createCommandPalette } from "./pi-command-palette.js";
-import { createCodexSidebar } from "./codex-sidebar.js";
+import { createFileSidebar } from "./file-sidebar.js";
 import { createCodexInspector } from "./codex-inspector.js";
 import { closeAppContextMenu, isAppContextMenuOpen, openAppContextMenu } from "./context-menu.js";
 import { iconSvg } from "./icons.js";
@@ -58,8 +58,6 @@ const INSPECTOR_TAB_KEY = "mina.inspectorTab";
 const SIDEBAR_WIDTH_KEY = "mina.sidebarWidth";
 const INSPECTOR_WIDTH_KEY = "mina.inspectorWidth";
 const PROJECTS_KEY = "mina.projects";
-const ARCHIVED_SESSIONS_KEY = "mina.archivedSessions";
-const ARCHIVED_PROJECTS_KEY = "mina.archivedProjects";
 
 const DEFAULT_BACKENDS = [];
 const LEGACY_DEFAULT_BACKEND_IDS = new Set(["default-0", "default-1", "default-2"]);
@@ -90,8 +88,6 @@ let tabSwitchToken = 0;
 let tabsReady = false;
 let piSettings = loadPiSettings();
 let pinnedProjects = [];
-let archivedProjects = new Set();
-let archivedSessions = new Set();
 let resolvedDefaultDir = "";
 
 const pi = {
@@ -136,7 +132,7 @@ let sidebarOpen = true;
 let inspectorOpen = false;
 let inspectorTab = "diff"; // "diff" | "files" | "checks" | "checkpoints" | "session"
 let historyOpen = false;
-let codexSidebar = null;
+let fileSidebar = null;
 let codexInspector = null;
 let gitSummaryState = null;
 let gitRefreshTimer = null;
@@ -213,7 +209,6 @@ const drawerFork = document.getElementById("drawer-fork");
 const drawerClone = document.getElementById("drawer-clone");
 const drawerCompact = document.getElementById("drawer-compact");
 const drawerExport = document.getElementById("drawer-export");
-const drawerArchive = document.getElementById("drawer-archive");
 const drawerDelete = document.getElementById("drawer-delete");
 const drawerForks = document.getElementById("drawer-forks");
 const drawerForksClose = document.getElementById("drawer-forks-close");
@@ -500,7 +495,6 @@ function applyThemeAndAccent(theme = currentTheme()) {
   renderThemeSegmented(theme);
   renderAccentPicker(accentPref);
   thinkingSlider?.refreshTheme();
-  renderSidebar?.();
 }
 
 function setTheme(theme) {
@@ -797,7 +791,6 @@ function setPage(page) {
   } else {
     requestAnimationFrame(() => typedInput.focus());
   }
-  renderSidebar();
 }
 
 function activateSettingsPanel(panel) {
@@ -1038,40 +1031,13 @@ function savePinnedProjects() {
   } catch (_) {}
 }
 
-function loadStoredSet(key) {
-  try {
-    const raw = localStorage.getItem(key);
-    const parsed = JSON.parse(raw || "[]");
-    if (Array.isArray(parsed)) {
-      return new Set(parsed.filter((item) => typeof item === "string" && item.trim().length > 0));
-    }
-  } catch (_) {}
-  return new Set();
-}
-
-function saveStoredSet(key, set) {
-  try {
-    localStorage.setItem(key, JSON.stringify([...set]));
-  } catch (_) {}
-}
-
 function rememberPinnedProject(dir) {
   const norm = normalizeDirPath(dir);
   if (!norm) return;
-  if (archivedProjects.delete(norm)) {
-    saveStoredSet(ARCHIVED_PROJECTS_KEY, archivedProjects);
-  }
   if (!pinnedProjects.includes(norm)) {
     pinnedProjects = [norm, ...pinnedProjects];
     savePinnedProjects();
   }
-}
-
-function removePinnedProject(dir) {
-  const norm = normalizeDirPath(dir);
-  pinnedProjects = pinnedProjects.filter((p) => p !== norm);
-  savePinnedProjects();
-  renderSidebar();
 }
 
 function displayThreadTitle(text) {
@@ -1100,31 +1066,8 @@ function activeTab() {
   return findTab(activeTabId);
 }
 
-function renderSidebar() {
-  if (!codexSidebar) {
-    renderTopbarTabsBadge();
-    return;
-  }
-  const active = activeTab();
-  codexSidebar.render({
-    projects: pinnedProjects,
-    archivedProjects,
-    archivedSessions,
-    tabs: piTabs,
-    sessions: piSessions,
-    sessionsEnabled: piSettings.importSessions === true,
-    activeTabId,
-    activeSessionFile: pi.state?.sessionFile || active?.sessionFile || "",
-    activeCwd: effectiveTabCwd(active),
-    activePage: currentPage,
-    inspectorOpen,
-    inspectorTab,
-  });
-  renderTopbarTabsBadge();
-}
-
 function renderTabs() {
-  renderSidebar();
+  renderTopbarTabsBadge();
 }
 
 function renderTopbarTabsBadge() {
@@ -1484,11 +1427,11 @@ async function switchTab(id, { force = false } = {}) {
   const targetDir = effectiveTabCwd(target);
   if (targetDir) {
     updateWorkspaceChrome(targetDir);
-    codexInspector?.setRootDir(targetDir).catch(() => {});
+    applyWorkspaceRoot(targetDir);
   } else {
     updateWorkspaceChrome("");
     updateGitChrome(null);
-    codexInspector?.setRootDir("").catch(() => {});
+    applyWorkspaceRoot("");
   }
   updateChatTitle();
   renderTabs();
@@ -1654,7 +1597,6 @@ async function createThreadInProject(dir) {
 
   if (curIsEmpty) {
     typedInput.focus();
-    renderSidebar();
     return;
   }
 
@@ -1847,68 +1789,6 @@ async function approvePlan() {
   typedInput.focus();
   toast("计划已批准，开始执行", "success", 2400);
   await sendPi();
-}
-
-async function openSessionFromSidebar(session, { inNewTab = false } = {}) {
-  if (!session?.path) return;
-  setPage("chat");
-
-  const existingTab = piTabs.find((t) => t.sessionFile === session.path);
-  if (existingTab) {
-    await switchTab(existingTab.id);
-    return;
-  }
-
-  const sessCwd = normalizeDirPath(session.cwd || "");
-  if (sessCwd) rememberPinnedProject(sessCwd);
-
-  const cur = activeTab();
-  const curCwd = effectiveTabCwd(cur);
-  const curIsBlank = Boolean(
-    cur && !cur.sessionFile && !streaming && !piRun.active && !cur.activeRun
-  );
-  const sameDir = !sessCwd || sessCwd === curCwd;
-  if (
-    !inNewTab &&
-    curIsBlank &&
-    !pi.connected &&
-    !pi.connecting &&
-    sameDir
-  ) {
-    cur.cwd = sessCwd || curCwd;
-    cur.sessionFile = session.path;
-    cur.sessionName = session.name || "";
-    cur.titleFallback = session.firstUserText || "";
-    piSettings.sessionFile = session.path;
-    if (cur.cwd) {
-      piSettings.cwd = cur.cwd;
-      updateWorkspaceChrome(cur.cwd);
-      codexInspector?.setRootDir(cur.cwd).catch(() => {});
-    }
-    persistTabs();
-    clearChatUi();
-    await connectPi({ restoreHistory: true });
-    return;
-  }
-
-  const canSwitchInPlace =
-    !inNewTab &&
-    pi.connected &&
-    !streaming &&
-    !piRun.active &&
-    sameDir;
-
-  if (canSwitchInPlace) {
-    await switchPiSession(session.path);
-    return;
-  }
-
-  await createAgentTab({
-    cwd: sessCwd || curCwd,
-    sessionFile: session.path,
-    sessionName: session.name || "",
-    titleFallback: session.firstUserText || "",
-  });
 }
 
 async function closeAgentTab(id, { silent = false } = {}) {
@@ -2481,7 +2361,7 @@ function openInspector(tab) {
     renderSessionDrawer();
     refreshSessionDrawer();
   } else if (inspectorTab === "files") {
-    codexInspector?.refreshFiles();
+    refreshWorkspaceFiles();
   } else if (inspectorTab === "checks") {
     checksPanel?.refresh();
   } else if (inspectorTab === "checkpoints") {
@@ -2489,7 +2369,6 @@ function openInspector(tab) {
   } else {
     codexInspector?.refreshGit({ silent: true });
   }
-  renderSidebar();
 }
 
 function closeInspector() {
@@ -2502,7 +2381,6 @@ function closeInspector() {
   persistSidebarPrefs();
   syncSidebarUi();
   drawerForks?.classList.add("hidden");
-  renderSidebar();
 }
 
 function toggleInspector(tab) {
@@ -2562,7 +2440,7 @@ async function showBranchMenu(anchorEl) {
           });
           toast(`已切换到分支 ${branch.name}`, "success", 2000);
           codexInspector?.refreshGit({ silent: false });
-          codexInspector?.refreshFiles();
+          refreshWorkspaceFiles();
           checkpointsPanel?.refresh();
         } catch (error) {
           toast(`切换分支失败：${errorText(error)}`, "error", 3600);
@@ -2602,6 +2480,19 @@ function insertWorkspacePath(relPath) {
   updateSendEnabled();
 }
 
+async function applyWorkspaceRoot(dir) {
+  const target = normalizeDirPath(dir || "");
+  await Promise.all([
+    codexInspector?.setRootDir(target).catch(() => {}),
+    fileSidebar?.setRootDir(target).catch(() => {}),
+  ]);
+}
+
+function refreshWorkspaceFiles() {
+  codexInspector?.refreshFiles();
+  fileSidebar?.refresh();
+}
+
 async function setWorkspaceDir(newDir, { restart = true } = {}) {
   const target = normalizeDirPath(newDir || "");
   const previous = normalizeDirPath(piSettings.cwd || "");
@@ -2635,6 +2526,7 @@ async function setWorkspaceDir(newDir, { restart = true } = {}) {
     }
     savePiSettings();
     persistTabs();
+    applyWorkspaceRoot("");
     updateWorkspaceChrome("");
     clearChatUi();
     setPiStatus("idle", "未选择工作目录");
@@ -2647,7 +2539,7 @@ async function setWorkspaceDir(newDir, { restart = true } = {}) {
   const resolvedDir = target;
   rememberPinnedProject(resolvedDir);
   if (tab && !tab.cwd) tab.cwd = normalizeDirPath(resolvedDir);
-  await codexInspector?.setRootDir(resolvedDir);
+  await applyWorkspaceRoot(resolvedDir);
   updateWorkspaceChrome(resolvedDir);
   securityCenter?.loadChecks();
   mcpSettings?.load();
@@ -2670,7 +2562,7 @@ async function setWorkspaceDir(newDir, { restart = true } = {}) {
   } else {
     renderSessionDrawer();
   }
-  renderSidebar();
+  renderTopbarTabsBadge();
   return true;
 }
 
@@ -2713,40 +2605,18 @@ function initCodexShell() {
   });
 
   if (codexSidebarEl) {
-    codexSidebar = createCodexSidebar({
+    fileSidebar = createFileSidebar({
       rootEl: codexSidebarEl,
+      invoke,
       onToggleCollapse: () => toggleSidebar(),
-      onNewThread: (dir) => {
-        if (dir) createThreadInProject(dir);
-        else startNewChat();
-      },
-      onOpenSkills: () => openSkillsPage(),
-      onAddProject: () => pickWorkspaceFolder({ createThread: true }),
-      onArchiveProject: (dir) => archiveProjectDir(dir),
-      onUnarchiveProject: (dir) => unarchiveProjectDir(dir),
-      onDeleteProject: (dir, count) => deleteProjectWorkspace(dir, count),
-      onOpenProjectExternal: (dir) => openExternalTarget("finder", dir),
-      onOpenProjectTerminal: (dir) => openExternalTarget("terminal", dir),
-      onCopyProjectPath: async (dir) => {
-        if (dir) {
-          await copyText(dir);
-          toast(`已复制 ${dir}`, "success", 1600);
-        }
-      },
-      onSelectTab: (id) => {
+      onChangeDir: (dir) => setWorkspaceDir(dir, { restart: true }),
+      onInsertPath: (rel) => insertWorkspacePath(rel),
+      onPreviewFile: (entry, rel) => {
         setPage("chat");
-        switchTab(id);
+        openInspector("files");
+        codexInspector?.openFile?.(rel);
       },
-      onOpenSession: (session, opts) => openSessionFromSidebar(session, opts),
-      onCloseTab: (id) => closeAgentTab(id),
-      onRenameTab: (id, value) => renameAgentTab(id, value),
-      onArchiveTab: (id) => archiveLiveTab(id),
-      onDeleteTab: (id) => deleteLiveTab(id),
-      onArchiveSession: (session) => archiveSessionItem(session),
-      onUnarchiveSession: (path) => unarchiveSessionItem(path),
-      onDeleteSession: (session) => deleteSessionFile(session),
-      onRefreshSessions: () => refreshSessionDrawer(),
-      onEnableSessions: () => enableSessionImport(),
+      onToast: (msg, type, duration) => toast(msg, type, duration),
     });
   }
 
@@ -2770,7 +2640,6 @@ function initCodexShell() {
           renderSessionDrawer();
           refreshSessionDrawer();
         }
-        renderSidebar();
       },
       onInsertPath: (relPath) => insertWorkspacePath(relPath),
       onAskReviewChanges: (summary) => {
@@ -3074,12 +2943,8 @@ function renderSkillsPage() {
   }
 }
 
-function renderHistoryList() {
-  renderSidebar();
-}
-
 // ---------------------------------------------------------------------------
-// Confirm Dialog & Archive / Delete Actions (Workspaces & Sessions)
+// Confirm Dialog & Delete Actions
 // ---------------------------------------------------------------------------
 let activeConfirmResolve = null;
 
@@ -3126,30 +2991,6 @@ confirmScrimEl?.addEventListener("click", () => closeConfirmModal(false));
 confirmCancelBtn?.addEventListener("click", () => closeConfirmModal(false));
 confirmOkBtn?.addEventListener("click", () => closeConfirmModal(true));
 
-async function archiveSessionItem(session) {
-  const path = session?.path;
-  if (!path) return;
-  archivedSessions.add(path);
-  saveStoredSet(ARCHIVED_SESSIONS_KEY, archivedSessions);
-  renderSidebar();
-  toast("已归档会话（可在「已归档」中恢复）", "info", 2200);
-}
-
-async function unarchiveSessionItem(sessionPath) {
-  if (!sessionPath) return;
-  archivedSessions.delete(sessionPath);
-  saveStoredSet(ARCHIVED_SESSIONS_KEY, archivedSessions);
-  const sess = piSessions.find((s) => s.path === sessionPath);
-  const sessCwd = normalizeDirPath(sess?.cwd || "");
-  if (sessCwd && archivedProjects.has(sessCwd)) {
-    archivedProjects.delete(sessCwd);
-    saveStoredSet(ARCHIVED_PROJECTS_KEY, archivedProjects);
-    rememberPinnedProject(sessCwd);
-  }
-  renderSidebar();
-  toast("已恢复会话", "success", 1800);
-}
-
 async function resetActiveTabToCleanSession(nextCwd = null) {
   const tab = activeTab();
   if (!tab) return;
@@ -3160,7 +3001,7 @@ async function resetActiveTabToCleanSession(nextCwd = null) {
     piSettings.cwd = targetCwd;
     updateWorkspaceChrome(targetCwd);
     updateGitChrome(null);
-    codexInspector?.setRootDir(targetCwd).catch(() => {});
+    applyWorkspaceRoot(targetCwd);
     securityCenter?.loadChecks();
     mcpSettings?.load();
     projectRules?.load();
@@ -3205,89 +3046,6 @@ async function resetActiveTabToCleanSession(nextCwd = null) {
   await connectPi({ restart: true, restoreHistory: false });
 }
 
-async function archiveLiveTab(tabId) {
-  const tab = findTab(tabId);
-  if (!tab) return;
-  if (tab.activeRun || tab.status === "streaming" || (tab.id === activeTabId && streaming)) {
-    toast("请先停止当前正在运行的生成，再归档会话。", "warning");
-    return;
-  }
-
-  const sessionFile =
-    tab.sessionFile || (tab.id === activeTabId ? pi.state?.sessionFile : "") || "";
-  if (sessionFile) {
-    archivedSessions.add(sessionFile);
-    saveStoredSet(ARCHIVED_SESSIONS_KEY, archivedSessions);
-  }
-
-  if (piTabs.length > 1) {
-    await closeAgentTab(tab.id, { silent: true });
-  } else {
-    await resetActiveTabToCleanSession();
-  }
-  await fetchPiSessionList();
-  renderSidebar();
-  toast(sessionFile ? "已归档会话（可在「已归档」中恢复）" : "已归档并重置空会话", "info", 2200);
-}
-
-async function deleteSessionFile(session, { skipConfirm = false } = {}) {
-  const path = session?.path;
-  if (!path) return false;
-  const label = session.name || session.firstUserText || "未命名会话";
-
-  if (!skipConfirm) {
-    const ok = await openConfirmModal({
-      title: "永久删除会话",
-      message: `确定永久删除会话「${label}」吗？`,
-      note: "此操作将从磁盘删除该会话的 .jsonl 记录文件，无法恢复。",
-      confirmLabel: "永久删除",
-      danger: true,
-    });
-    if (!ok) return false;
-  }
-
-  const matchingTabs = piTabs.filter(
-    (t) =>
-      t.sessionFile === path ||
-      (t.id === activeTabId && pi.state?.sessionFile === path)
-  );
-  if (
-    matchingTabs.some(
-      (t) => t.activeRun || t.status === "streaming" || (t.id === activeTabId && streaming)
-    )
-  ) {
-    toast("该会话正在运行中，请先停止生成后再删除。", "warning");
-    return false;
-  }
-
-  for (const tab of matchingTabs) {
-    if (piTabs.length > 1) {
-      await closeAgentTab(tab.id, { silent: true });
-    } else {
-      await invoke("pi_stop", { tabId: tab.id }).catch(() => {});
-      pi.connected = false;
-      await resetActiveTabToCleanSession();
-    }
-  }
-
-  try {
-    await invoke("pi_delete_session", { path });
-  } catch (err) {
-    if (!String(err).includes("不存在")) {
-      toast(`删除会话失败：${errorText(err)}`, "error");
-      return false;
-    }
-  }
-
-  archivedSessions.delete(path);
-  saveStoredSet(ARCHIVED_SESSIONS_KEY, archivedSessions);
-  piSessions = piSessions.filter((s) => s.path !== path);
-  renderSessionDrawer();
-  renderSidebar();
-  if (!skipConfirm) toast("已永久删除会话", "success", 2000);
-  return true;
-}
-
 async function deleteLiveTab(tabId) {
   const tab = findTab(tabId);
   if (!tab) return;
@@ -3327,118 +3085,11 @@ async function deleteLiveTab(tabId) {
         toast(`删除会话文件失败：${errorText(err)}`, "error");
       }
     }
-    archivedSessions.delete(sessionFile);
-    saveStoredSet(ARCHIVED_SESSIONS_KEY, archivedSessions);
     piSessions = piSessions.filter((s) => s.path !== sessionFile);
   }
 
   renderSessionDrawer();
-  renderSidebar();
   toast(sessionFile ? "已永久删除会话" : "已重置会话", "success", 1800);
-}
-
-async function relocateOrCloseTabsForProject(normCwd) {
-  const matching = piTabs.filter((t) => effectiveTabCwd(t) === normCwd);
-  if (!matching.length) return;
-
-  for (const tab of matching) {
-    if (piTabs.length > 1) {
-      await closeAgentTab(tab.id, { silent: true });
-    } else {
-      await resetActiveTabToCleanSession("");
-    }
-  }
-}
-
-async function archiveProjectDir(cwd) {
-  const norm = normalizeDirPath(cwd);
-  if (!norm) return;
-  const busy = piTabs.some(
-    (t) =>
-      effectiveTabCwd(t) === norm &&
-      (t.activeRun || t.status === "streaming" || (t.id === activeTabId && streaming))
-  );
-  if (busy) {
-    toast("该工作区有会话正在生成回答，请先停止后再归档。", "warning");
-    return;
-  }
-
-  archivedProjects.add(norm);
-  saveStoredSet(ARCHIVED_PROJECTS_KEY, archivedProjects);
-  pinnedProjects = pinnedProjects.filter((p) => p !== norm);
-  savePinnedProjects();
-
-  await relocateOrCloseTabsForProject(norm);
-  renderSidebar();
-  toast(`已归档工作区「${dirBaseName(norm)}」（本地文件不受影响）`, "info", 2400);
-}
-
-async function unarchiveProjectDir(cwd) {
-  const norm = normalizeDirPath(cwd);
-  if (!norm) return;
-  archivedProjects.delete(norm);
-  saveStoredSet(ARCHIVED_PROJECTS_KEY, archivedProjects);
-  rememberPinnedProject(norm);
-  renderSidebar();
-  toast(`已恢复工作区「${dirBaseName(norm)}」`, "success", 1800);
-}
-
-async function deleteProjectWorkspace(cwd, countHint = 0) {
-  const norm = normalizeDirPath(cwd);
-  if (!norm) return;
-  const busy = piTabs.some(
-    (t) =>
-      effectiveTabCwd(t) === norm &&
-      (t.activeRun || t.status === "streaming" || (t.id === activeTabId && streaming))
-  );
-  if (busy) {
-    toast("该工作区有会话正在生成回答，请先停止后再删除。", "warning");
-    return;
-  }
-
-  const matchedSessions = piSessions.filter(
-    (s) => normalizeDirPath(s.cwd) === norm
-  );
-  const totalCount = Math.max(matchedSessions.length, countHint || 0);
-  const name = dirBaseName(norm);
-
-  const ok = await openConfirmModal({
-    title: totalCount > 0 ? "移除工作区并删除会话" : "移除工作区",
-    message:
-      totalCount > 0
-        ? `确定从 mina 移除工作区「${name}」，并永久删除其关联的 ${totalCount} 条会话记录吗？`
-        : `确定从 mina 侧边栏移除工作区「${name}」吗？`,
-    note: "仅清理 mina 中的工作区记录与会话历史，不会删除你电脑磁盘上的项目文件夹或代码。",
-    confirmLabel: totalCount > 0 ? "移除并删除会话" : "移除工作区",
-    danger: totalCount > 0,
-  });
-  if (!ok) return;
-
-  await relocateOrCloseTabsForProject(norm);
-
-  for (const sess of matchedSessions) {
-    if (!sess.path) continue;
-    await invoke("pi_delete_session", { path: sess.path }).catch(() => {});
-    archivedSessions.delete(sess.path);
-  }
-  saveStoredSet(ARCHIVED_SESSIONS_KEY, archivedSessions);
-
-  piSessions = piSessions.filter((s) => normalizeDirPath(s.cwd) !== norm);
-  pinnedProjects = pinnedProjects.filter((p) => p !== norm);
-  savePinnedProjects();
-  archivedProjects.delete(norm);
-  saveStoredSet(ARCHIVED_PROJECTS_KEY, archivedProjects);
-  codexInspector?.forgetRecentDir(norm);
-
-  renderSessionDrawer();
-  renderSidebar();
-  toast(
-    totalCount > 0
-      ? `已移除工作区「${name}」并清理 ${matchedSessions.length} 条会话`
-      : `已从侧边栏移除工作区「${name}」`,
-    "success",
-    2200
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -4293,24 +3944,6 @@ function renderSessionDrawer() {
   if (drawerAutoRetry) drawerAutoRetry.checked = piSettings.autoRetry !== false;
   if (drawerFoot) drawerFoot.textContent = state?.sessionFile || "尚未建立会话文件";
   renderPiStats();
-  renderHistoryList();
-}
-
-async function ensureSessionImportChoice() {
-  if (piSettings.importSessions !== null) return;
-  const ok = await openConfirmModal({
-    title: "导入本机 Pi 会话？",
-    message:
-      "mina 可以显示 ~/.pi/agent/sessions 中的历史会话，方便继续之前的 Pi 对话；也可以只显示当前会话。",
-    note: "之后随时可在设置 → 通用 中修改。",
-    confirmLabel: "导入会话",
-    cancelLabel: "暂不导入",
-  });
-  piSettings.importSessions = ok;
-  savePiSettings();
-  renderPiSettings();
-  if (ok) await fetchPiSessionList();
-  renderSidebar();
 }
 
 async function enableSessionImport() {
@@ -4318,7 +3951,6 @@ async function enableSessionImport() {
   savePiSettings();
   await fetchPiSessionList();
   renderPiSettings();
-  renderSidebar();
   if (historyOpen) refreshSessionDrawer();
   toast("已导入本机 Pi 会话", "success", 2000);
 }
@@ -5058,7 +4690,7 @@ function finishPiTool(record) {
     record.toolName === "write" ||
     record.toolName === "bash"
   ) {
-    codexInspector?.refreshFiles();
+    refreshWorkspaceFiles();
     scheduleGitRefresh();
   }
 }
@@ -5387,7 +5019,7 @@ function finishPiRun(aborted = false) {
   syncActiveTabFromPi();
   refreshPiStats();
   updatePlanChrome();
-  codexInspector?.refreshFiles();
+  refreshWorkspaceFiles();
   scheduleGitRefresh();
   if (historyOpen) refreshSessionDrawer();
   if (aborted) {
@@ -6370,7 +6002,6 @@ piImportSessionsInput?.addEventListener("change", async () => {
   piSettings.importSessions = false;
   savePiSettings();
   piSessions = [];
-  renderSidebar();
   if (historyOpen) refreshSessionDrawer();
   toast("已隐藏本机 Pi 会话", "info", 2000);
 });
@@ -6474,9 +6105,6 @@ drawerFork?.addEventListener("click", showForkMessages);
 drawerClone?.addEventListener("click", clonePiSession);
 drawerCompact?.addEventListener("click", compactPiSession);
 drawerExport?.addEventListener("click", exportPiSession);
-drawerArchive?.addEventListener("click", () => {
-  if (activeTabId) archiveLiveTab(activeTabId);
-});
 drawerDelete?.addEventListener("click", () => {
   if (activeTabId) deleteLiveTab(activeTabId);
 });
@@ -6667,8 +6295,6 @@ async function bootstrap() {
   renderEmptyTitle();
 
   pinnedProjects = loadPinnedProjects();
-  archivedProjects = loadStoredSet(ARCHIVED_PROJECTS_KEY);
-  archivedSessions = loadStoredSet(ARCHIVED_SESSIONS_KEY);
   initTabs();
   const restoredQueue = activeTab()?.queue;
   const queuedTexts = [
@@ -6735,7 +6361,7 @@ async function bootstrap() {
     requestConfirm: openConfirmModal,
     onReverted: () => {
       codexInspector?.refreshGit({ silent: false });
-      codexInspector?.refreshFiles();
+      refreshWorkspaceFiles();
       checkpointsPanel?.refresh();
       securityCenter?.loadChecks();
     },
@@ -6758,7 +6384,7 @@ async function bootstrap() {
     getRoot: () => effectiveTabCwd(activeTab()),
     onCommitted: () => {
       codexInspector?.refreshGit({ silent: true });
-      codexInspector?.refreshFiles();
+      refreshWorkspaceFiles();
       checkpointsPanel?.refresh();
       securityCenter?.loadChecks();
     },
@@ -6795,7 +6421,7 @@ async function bootstrap() {
     },
     onRestored: () => {
       codexInspector?.refreshGit({ silent: true });
-      codexInspector?.refreshFiles();
+      refreshWorkspaceFiles();
       securityCenter?.loadChecks();
     },
   });
@@ -6814,17 +6440,15 @@ async function bootstrap() {
   const initialDir = normalizeDirPath(activeTab()?.cwd || "");
   updateWorkspaceChrome(initialDir);
   if (initialDir) {
-    codexInspector?.setRootDir(initialDir).catch(() => {});
+    applyWorkspaceRoot(initialDir);
     securityCenter?.loadChecks();
   } else {
     setPiStatus("idle", "未选择工作目录");
   }
 
-  // Ask once whether to show the user's existing Pi sessions.
-  await ensureSessionImportChoice();
-
-  // Populate sidebar history immediately without waiting for Pi RPC
-  fetchPiSessionList().then(() => renderSidebar());
+  fetchPiSessionList().then(() => {
+    if (historyOpen) renderSessionDrawer();
+  });
 
   invoke("pi_info")
     .then((info) => {
