@@ -144,6 +144,70 @@ fn git_text(git_dir: &Path, work_tree: &Path, args: &[&str]) -> Result<String, S
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// Directories excluded from checkpoints via the shadow repo's `info/exclude`.
+/// Keep this list in sync with `nested_repo_paths` so scanning does not descend
+/// into dependency or build trees when looking for embedded repositories.
+const SKIPPED_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".next",
+    ".turbo",
+    ".cache",
+    "coverage",
+];
+
+/// Relative paths of Git repositories nested inside `work_tree`. A workspace
+/// that is a parent folder of several projects would otherwise make
+/// `git add -A` index gitlinks (and fail on repos without commits), so those
+/// subtrees are excluded from the parent snapshot.
+fn nested_repo_paths(work_tree: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![work_tree.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let file_type = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(_) => continue,
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            if name == ".git" || SKIPPED_DIRS.iter().any(|skip| *skip == name) {
+                continue;
+            }
+            let path = entry.path();
+            if path.join(".git").exists() {
+                if let Ok(rel) = path.strip_prefix(work_tree) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+                continue;
+            }
+            stack.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+fn add_all(git_dir: &Path, work_tree: &Path) -> Result<(), String> {
+    let nested = nested_repo_paths(work_tree);
+    let excludes: Vec<String> = nested
+        .iter()
+        .map(|rel| format!(":(exclude,literal){rel}"))
+        .collect();
+    let mut args = vec!["add", "-A", "--"];
+    args.extend(excludes.iter().map(String::as_str));
+    git(git_dir, work_tree, &args)?;
+    Ok(())
+}
+
 fn ensure_repo(git_dir: &Path, work_tree: &Path) -> Result<(), String> {
     if !git_dir.join("HEAD").is_file() {
         fs::create_dir_all(git_dir).map_err(|e| format!("无法创建影子仓库: {e}"))?;
@@ -217,7 +281,7 @@ fn create_locked(
     label: &str,
 ) -> Result<Checkpoint, String> {
     ensure_repo(git_dir, work_tree)?;
-    git(git_dir, work_tree, &["add", "-A"])?;
+    add_all(git_dir, work_tree)?;
     let tree = git_text(git_dir, work_tree, &["write-tree"])?;
     if tree.is_empty() {
         return Err("无法创建快照树".to_string());
@@ -373,7 +437,7 @@ fn restore_locked(
         "恢复前",
     );
     let sha = git_text(git_dir, root, &["rev-parse", &target.ref_name])?;
-    git(git_dir, root, &["add", "-A"])?;
+    add_all(git_dir, root)?;
     let current_tree = git_text(git_dir, root, &["write-tree"])?;
     let diff = paths_in_diff(git_dir, root, &sha, &current_tree)?;
     let added: Vec<String> = diff
@@ -440,7 +504,7 @@ pub async fn checkpoint_diff(app: AppHandle, root: String, id: String) -> Result
             .find(|item| item.id == id)
             .ok_or_else(|| format!("检查点不存在: {id}"))?;
         ensure_repo(&git_dir, &root)?;
-        git(&git_dir, &root, &["add", "-A"])?;
+        add_all(&git_dir, &root)?;
         let current_tree = git_text(&git_dir, &root, &["write-tree"])?;
         let sha = git_text(&git_dir, &root, &["rev-parse", &target.ref_name])?;
         let raw = git_text(
@@ -570,6 +634,36 @@ mod tests {
         let root = std::env::temp_dir();
         assert!(safe_join(&root, "../etc/passwd").is_none());
         assert!(safe_join(&root, "/etc/passwd").is_none());
+    }
+
+    #[test]
+    fn snapshot_skips_nested_git_repositories() {
+        let base = std::env::temp_dir().join(format!(
+            "mina-checkpoint-nested-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("work");
+        let git_dir = base.join("repo.git");
+        let index = base.join("index.json");
+        fs::create_dir_all(root.join("nested")).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        fs::write(root.join("top.txt"), "top\n").unwrap();
+        // An embedded repo with no commits used to abort `git add -A`.
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root.join("nested"))
+            .status()
+            .unwrap();
+        fs::write(root.join("nested/file.txt"), "nested\n").unwrap();
+
+        let checkpoint = create_locked(&git_dir, &root, &index, "tab", "test", "快照").unwrap();
+        assert_eq!(checkpoint.file_count, 1);
+        let sha = git_text(&git_dir, &root, &["rev-parse", &checkpoint.ref_name]).unwrap();
+        let listed = git_text(&git_dir, &root, &["ls-tree", "-r", "--name-only", &sha]).unwrap();
+        assert_eq!(listed, "top.txt");
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
