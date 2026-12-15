@@ -1280,7 +1280,7 @@ function initTabs() {
   CURRENT_TAB_ID = activeTabId;
   const active = activeTab();
   piSettings.sessionFile = active?.sessionFile || "";
-  if (active?.cwd) piSettings.cwd = active.cwd;
+  piSettings.cwd = active?.cwd || "";
   if (active?.model) piSettings.model = active.model;
   if (active?.thinking) piSettings.thinking = active.thinking;
   threadTitleFallback = active?.titleFallback || "";
@@ -1370,7 +1370,7 @@ function applyTabRuntime(tab) {
   pi.stderr = runtime?.stderr || "";
   pi.historyLoaded = false;
   piSettings.sessionFile = tab.sessionFile || "";
-  if (tab.cwd) piSettings.cwd = tab.cwd;
+  piSettings.cwd = tab.cwd || "";
   if (tab.model) piSettings.model = tab.model;
   if (tab.thinking !== undefined) piSettings.thinking = tab.thinking;
   piQueue = {
@@ -1560,6 +1560,25 @@ async function switchTab(id, { force = false } = {}) {
   persistTabs();
 
   if (!pi.connected) {
+    const needsEngine = Boolean(
+      target.sessionFile ||
+        target.activeRun ||
+        target.pendingUi.length ||
+        target.queue?.steering?.length ||
+        target.queue?.followUp?.length
+    );
+    if (!needsEngine) {
+      target.status = "idle";
+      target.subtitle = "";
+      showEmptyUi();
+      setPiStatus("idle", targetDir ? "未启动" : "未选择工作目录");
+      renderPiSettings();
+      renderModelDisplay();
+      updateComposerControls();
+      renderTabs();
+      persistTabs();
+      return;
+    }
     setPiStatus("busy", "初始化中…");
     showEmptyUi();
     await connectPi({ restoreHistory: true });
@@ -1907,12 +1926,39 @@ async function openSessionFromSidebar(session, { inNewTab = false } = {}) {
 
   const cur = activeTab();
   const curCwd = effectiveTabCwd(cur);
+  const curIsBlank = Boolean(
+    cur && !cur.sessionFile && !streaming && !piRun.active && !cur.activeRun
+  );
+  const sameDir = !sessCwd || sessCwd === curCwd;
+  if (
+    !inNewTab &&
+    curIsBlank &&
+    !pi.connected &&
+    !pi.connecting &&
+    sameDir
+  ) {
+    cur.cwd = sessCwd || curCwd;
+    cur.sessionFile = session.path;
+    cur.sessionName = session.name || "";
+    cur.titleFallback = session.firstUserText || "";
+    piSettings.sessionFile = session.path;
+    if (cur.cwd) {
+      piSettings.cwd = cur.cwd;
+      updateWorkspaceChrome(cur.cwd);
+      codexInspector?.setRootDir(cur.cwd).catch(() => {});
+    }
+    persistTabs();
+    clearChatUi();
+    await connectPi({ restoreHistory: true });
+    return;
+  }
+
   const canSwitchInPlace =
     !inNewTab &&
     pi.connected &&
     !streaming &&
     !piRun.active &&
-    (!sessCwd || sessCwd === curCwd);
+    sameDir;
 
   if (canSwitchInPlace) {
     await switchPiSession(session.path);
@@ -3222,11 +3268,17 @@ async function unarchiveSessionItem(sessionPath) {
 async function resetActiveTabToCleanSession(nextCwd = null) {
   const tab = activeTab();
   if (!tab) return;
-  if (nextCwd) {
-    tab.cwd = normalizeDirPath(nextCwd);
-    piSettings.cwd = tab.cwd;
-    updateWorkspaceChrome(tab.cwd);
-    codexInspector?.setRootDir(tab.cwd).catch(() => {});
+  const changeCwd = nextCwd !== null;
+  const targetCwd = changeCwd ? normalizeDirPath(nextCwd) : tab.cwd;
+  if (changeCwd) {
+    tab.cwd = targetCwd;
+    piSettings.cwd = targetCwd;
+    updateWorkspaceChrome(targetCwd);
+    updateGitChrome(null);
+    codexInspector?.setRootDir(targetCwd).catch(() => {});
+    securityCenter?.loadChecks();
+    mcpSettings?.load();
+    projectRules?.load();
   }
   tab.sessionFile = "";
   tab.sessionName = "";
@@ -3236,10 +3288,35 @@ async function resetActiveTabToCleanSession(nextCwd = null) {
   tab.activeRun = false;
   tab.status = "idle";
   tab.subtitle = "";
+  tab.phase = "idle";
+  tab.queue = { steering: [], followUp: [] };
   piSettings.sessionFile = "";
+  piQueue = { steering: [], followUp: [] };
   clearChatUi();
   savePiSettings();
   persistTabs();
+
+  if (changeCwd && !targetCwd) {
+    if (pi.connected || pi.connecting) {
+      await invoke("pi_stop", { tabId: CURRENT_TAB_ID }).catch(() => {});
+    }
+    pi.connected = false;
+    pi.connecting = false;
+    pi.state = null;
+    pi.pid = null;
+    pi.historyLoaded = false;
+    pi.stderr = "";
+    tab.runtime = null;
+    savePiSettings();
+    persistTabs();
+    showEmptyUi();
+    setPiStatus("idle", "未选择工作目录");
+    renderTabs();
+    renderPiSettings();
+    renderModelDisplay();
+    updateComposerControls();
+    return;
+  }
   await connectPi({ restart: true, restoreHistory: false });
 }
 
@@ -3375,14 +3452,6 @@ async function deleteLiveTab(tabId) {
   toast(sessionFile ? "已永久删除会话" : "已重置会话", "success", 1800);
 }
 
-function fallbackActiveCwdExcluding(excludedCwd) {
-  const normEx = normalizeDirPath(excludedCwd);
-  const candidate =
-    pinnedProjects.find((p) => p !== normEx && !archivedProjects.has(p)) ||
-    "";
-  return candidate;
-}
-
 async function relocateOrCloseTabsForProject(normCwd) {
   const matching = piTabs.filter((t) => effectiveTabCwd(t) === normCwd);
   if (!matching.length) return;
@@ -3391,10 +3460,7 @@ async function relocateOrCloseTabsForProject(normCwd) {
     if (piTabs.length > 1) {
       await closeAgentTab(tab.id, { silent: true });
     } else {
-      const nextDir = fallbackActiveCwdExcluding(normCwd);
-      await invoke("pi_stop", { tabId: tab.id }).catch(() => {});
-      pi.connected = false;
-      await resetActiveTabToCleanSession(nextDir || "");
+      await resetActiveTabToCleanSession("");
     }
   }
 }
@@ -3786,7 +3852,13 @@ function setPiStatus(state, text) {
   } else if (state === "error") {
     setStatus("error", "引擎异常", "内置 Pi 异常，点击重启");
   } else {
-    setStatus("idle", "内置 Pi", "内置 Pi 就绪 · 点击刷新模型");
+    const title =
+      text === "未启动"
+        ? "发送消息或打开会话后启动内置 Pi"
+        : text === "未选择工作目录"
+          ? "选择工作目录后启动内置 Pi"
+          : "内置 Pi 就绪 · 点击刷新模型";
+    setStatus("idle", "内置 Pi", title);
   }
 }
 
@@ -3821,7 +3893,10 @@ function renderPiSettings() {
   } else if (pi.stderr) {
     setPiStatus("error", "启动失败");
   } else {
-    setPiStatus("idle", "就绪");
+    setPiStatus(
+      "idle",
+      effectiveTabCwd(activeTab()) ? "未启动" : "未选择工作目录"
+    );
   }
 }
 
@@ -6888,11 +6963,6 @@ async function bootstrap() {
   const initialDir = normalizeDirPath(activeTab()?.cwd || "");
   updateWorkspaceChrome(initialDir);
   if (initialDir) {
-    const active = activeTab();
-    if (active && !active.cwd) {
-      active.cwd = initialDir;
-      persistTabs();
-    }
     codexInspector?.setRootDir(initialDir).catch(() => {});
     securityCenter?.loadChecks();
   } else {
@@ -6914,7 +6984,12 @@ async function bootstrap() {
     })
     .catch(() => {});
 
-  if (initialDir) await connectPi({ restoreHistory: true });
+  const restoredTab = activeTab();
+  if (initialDir && piSettings.resume && restoredTab?.sessionFile) {
+    await connectPi({ restoreHistory: true });
+  } else if (initialDir) {
+    setPiStatus("idle", "未启动");
+  }
   window.setInterval(() => {
     if (piSettings.autoSuspendIdle !== false) {
       suspendIdleTabs().catch(() => {});
