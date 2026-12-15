@@ -94,31 +94,10 @@
                 <div class="codex-popover hidden" id="workspace-menu" role="menu"></div>
               </div>
 
-              <button
-                class="topbar-git-branch hidden tactile"
-                id="topbar-git-branch"
-                type="button"
-                title="查看 Git 变更"
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="7" cy="6.5" r="2.2" />
-                  <circle cx="17" cy="8.5" r="2.2" />
-                  <circle cx="7" cy="17.5" r="2.2" />
-                  <path d="M7 8.7v6.6M17 10.7c0 3-2.2 4.3-6 4.3H9.2" />
-                </svg>
-                <span id="topbar-git-branch-label">main</span>
-              </button>
             </div>
           </div>
 
           <div class="main-topbar-right">
-            <div class="rate-readout" id="rate-readout" data-visible="false" data-live="false" aria-hidden="true" title="实时解码速度">
-              <div class="rate-readout-inner">
-                <span class="rate-value num" id="rate-value">0.0</span>
-                <span class="rate-unit">tok/s</span>
-              </div>
-            </div>
-
             <div class="topbar-menu-anchor hidden" id="topbar-tabs-wrap">
               <button
                 class="topbar-tabs-btn tactile"
@@ -151,21 +130,6 @@
               </button>
               <div class="codex-popover codex-popover-right hidden" id="topbar-open-menu" role="menu"></div>
             </div>
-
-            <button
-              class="topbar-diff-btn tactile"
-              id="topbar-diff-btn"
-              type="button"
-              title="查看代码变更 (⌘⇧D)"
-              aria-label="查看代码变更"
-            >
-              <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="4" y="4" width="16" height="16" rx="2.5" />
-                <path d="M9 9.5h4M11 7.5v4M9 15.5h6" />
-              </svg>
-              <span class="topbar-diff-add num hidden" id="topbar-diff-add">+0</span>
-              <span class="topbar-diff-del num hidden" id="topbar-diff-del">-0</span>
-            </button>
 
             <button
               class="topbar-icon-btn tactile"
@@ -299,19 +263,6 @@
                           </button>
 
                           <button
-                            class="composer-icon-btn tactile"
-                            id="mention-file-btn"
-                            type="button"
-                            title="浏览工作区文件并引用 @路径 (⌘⇧E)"
-                            aria-label="引用文件"
-                          >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                              <circle cx="12" cy="12" r="3.6" />
-                              <path d="M15.6 8.4v4.4a2.2 2.2 0 0 0 4.4 0V12a8 8 0 1 0-3.2 6.4" />
-                            </svg>
-                          </button>
- 
-                          <button
                             class="composer-queue-btn tactile plan-tab-btn"
                             id="plan-tab-btn"
                             type="button"
@@ -377,18 +328,8 @@
                         </svg>
                         <span id="ctx-bar-project-name">工作目录</span>
                       </button>
-                      <button class="ctx-bar-item hidden" id="ctx-bar-branch" type="button" title="查看 Git 变更">
-                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <circle cx="7" cy="6.5" r="2.2" />
-                          <circle cx="17" cy="8.5" r="2.2" />
-                          <circle cx="7" cy="17.5" r="2.2" />
-                          <path d="M7 8.7v6.6M17 10.7c0 3-2.2 4.3-6 4.3H9.2" />
-                        </svg>
-                        <span id="ctx-bar-branch-name">main</span>
-                      </button>
                       <span class="ctx-bar-phase hidden" id="ctx-bar-phase" data-phase="idle">空闲</span>
                       <span class="ctx-bar-spacer"></span>
-                      <button class="ctx-bar-item num" id="ctx-bar-usage" type="button" title="查看当前会话上下文统计">上下文 --</button>
                       <button class="ctx-bar-item" id="ctx-bar-cmd" type="button" title="打开命令面板 (⌘K)">⌘K 命令</button>
                     </div>
                   </div>
@@ -861,7 +802,6 @@
                           </div>
                           <div class="settings-actions">
                             <button class="btn btn-sm btn-primary" id="checks-save-btn" type="button">保存检查配置</button>
-                            <button class="btn btn-sm" id="checks-run-btn" type="button">立即运行</button>
                           </div>
                           <div class="checks-settings-status" id="checks-settings-status"></div>
                         </div>

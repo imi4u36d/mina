@@ -66,7 +66,6 @@ export function createSecurityCenter({ invoke, toast, getRoot, onChecksUpdate, o
     autoRun: element("checks-auto-run"),
     doneGate: element("checks-done-gate"),
     save: element("checks-save-btn"),
-    run: element("checks-run-btn"),
     status: element("checks-settings-status"),
   };
 
@@ -494,10 +493,6 @@ export function createSecurityCenter({ invoke, toast, getRoot, onChecksUpdate, o
       addCheck();
     });
     dom.save?.addEventListener("click", () => saveChecks());
-    dom.run?.addEventListener("click", async () => {
-      if (checks.checks.length) await runChecks();
-      else await detectChecks();
-    });
     dom.autoRun?.addEventListener("change", () => {
       checks.autoRun = dom.autoRun.checked ? checks.checks.map((check) => check.id) : [];
       notifyChecks();
