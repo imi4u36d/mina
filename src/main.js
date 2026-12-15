@@ -1709,7 +1709,6 @@ function renderPhase() {
   updateComposerBannerVisibility();
 }
 
-
 async function closeAgentTab(id, { silent = false } = {}) {
   const index = piTabs.findIndex((tab) => tab.id === id);
   if (index < 0) return;
