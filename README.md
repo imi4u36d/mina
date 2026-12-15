@@ -78,7 +78,6 @@ npm run tauri build
 - `src-tauri/src/checks.rs`：读取 `.mina/checks.json`、自动探测项目命令、带超时执行并返回结果
 - `src-tauri/src/search.rs`：尊重 `.gitignore` 的文件列表与全文搜索，供 ⌘P / ⌘⇧F 使用
 - `src-tauri/src/git_ops.rs`：选择性 stage / commit、分支列表与切换，全部参数数组调用
-- `src-tauri/src/mcp.rs`：读写用户级/项目级 MCP 配置，Pi 负责连接、OAuth 与工具暴露
 - `src-tauri/src/rules.rs`：读取/保存 AGENTS.md、CLAUDE.md 与 Pi 系统提示
 - `src-tauri/src/release.rs`：检查 GitHub 最新 Release，不自动安装
 - `src-tauri/src/worktree.rs`：在应用数据目录创建隔离 Git worktree，供并行会话使用
@@ -87,9 +86,9 @@ npm run tauri build
 - `src/pi-attachments.js` / `src/pi-diff.js` / `src/pi-command-palette.js`：附件、diff 与斜杠命令面板模块
 - `src/pi-tabs.js` / `src/pi-tabs.css`：会话标签栏（选择、关闭、新建、内联重命名）
 - `src/security-center.js` / `src/checks-panel.js` / `src/checkpoints-panel.js`：安全、验证与检查点 UI
+- `src/file-sidebar.js` / `src/workspace-sidebar.js`：左侧文件浏览器与工作区文件树
 - `src/quick-open.js` / `src/git-commit.js`：快速打开、全文搜索与选择性提交对话框
 - `src/unified-diff.js` / `src/hunk-review.js`：解析检查点 diff、勾选 hunk 并反向应用补丁
-- `src/mcp-settings.js`：MCP 配置编辑、重启引擎与技能入口
 - `src/project-rules.js`：项目上下文编辑与 token 估算
 - `src/`：HTML/CSS + 打包后的 JS，通过 `window.__TAURI__` 调用后端命令、监听事件
 
@@ -101,7 +100,7 @@ npm run tauri build
 
 mina 启动时不会预先拉起 Pi Agent；只有恢复已有会话、打开会话或首次发送消息时才按需启动内置 pi 进程，并复用 `~/.pi/agent/` 下的认证、扩展、技能与历史会话。
 
-1. 工作目录由顶部项目选择器设置；首次使用和顶部「新建会话」不绑定目录，发送前会提示选择项目；从项目右侧 `+` 新建时会继承该项目。
+1. 工作目录由顶部项目选择器设置，左侧边栏显示当前工作目录的文件浏览器；首次使用和顶部「新建会话」不绑定目录，发送时会直接弹出目录选择器，选好后再发送。
 2. 模型与思考级别在输入栏切换；首次使用不预置模型端点，需要时在设置 → 模型 中手动添加。
 3. 「启动时恢复上次会话」在设置 → 通用中；「新建会话」会开启空白会话。
 4. 顶部标签栏的 `+` 新建一个独立会话；每个会话对应独立的 pi 进程，后台会话继续运行，切换时恢复该会话的历史。后台空闲会话默认在 10 分钟后休眠，切回时自动恢复；也可在命令面板手动休眠。双击标签可重命名，`×` 关闭。
