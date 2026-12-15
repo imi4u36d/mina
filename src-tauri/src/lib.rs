@@ -1,7 +1,6 @@
 mod checkpoint;
 mod checks;
 mod git_ops;
-mod mcp;
 mod pi;
 mod pi_models;
 mod pi_sessions;
@@ -69,8 +68,6 @@ pub fn run() {
             git_ops::git_push,
             worktree::worktree_create,
             worktree::worktree_list,
-            mcp::mcp_config_get,
-            mcp::mcp_config_save,
             rules::rules_get,
             rules::rules_save,
             release::check_update

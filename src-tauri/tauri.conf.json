@@ -16,7 +16,7 @@
         "title": "mina",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
-        "trafficLightPosition": { "x": 14, "y": 28 },
+        "trafficLightPosition": { "x": 14, "y": 24 },
         "width": 1240,
         "height": 820,
         "minWidth": 720,

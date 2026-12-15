@@ -27,8 +27,13 @@ const POLICY_PATH = process.env.MINA_POLICY_PATH || "";
 const AUDIT_PATH = process.env.MINA_AUDIT_PATH || "";
 const TAB_ID = process.env.MINA_TAB_ID || "";
 const sessionAllowed = new Set<string>();
+const PROCESS_MODE = ["read-only", "standard", "auto", "full"].includes(
+  String(process.env.MINA_POLICY_MODE || "")
+)
+  ? String(process.env.MINA_POLICY_MODE)
+  : "";
 
-function readPolicy(): Policy {
+function readPolicyFile(): Policy {
   if (!POLICY_PATH) return { mode: "standard", rules: [] };
   try {
     const parsed = JSON.parse(readFileSync(POLICY_PATH, "utf8"));
@@ -36,6 +41,14 @@ function readPolicy(): Policy {
   } catch {
     return { mode: "standard", rules: [] };
   }
+}
+
+function readPolicy(): Policy {
+  const policy = readPolicyFile();
+  // Each Pi process owns one session; the mode comes from that session, never
+  // from the shared policy file's legacy global mode.
+  if (PROCESS_MODE) policy.mode = PROCESS_MODE as Policy["mode"];
+  return policy;
 }
 
 function writePolicy(policy: Policy) {
@@ -286,7 +299,7 @@ export default function (pi) {
       return;
     }
     if (choice === "始终允许") {
-      const next = readPolicy();
+      const next = readPolicyFile();
       next.rules = Array.isArray(next.rules) ? next.rules : [];
       next.rules.unshift({
         id: `user-${Date.now()}`,

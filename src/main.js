@@ -15,13 +15,25 @@ import { createToastHost } from "./toast.js";
 import { createModelPickerModal } from "./model-picker.js";
 import { createGlobalCommandModal } from "./command-modal.js";
 import { createSecurityCenter } from "./security-center.js";
+import {
+  DEFAULT_SECURITY_MODE,
+  SECURITY_MODES,
+  normalizeSecurityMode,
+  securityModeMeta,
+} from "./security-modes.js";
 import { createChecksPanel } from "./checks-panel.js";
 import { createCheckpointsPanel } from "./checkpoints-panel.js";
 import { createQuickOpen } from "./quick-open.js";
 import { createGitCommitDialog } from "./git-commit.js";
-import { createMcpSettings } from "./mcp-settings.js";
 import { createProjectRules } from "./project-rules.js";
 import { createHunkReview } from "./hunk-review.js";
+import {
+  compactModelName,
+  hostOfUrl,
+  pickThinkingLevel,
+  resolveThinkingLevels,
+  thinkingMeta,
+} from "./model-catalog.js";
 
 // ---------------------------------------------------------------------------
 // Tauri Bridge (safe dynamic access)
@@ -66,11 +78,12 @@ const DEFAULT_PI_SETTINGS = {
   cwd: "",
   model: "",
   thinking: "",
+  thinkingPreference: "",
   resume: true,
   approveProject: false,
   autoRetry: true,
   budgetUsd: 0,
-  importSessions: null,
+  importSessions: false,
   autoSuspendIdle: true,
   sessionFile: "",
 };
@@ -87,6 +100,9 @@ let activeTabId = null;
 let tabSwitchToken = 0;
 let tabsReady = false;
 let piSettings = loadPiSettings();
+if (!piSettings.thinkingPreference && piSettings.thinking) {
+  piSettings.thinkingPreference = piSettings.thinking;
+}
 let pinnedProjects = [];
 let resolvedDefaultDir = "";
 
@@ -144,7 +160,6 @@ let checkpointsPanel = null;
 let checkpointWarned = false;
 let quickOpen = null;
 let gitCommitDialog = null;
-let mcpSettings = null;
 let projectRules = null;
 let hunkReview = null;
 const piEventLog = [];
@@ -173,17 +188,11 @@ const topbarChatContext = document.getElementById("topbar-chat-context");
 const workspacePill = document.getElementById("workspace-pill");
 const workspacePillLabel = document.getElementById("workspace-pill-label");
 const workspaceMenu = document.getElementById("workspace-menu");
-const topbarTabsWrap = document.getElementById("topbar-tabs-wrap");
-const topbarTabsBtn = document.getElementById("topbar-tabs-btn");
-const topbarTabsCount = document.getElementById("topbar-tabs-count");
-const topbarTabsMenu = document.getElementById("topbar-tabs-menu");
 const topbarOpenBtn = document.getElementById("topbar-open-btn");
 const topbarOpenMenu = document.getElementById("topbar-open-menu");
-const topbarSettingsBtn = document.getElementById("topbar-settings-btn");
 const inspectorToggleBtn = document.getElementById("inspector-toggle-btn");
 
 const viewChat = document.getElementById("view-chat");
-const viewSkills = document.getElementById("view-skills");
 const viewSettings = document.getElementById("view-settings");
 
 const skillsRefreshBtn = document.getElementById("skills-refresh-btn");
@@ -216,13 +225,11 @@ const drawerForkList = document.getElementById("drawer-fork-list");
 const drawerFoot = document.getElementById("drawer-foot");
 
 const chatTitleEl = document.getElementById("chat-title");
+const chatNewBtn = document.getElementById("chat-new-btn");
+const chatHistoryBtn = document.getElementById("chat-history-btn");
 const chatEl = document.getElementById("chat");
 const emptyStateEl = document.getElementById("empty-state");
 const emptyTitleEl = document.getElementById("empty-title");
-const welcomeProjectChip = document.getElementById("welcome-project-chip");
-const welcomeProjectName = document.getElementById("welcome-project-name");
-const welcomeBranchPill = document.getElementById("welcome-branch-pill");
-const welcomeStarters = document.getElementById("welcome-starters");
 const chatInner = document.getElementById("chat-inner");
 const chatStageSpacer = document.getElementById("chat-stage-spacer");
 const jumpBottomBtn = document.getElementById("jump-bottom");
@@ -239,15 +246,13 @@ const inputEl = document.getElementById("input");
 
 const attachBtn = document.getElementById("attach-btn");
 const queueModeBtn = document.getElementById("queue-mode-btn");
-const planTabBtn = document.getElementById("plan-tab-btn");
-const planBanner = document.getElementById("plan-banner");
-const planApproveBtn = document.getElementById("plan-approve");
-const planDismissBtn = document.getElementById("plan-dismiss");
+const securityModeAnchor = document.getElementById("security-mode-anchor");
+const securityModeBtn = document.getElementById("security-mode-btn");
+const securityModeMenu = document.getElementById("security-mode-menu");
+const securityModeIcon = document.getElementById("security-mode-icon");
+const securityModeLabelEl = document.getElementById("security-mode-label");
 const queueModeLabel = document.getElementById("queue-mode-label");
-const ctxBarProjectBtn = document.getElementById("ctx-bar-project");
-const ctxBarProjectName = document.getElementById("ctx-bar-project-name");
-const ctxBarPhase = document.getElementById("ctx-bar-phase");
-const ctxBarCmdBtn = document.getElementById("ctx-bar-cmd");
+const agentPhaseEl = document.getElementById("agent-phase");
 
 const modelPickerBtn = document.getElementById("model-picker-btn");
 const modelPickerMark = document.getElementById("model-picker-mark");
@@ -361,8 +366,7 @@ function errorText(error) {
 
 function modelShortName(id) {
   if (!id) return "mina";
-  const parts = String(id).split("/");
-  return parts.length > 1 ? parts[parts.length - 1] : id;
+  return compactModelName(id) || "mina";
 }
 
 function formatTime(createdAt) {
@@ -438,12 +442,23 @@ const typedInput = createTypedTextarea({
     if (commandPalette.isOpen() && commandPalette.handleKeydown(e)) {
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter") {
       e.preventDefault();
-      send();
+      if (e.metaKey || e.ctrlKey) insertComposerNewline();
+      else send();
     }
   },
 });
+
+function insertComposerNewline() {
+  const start = inputEl.selectionStart ?? inputEl.value.length;
+  const end = inputEl.selectionEnd ?? inputEl.value.length;
+  const next = `${inputEl.value.slice(0, start)}\n${inputEl.value.slice(end)}`;
+  typedInput.setValue(next);
+  inputEl.setSelectionRange(start + 1, start + 1);
+  inputEl.focus();
+  updateSendEnabled();
+}
 
 const thinkingSlider = createThinkingSlider({
   container: thinkingSliderHost,
@@ -457,8 +472,9 @@ const modelPickerModal = createModelPickerModal({
   onSelect: (id) => {
     selectModel(id);
   },
-  onRefresh: () => {
-    refreshModels();
+  onRefresh: async () => {
+    await refreshModels();
+    return { models: buildModelPickerItems(), selectedId: currentModelId() };
   },
   onOpenSettings: () => {
     openSettings("backends");
@@ -760,21 +776,18 @@ function setStatus(state, label, title) {
 // Page Navigation
 // ---------------------------------------------------------------------------
 function setPage(page) {
-  const target =
-    page === "settings" ? "settings" : page === "skills" ? "skills" : "chat";
+  const target = page === "settings" ? "settings" : "chat";
   currentPage = target;
   closeAllTopbarMenus();
   viewChat?.classList.toggle("hidden", target !== "chat");
-  viewSkills?.classList.toggle("hidden", target !== "skills");
   viewSettings?.classList.toggle("hidden", target !== "settings");
 
   topbarChatContext?.classList.toggle("hidden", target !== "chat");
   topbarSubpageBar?.classList.toggle("hidden", target === "chat");
-  topbarSettingsBtn?.classList.toggle("is-active", target === "settings");
-  topbarSettingsBtn?.setAttribute("aria-pressed", target === "settings" ? "true" : "false");
   if (topbarSubpageTitle) {
-    topbarSubpageTitle.textContent = target === "skills" ? "命令与技能" : "设置";
+    topbarSubpageTitle.textContent = "设置";
   }
+  fileSidebar?.setSettingsActive(target === "settings");
 
   if (target === "settings") {
     renderBackendList();
@@ -783,18 +796,13 @@ function setPage(page) {
     applyFontPx(loadFontPx());
     renderPiSettings();
     securityCenter?.loadAll();
-  } else if (target === "skills") {
-    renderSkillsPage();
-    if (!piCommands.length && pi.connected && !piCommandsLoading) {
-      refreshPiCommands().then(renderSkillsPage);
-    }
   } else {
     requestAnimationFrame(() => typedInput.focus());
   }
 }
 
 function activateSettingsPanel(panel) {
-  if (!["appearance", "security", "verification", "context", "extensions", "backends", "about"].includes(panel)) {
+  if (!["appearance", "security", "verification", "context", "skills", "backends", "about"].includes(panel)) {
     panel = "appearance";
   }
   lastSettingsPanel = panel;
@@ -823,8 +831,11 @@ function activateSettingsPanel(panel) {
   if (panel === "context") {
     projectRules?.loadAll();
   }
-  if (panel === "extensions") {
-    mcpSettings?.loadAll();
+  if (panel === "skills") {
+    renderSkillsPage();
+    if (!piCommands.length && pi.connected && !piCommandsLoading) {
+      refreshPiCommands().then(renderSkillsPage);
+    }
   }
 }
 
@@ -833,53 +844,73 @@ function openSettings(panel) {
   setPage("settings");
 }
 
-function openSkillsPage() {
-  setPage("skills");
-}
-
 for (const item of settingsNavItems) {
   item.addEventListener("click", () => activateSettingsPanel(item.dataset.panel));
 }
 
 topbarBackBtn?.addEventListener("click", () => setPage("chat"));
-topbarSettingsBtn?.addEventListener("click", () => {
-  if (currentPage === "settings") setPage("chat");
-  else openSettings();
-});
 
 // ---------------------------------------------------------------------------
 // Welcome, Empty State, Title & Scroll Stickiness
 // ---------------------------------------------------------------------------
-function greeting() {
-  const hour = new Date().getHours();
-  if (hour < 5) return "夜深了";
-  if (hour < 9) return "早上好";
-  if (hour < 12) return "上午好";
-  if (hour < 14) return "中午好";
-  if (hour < 18) return "下午好";
-  if (hour < 22) return "晚上好";
-  return "夜深了";
+const WELCOME_QUESTIONS = [
+  "今天想做点什么？",
+  "有什么想法要落地？",
+  "想从哪儿开始？",
+  "需要我帮你看点什么？",
+  "聊点什么好呢？",
+];
+let lastWelcomeIndex = -1;
+
+function pickWelcomeIndex() {
+  const count = WELCOME_QUESTIONS.length;
+  let index = Math.floor(Math.random() * count);
+  if (index === lastWelcomeIndex) {
+    index = (index + 1 + Math.floor(Math.random() * (count - 1))) % count;
+  }
+  lastWelcomeIndex = index;
+  return index;
 }
 
 function renderEmptyTitle() {
-  if (emptyTitleEl) {
-    emptyTitleEl.textContent = `${greeting()}，今天想构建什么？`;
-  }
+  if (!emptyTitleEl) return;
+  const phrase = WELCOME_QUESTIONS[pickWelcomeIndex()];
+  const chars = Array.from(phrase);
+  const stagger =
+    chars.length > 1
+      ? Math.min(34, Math.max(16, Math.round(500 / (chars.length - 1))))
+      : 34;
+  emptyTitleEl.textContent = "";
+  emptyTitleEl.setAttribute("aria-label", phrase);
+  emptyTitleEl.style.setProperty("--stagger", `${stagger}ms`);
+  chars.forEach((char, index) => {
+    const span = document.createElement("span");
+    span.className = "welcome-char";
+    span.style.setProperty("--i", String(index));
+    span.setAttribute("aria-hidden", "true");
+    span.textContent = char;
+    emptyTitleEl.appendChild(span);
+  });
 }
 
 function updateChatTitle() {
   if (!chatTitleEl || threadTitleInput) return;
   const tab = activeTab();
   const summary = currentSessionSummary();
-  const title = displayThreadTitle(
+  const raw =
     (tab ? tab.customTitle || tab.sessionName || tab.titleFallback : "") ||
-      threadTitleFallback ||
-      summary?.firstUserText ||
-      tab?.title ||
-      "新会话"
-  );
-  chatTitleEl.textContent = title;
-  chatTitleEl.title = `${title}（点击重命名）`;
+    threadTitleFallback ||
+    summary?.firstUserText ||
+    "";
+  const autoTitle =
+    tab?.title && tab.title !== "新会话" && !/^会话\s*\d+$/.test(tab.title)
+      ? tab.title
+      : "";
+  const hasTitle = Boolean(raw || autoTitle);
+  const title = displayThreadTitle(raw || autoTitle || "新会话");
+  chatTitleEl.textContent = hasTitle ? title : "";
+  chatTitleEl.title = hasTitle ? `${title}（点击重命名）` : "";
+  chatTitleEl.classList.toggle("hidden", !hasTitle);
 }
 
 function hideEmptyUi() {
@@ -967,7 +998,7 @@ function createTabRecord({
   cwd,
   model,
   thinking,
-  planText,
+  securityMode,
   phase,
   queue,
   suspended,
@@ -978,7 +1009,7 @@ function createTabRecord({
   return {
     id: id || makeTabId(),
     title: title || "",
-    kind: kind === "plan" ? "plan" : kind === "subagent" ? "subagent" : "chat",
+    kind: kind === "subagent" ? "subagent" : "chat",
     parentId: parentId || "",
     customTitle: customTitle || "",
     sessionName: sessionName || "",
@@ -987,7 +1018,7 @@ function createTabRecord({
     cwd: normalizeDirPath(cwd || ""),
     model: model || "",
     thinking: thinking === undefined ? "" : thinking,
-    planText: planText || "",
+    securityMode: normalizeSecurityMode(securityMode || DEFAULT_SECURITY_MODE),
     phase: phase || "idle",
     suspended: !!suspended,
     lastActiveAt: lastActiveAt || Date.now(),
@@ -1066,30 +1097,6 @@ function activeTab() {
   return findTab(activeTabId);
 }
 
-function renderTabs() {
-  renderTopbarTabsBadge();
-}
-
-function renderTopbarTabsBadge() {
-  if (!topbarTabsWrap || !topbarTabsBtn || !topbarTabsCount) return;
-  const anyBackgroundRunning = piTabs.some(
-    (t) => t.id !== activeTabId && (t.activeRun || t.status === "streaming" || t.pendingUi?.length)
-  );
-  const show = piTabs.length > 1 || anyBackgroundRunning;
-  topbarTabsWrap.classList.toggle("hidden", !show);
-  topbarTabsCount.textContent = String(piTabs.length);
-  const connected = piTabs.filter((tab) =>
-    tab.id === activeTabId ? pi.connected : tab.runtime?.connected
-  ).length;
-  topbarTabsBtn.title =
-    `${piTabs.length} 个已打开会话 · ${connected} 个保留 Pi 进程` +
-    "（后台空闲会话会自动休眠以释放内存）";
-  topbarTabsBtn.classList.toggle(
-    "has-streaming",
-    piTabs.some((t) => t.activeRun || t.status === "streaming")
-  );
-}
-
 function persistTabs() {
   if (!tabsReady) return;
   try {
@@ -1109,7 +1116,7 @@ function persistTabs() {
           cwd: tab.cwd,
           model: tab.model,
           thinking: tab.thinking,
-          planText: tab.planText,
+          securityMode: normalizeSecurityMode(tab.securityMode),
           queue: tab.queue,
           interrupted: !!tab.interrupted,
           phase: tab.phase,
@@ -1166,7 +1173,6 @@ function initTabs() {
   if (active?.thinking) piSettings.thinking = active.thinking;
   threadTitleFallback = active?.titleFallback || "";
 
-  renderTabs();
   persistTabs();
 }
 
@@ -1288,7 +1294,6 @@ function syncActiveTabFromPi() {
   savePiSettings();
   persistTabs();
   updateChatTitle();
-  renderTabs();
 }
 
 function noteActivePiRecord(record) {
@@ -1299,7 +1304,6 @@ function noteActivePiRecord(record) {
       tab.activeRun = true;
       tab.status = "streaming";
       tab.subtitle = "";
-      renderTabs();
       break;
     case "agent_settled":
       tab.activeRun = false;
@@ -1310,12 +1314,10 @@ function noteActivePiRecord(record) {
     case "auto_retry_end":
       if (!record.success) {
         tab.status = "error";
-        renderTabs();
       }
       break;
     case "extension_error":
       tab.status = "error";
-      renderTabs();
       break;
     case "extension_ui_request":
       if (
@@ -1326,7 +1328,6 @@ function noteActivePiRecord(record) {
       ) {
         tab.status = "busy";
         tab.subtitle = "等待输入";
-        renderTabs();
       }
       break;
     case "session_info_changed":
@@ -1352,7 +1353,7 @@ function handleBackgroundPiEvent(tabId, record) {
     case "agent_start":
       tab.activeRun = true;
       tab.interrupted = true;
-      tab.phase = tab.kind === "plan" ? "planning" : "executing";
+      tab.phase = "executing";
       tab.status = "streaming";
       tab.subtitle = "";
       break;
@@ -1360,7 +1361,7 @@ function handleBackgroundPiEvent(tabId, record) {
     case "agent_settled":
       tab.activeRun = false;
       tab.interrupted = false;
-      tab.phase = tab.kind === "plan" ? "plan_review" : "done";
+      tab.phase = "done";
       tab.status = tab.status === "error" ? "error" : "ok";
       tab.subtitle = "";
       break;
@@ -1394,25 +1395,23 @@ function handleBackgroundPiEvent(tabId, record) {
       return;
   }
   persistTabs();
-  renderTabs();
 }
 
 async function switchTab(id, { force = false } = {}) {
   if (!tabsReady) return;
   const target = findTab(id);
   if (!target || target.id === activeTabId) {
-    if (target) renderTabs();
     return;
   }
   if (!force && pi.connecting) {
     toast("内置引擎初始化中，请稍候再切换。", "warning");
-    renderTabs();
     return;
   }
 
   const token = ++tabSwitchToken;
   snapshotActiveTab();
   resetTransientTabState();
+  setSecurityModeMenuOpen(false);
 
   activeTabId = target.id;
   target.lastActiveAt = Date.now();
@@ -1434,7 +1433,6 @@ async function switchTab(id, { force = false } = {}) {
     applyWorkspaceRoot("");
   }
   updateChatTitle();
-  renderTabs();
   renderPiSettings();
   renderModelDisplay();
   updateComposerControls();
@@ -1456,7 +1454,6 @@ async function switchTab(id, { force = false } = {}) {
       renderPiSettings();
       renderModelDisplay();
       updateComposerControls();
-      renderTabs();
       persistTabs();
       return;
     }
@@ -1465,7 +1462,6 @@ async function switchTab(id, { force = false } = {}) {
     await connectPi({ restoreHistory: true });
     if (token !== tabSwitchToken) return;
     target.status = pi.connected ? "idle" : "error";
-    renderTabs();
     persistTabs();
     return;
   }
@@ -1481,7 +1477,6 @@ async function switchTab(id, { force = false } = {}) {
     await connectPi({ restoreHistory: true });
     if (token !== tabSwitchToken) return;
     target.status = pi.connected ? "idle" : "error";
-    renderTabs();
     persistTabs();
     return;
   }
@@ -1538,7 +1533,6 @@ async function createAgentTab({
   });
   piTabs.push(tab);
   persistTabs();
-  renderTabs();
   await switchTab(tab.id);
   return tab;
 }
@@ -1556,8 +1550,6 @@ async function suspendTabProcess(tab) {
   tab.status = "idle";
   tab.subtitle = "已休眠";
   persistTabs();
-  renderTabs();
-  renderTopbarTabsBadge();
   return true;
 }
 
@@ -1592,7 +1584,7 @@ async function createThreadInProject(dir) {
     !streaming &&
     !piRun.active &&
     !cur.activeRun &&
-    !chatInner?.querySelector(".msg, .tool-card") &&
+    !chatInner?.querySelector(".msg, .tool-calls") &&
     curDir === targetDir;
 
   if (curIsEmpty) {
@@ -1693,8 +1685,6 @@ async function collectSubagentResults() {
 
 const PHASE_LABELS = {
   idle: "空闲",
-  planning: "计划中",
-  plan_review: "待批准",
   executing: "执行中",
   verifying: "验证中",
   done: "已完成",
@@ -1711,84 +1701,13 @@ function setTabPhase(phase) {
 }
 
 function renderPhase() {
-  if (!ctxBarPhase) return;
   const phase = activeTab()?.phase || "idle";
-  ctxBarPhase.textContent = PHASE_LABELS[phase] || phase;
-  ctxBarPhase.dataset.phase = phase;
-  ctxBarPhase.classList.toggle("hidden", phase === "idle");
-}
-
-function updatePlanChrome() {
-  const tab = activeTab();
-  const isPlan = tab?.kind === "plan";
-  planBanner?.classList.toggle("hidden", !isPlan);
-  planTabBtn?.classList.toggle("is-active", isPlan);
-  if (planApproveBtn) {
-    planApproveBtn.disabled = !isPlan || streaming || !lastPlanText();
+  if (agentPhaseEl) {
+    agentPhaseEl.textContent = PHASE_LABELS[phase] || phase;
+    agentPhaseEl.dataset.phase = phase;
+    agentPhaseEl.classList.toggle("hidden", phase === "idle");
   }
-}
-
-async function startPlanTab() {
-  if (streaming || piRun.active) {
-    toast("请先停止当前回答，再创建计划。", "warning");
-    return;
-  }
-  if (activeTab()?.kind === "plan") {
-    typedInput.focus();
-    return;
-  }
-  const tab = await createAgentTab({ kind: "plan", title: "计划" });
-  if (tab) {
-    updatePlanChrome();
-    toast("计划模式：只读工具，先给出方案", "success", 2400);
-    typedInput.focus();
-  }
-}
-
-async function exitPlanTab() {
-  const tab = activeTab();
-  if (!tab || tab.kind !== "plan") return;
-  if (streaming || piRun.active) {
-    toast("请先停止当前回答。", "warning");
-    return;
-  }
-  tab.kind = "chat";
-  tab.title = tab.customTitle || "会话";
-  persistTabs();
-  updatePlanChrome();
-  await connectPi({ restart: true, restoreHistory: true });
-  toast("已退出计划模式，恢复完整工具", "success", 2200);
-}
-
-function lastPlanText() {
-  const nodes = chatInner?.querySelectorAll(".msg-assistant .msg-assistant-body");
-  const last = nodes?.[nodes.length - 1];
-  return (last?.innerText || "").trim();
-}
-
-async function approvePlan() {
-  if (streaming || piRun.active) {
-    toast("请先停止计划生成，再批准执行。", "warning");
-    return;
-  }
-  const plan = lastPlanText();
-  if (!plan) {
-    toast("还没有可批准的计划，请先生成计划内容。", "warning");
-    return;
-  }
-  const planTab = activeTab();
-  planTab.planText = plan;
-  persistTabs();
-  const cwd = effectiveTabCwd(planTab);
-  const tab = await createAgentTab({ kind: "chat", title: "执行计划", cwd });
-  if (!tab) return;
-  typedInput.setValue(
-    `请严格按下面的计划执行。每完成一步说明结果；遇到与计划不符的情况先停下来说明。\n\n${plan}`
-  );
-  updateSendEnabled();
-  typedInput.focus();
-  toast("计划已批准，开始执行", "success", 2400);
-  await sendPi();
+  updateComposerBannerVisibility();
 }
 
 async function closeAgentTab(id, { silent = false } = {}) {
@@ -1826,8 +1745,6 @@ async function closeAgentTab(id, { silent = false } = {}) {
   if (wasActive) {
     const next = piTabs[Math.min(index, piTabs.length - 1)];
     await switchTab(next.id, { force: true });
-  } else {
-    renderTabs();
   }
   if (!silent) toast("已关闭会话标签", "info", 1600);
 }
@@ -1840,7 +1757,6 @@ function renameAgentTab(id, title) {
   tab.customTitle = value;
   tab.title = value;
   persistTabs();
-  renderTabs();
   if (id === activeTabId) {
     updateChatTitle();
     if (pi.connected) {
@@ -2092,7 +2008,6 @@ function addUserMessage(content, createdAt, images = []) {
     if (tab && !tab.titleFallback) tab.titleFallback = threadTitleFallback;
     if (tab) {
       persistTabs();
-      renderTabs();
     }
   }
   updateChatTitle();
@@ -2129,9 +2044,8 @@ function createAssistantFrame(modelId) {
   thinkingToggle.setAttribute("aria-expanded", "false");
   thinkingToggle.innerHTML = `
     <span class="thinking-chevron">${iconSvg("chevronRight", { size: 10 })}</span>
-    <span class="thinking-spark">${iconSvg("spark", { size: 11.5 })}</span>
-    <span class="thinking-label shimmer-label">思考中</span>
-    <span class="thinking-duration"></span>
+    <span class="thinking-label shimmer-label">正在思考</span>
+    <span class="thinking-duration num hidden"></span>
     <span class="thinking-preview"></span>
   `;
   const thinkingCollapse = document.createElement("div");
@@ -2158,15 +2072,17 @@ function createAssistantFrame(modelId) {
   };
   thinkingToggle.addEventListener("click", () => setThinkingOpen(!thinkingOpen));
 
+  const toolGroup = createToolGroup();
+
   const body = document.createElement("div");
   body.className = "msg-assistant-body md md-streaming";
 
   const working = document.createElement("div");
   working.className = "working-row hidden";
   working.innerHTML = `
-    <span class="working-row-icon working-orbit">${iconSvg("spark", { size: 13 })}</span>
+    <span class="working-row-icon working-spinner" aria-hidden="true"></span>
     <span class="working-label shimmer-label">工作中</span>
-    <span class="working-time">0.0s</span>
+    <span class="working-time num">0.0s</span>
   `;
 
   const error = document.createElement("div");
@@ -2175,7 +2091,7 @@ function createAssistantFrame(modelId) {
   const meta = document.createElement("div");
   meta.className = "msg-meta hidden";
 
-  wrap.append(head, thinkingBlock, body, working, error, meta);
+  wrap.append(head, thinkingBlock, toolGroup.wrap, body, working, error, meta);
   chatInner.appendChild(wrap);
   if (stickToBottom) scrollToBottom();
   updateJumpButton();
@@ -2191,6 +2107,7 @@ function createAssistantFrame(modelId) {
     thinkingPreview: thinkingToggle.querySelector(".thinking-preview"),
     thinkingText,
     setThinkingOpen,
+    toolGroup,
     body,
     working,
     workingTime: working.querySelector(".working-time"),
@@ -2212,12 +2129,49 @@ function addAssistantError(text) {
   updateJumpButton();
 }
 
+function formatWorkingDuration(seconds) {
+  if (!Number.isFinite(seconds)) return "—";
+  if (seconds < 1) return `${Math.round(seconds * 1000)} ms`;
+  if (seconds < 60) return `${seconds.toFixed(1)} s`;
+  const total = Math.round(seconds);
+  return `${Math.floor(total / 60)}m ${total % 60}s`;
+}
+
+function startWorkingRow(ui, startedAt) {
+  if (!ui?.working) return;
+  stopWorkingRow(ui);
+  ui.workingStopped = false;
+  ui.workingStartedAt = startedAt && startedAt > 0 ? startedAt : performance.now();
+  ui.workingVisibleTimer = window.setTimeout(() => {
+    if (!ui.working || ui.workingStopped) return;
+    ui.working.classList.remove("hidden");
+    const tick = () => {
+      if (!ui.working || !ui.workingTime) return;
+      ui.workingTime.textContent = formatWorkingDuration(
+        Math.max(0, (performance.now() - ui.workingStartedAt) / 1000)
+      );
+    };
+    tick();
+    ui.workingTicker = window.setInterval(tick, 500);
+  }, 350);
+}
+
+function stopWorkingRow(ui) {
+  if (!ui) return;
+  ui.workingStopped = true;
+  window.clearTimeout(ui.workingVisibleTimer);
+  window.clearInterval(ui.workingTicker);
+  ui.workingVisibleTimer = 0;
+  ui.workingTicker = 0;
+  ui.working?.classList.add("hidden");
+}
+
 function lastThinkingLine(text) {
   const lines = String(text || "")
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
-  return lines.length ? lines[lines.length - 1].slice(0, 140) : "";
+  return lines.length ? lines[lines.length - 1].slice(0, 160) : "";
 }
 
 function applyThinkingState(ui, { text, live, seconds }) {
@@ -2225,28 +2179,43 @@ function applyThinkingState(ui, { text, live, seconds }) {
   ui.thinkingBlock.classList.remove("hidden");
   ui.thinkingText.textContent = text;
   if (live) {
-    ui.thinkingLabel.textContent = "思考中";
+    ui.thinkingLabel.textContent = "正在思考";
     ui.thinkingLabel.classList.add("shimmer-label");
     ui.thinkingDuration.textContent = "";
+    ui.thinkingDuration.classList.add("hidden");
     ui.thinkingPreview.textContent = lastThinkingLine(text);
   } else {
     ui.thinkingLabel.textContent = "思考过程";
     ui.thinkingLabel.classList.remove("shimmer-label");
-    ui.thinkingDuration.textContent = seconds > 0 ? `${seconds.toFixed(1)}s` : "";
+    const show = seconds > 0;
+    ui.thinkingDuration.textContent = show ? `${seconds.toFixed(1)}s` : "";
+    ui.thinkingDuration.classList.toggle("hidden", !show);
     ui.thinkingPreview.textContent = "";
   }
 }
 
-function setAssistantMeta(ui, text, details) {
+function setAssistantMeta(ui, text, details, { interrupted = false, limit = false } = {}) {
   ui.meta.innerHTML = "";
   if (text) ui.meta.appendChild(makeCopyButton(text, "复制回答"));
+  if (limit) {
+    const pill = document.createElement("span");
+    pill.className = "msg-pill";
+    pill.textContent = "达到输出上限";
+    ui.meta.appendChild(pill);
+  }
+  if (interrupted) {
+    const stopped = document.createElement("span");
+    stopped.className = "msg-stopped";
+    stopped.textContent = "已停止";
+    ui.meta.appendChild(stopped);
+  }
   if (details) {
     const span = document.createElement("span");
-    span.className = "msg-usage";
+    span.className = "msg-usage num";
     span.textContent = details;
     ui.meta.appendChild(span);
   }
-  ui.meta.classList.toggle("hidden", !text && !details);
+  ui.meta.classList.toggle("hidden", !text && !details && !limit && !interrupted);
 }
 
 // ---------------------------------------------------------------------------
@@ -2330,6 +2299,12 @@ function syncSidebarUi() {
 
   inspectorToggleBtn?.classList.toggle("is-active", inspectorOpen);
   inspectorToggleBtn?.setAttribute("aria-pressed", inspectorOpen ? "true" : "false");
+
+  if (chatHistoryBtn) {
+    chatHistoryBtn.classList.toggle("is-active", sidebarOpen);
+    chatHistoryBtn.setAttribute("aria-pressed", sidebarOpen ? "true" : "false");
+    chatHistoryBtn.title = sidebarOpen ? "收起会话列表" : "展开会话列表";
+  }
 }
 
 function openSidebar() {
@@ -2409,17 +2384,19 @@ function updateWorkspaceChrome(dirPath) {
   const label = path ? dirBaseName(path) : "工作目录";
   if (workspacePillLabel) workspacePillLabel.textContent = label;
   if (workspacePill) workspacePill.title = path ? `项目目录：${path}（点击切换）` : "切换项目目录";
-  if (welcomeProjectName) welcomeProjectName.textContent = label;
-  if (ctxBarProjectName) ctxBarProjectName.textContent = label;
 }
 
 function updateGitChrome(summary) {
   gitSummaryState = summary || null;
   const isRepo = Boolean(summary?.isRepo);
   const branch = summary?.branch || "";
-
-  welcomeBranchPill?.classList.toggle("hidden", !isRepo || !branch);
-  if (welcomeBranchPill && branch) welcomeBranchPill.textContent = branch;
+  if (workspacePill) {
+    workspacePill.title = isRepo && branch
+      ? `项目目录：${effectiveTabCwd(activeTab()) || "未选择"} · 分支 ${branch}（点击切换）`
+      : effectiveTabCwd(activeTab())
+        ? `项目目录：${effectiveTabCwd(activeTab())}（点击切换）`
+        : "切换项目目录";
+  }
 }
 
 async function showBranchMenu(anchorEl) {
@@ -2493,7 +2470,7 @@ function refreshWorkspaceFiles() {
   fileSidebar?.refresh();
 }
 
-async function setWorkspaceDir(newDir, { restart = true } = {}) {
+async function setWorkspaceDir(newDir, { restart = true, silent = false } = {}) {
   const target = normalizeDirPath(newDir || "");
   const previous = normalizeDirPath(piSettings.cwd || "");
   if (streaming || piRun.active) {
@@ -2530,7 +2507,6 @@ async function setWorkspaceDir(newDir, { restart = true } = {}) {
     updateWorkspaceChrome("");
     clearChatUi();
     setPiStatus("idle", "未选择工作目录");
-    renderTabs();
     renderPiSettings();
     toast("已清除工作目录", "info", 2000);
     return true;
@@ -2542,7 +2518,6 @@ async function setWorkspaceDir(newDir, { restart = true } = {}) {
   await applyWorkspaceRoot(resolvedDir);
   updateWorkspaceChrome(resolvedDir);
   securityCenter?.loadChecks();
-  mcpSettings?.load();
   projectRules?.load();
 
   if (restart && target !== previous) {
@@ -2556,17 +2531,16 @@ async function setWorkspaceDir(newDir, { restart = true } = {}) {
     persistTabs();
     clearChatUi();
     await connectPi({ restart: true, restoreHistory: false });
-    if (pi.connected) {
+    if (pi.connected && !silent) {
       toast(`已切换项目：${dirBaseName(resolvedDir || target)}`, "success", 2000);
     }
   } else {
     renderSessionDrawer();
   }
-  renderTopbarTabsBadge();
   return true;
 }
 
-async function pickWorkspaceFolder({ createThread = false } = {}) {
+async function pickWorkspaceFolder({ createThread = false, silent = false } = {}) {
   try {
     const initialDir =
       effectiveTabCwd(activeTab()) || resolvedDefaultDir || null;
@@ -2577,12 +2551,14 @@ async function pickWorkspaceFolder({ createThread = false } = {}) {
       if (createThread) {
         await createThreadInProject(norm);
       } else {
-        await setWorkspaceDir(norm, { restart: true });
+        await setWorkspaceDir(norm, { restart: true, silent });
       }
+      return norm;
     }
   } catch (err) {
     toast(`选择目录失败：${errorText(err)}`, "error");
   }
+  return "";
 }
 
 function initCodexShell() {
@@ -2609,6 +2585,10 @@ function initCodexShell() {
       rootEl: codexSidebarEl,
       invoke,
       onToggleCollapse: () => toggleSidebar(),
+      onOpenSettings: () => {
+        if (currentPage === "settings") setPage("chat");
+        else openSettings();
+      },
       onChangeDir: (dir) => setWorkspaceDir(dir, { restart: true }),
       onInsertPath: (rel) => insertWorkspacePath(rel),
       onPreviewFile: (entry, rel) => {
@@ -2661,15 +2641,14 @@ function initCodexShell() {
 }
 
 // ---------------------------------------------------------------------------
-// Topbar Popover Menus (Project Switcher, Open External, Concurrent Threads)
+// Topbar Popover Menus (Project Switcher, Open External)
 // ---------------------------------------------------------------------------
 function closeAllTopbarMenus() {
-  for (const menu of [workspaceMenu, topbarOpenMenu, topbarTabsMenu]) {
+  for (const menu of [workspaceMenu, topbarOpenMenu]) {
     menu?.classList.add("hidden");
   }
   workspacePill?.setAttribute("aria-expanded", "false");
   topbarOpenBtn?.setAttribute("aria-expanded", "false");
-  topbarTabsBtn?.setAttribute("aria-expanded", "false");
 }
 
 function toggleWorkspaceMenu() {
@@ -2784,50 +2763,15 @@ function toggleTopbarOpenMenu() {
   topbarOpenBtn?.setAttribute("aria-expanded", "true");
 }
 
-function toggleTopbarTabsMenu() {
-  if (!topbarTabsMenu) return;
-  const willOpen = topbarTabsMenu.classList.contains("hidden");
-  closeAllTopbarMenus();
-  if (!willOpen) return;
-
-  topbarTabsMenu.innerHTML = "";
-  const head = document.createElement("div");
-  head.className = "codex-popover-label";
-  head.textContent = "已打开的会话";
-  topbarTabsMenu.appendChild(head);
-
-  for (const tab of piTabs) {
-    const active = tab.id === activeTabId;
-    const item = document.createElement("button");
-    item.type = "button";
-    item.className = `codex-popover-item${active ? " is-active" : ""}`;
-    item.innerHTML = `
-      ${iconSvg(tab.activeRun || tab.status === "streaming" ? "spark" : "thread", { size: 12.5 })}
-      <span class="codex-popover-item-text"></span>
-      ${active ? iconSvg("check", { size: 12 }) : ""}
-    `;
-    const sub = tab.cwd ? ` · ${dirBaseName(tab.cwd)}` : "";
-    item.querySelector(".codex-popover-item-text").textContent = `${tabTitle(tab)}${sub}`;
-    item.addEventListener("click", () => {
-      closeAllTopbarMenus();
-      setPage("chat");
-      switchTab(tab.id);
-    });
-    topbarTabsMenu.appendChild(item);
-  }
-
-  topbarTabsMenu.classList.remove("hidden");
-  topbarTabsBtn?.setAttribute("aria-expanded", "true");
-}
-
 function startTopbarThreadRename() {
   if (threadTitleInput || !chatTitleEl) return;
   const tab = activeTab();
   const original = tabTitle(tab);
   const input = document.createElement("input");
   input.type = "text";
-  input.className = "topbar-thread-rename";
+  input.className = "chat-title-rename";
   input.value = original;
+  input.setAttribute("aria-label", "重命名会话");
   input.spellcheck = false;
   input.autocomplete = "off";
   threadTitleInput = input;
@@ -2923,6 +2867,7 @@ function renderSkillsPage() {
     const desc = document.createElement("div");
     desc.className = "skill-card-desc";
     desc.textContent = cmd.description || "Pi 斜杠命令";
+    desc.title = desc.textContent;
 
     const foot = document.createElement("div");
     foot.className = "skill-card-foot";
@@ -3003,7 +2948,6 @@ async function resetActiveTabToCleanSession(nextCwd = null) {
     updateGitChrome(null);
     applyWorkspaceRoot(targetCwd);
     securityCenter?.loadChecks();
-    mcpSettings?.load();
     projectRules?.load();
   }
   tab.sessionFile = "";
@@ -3015,6 +2959,8 @@ async function resetActiveTabToCleanSession(nextCwd = null) {
   tab.status = "idle";
   tab.subtitle = "";
   tab.phase = "idle";
+  tab.suspended = false;
+  tab.suspending = false;
   tab.queue = { steering: [], followUp: [] };
   piSettings.sessionFile = "";
   piQueue = { steering: [], followUp: [] };
@@ -3037,7 +2983,6 @@ async function resetActiveTabToCleanSession(nextCwd = null) {
     persistTabs();
     showEmptyUi();
     setPiStatus("idle", "未选择工作目录");
-    renderTabs();
     renderPiSettings();
     renderModelDisplay();
     updateComposerControls();
@@ -3102,7 +3047,7 @@ function currentModelId() {
 
 function currentModelDisplayName() {
   const m = currentPiModel();
-  if (m?.name || m?.id) return m.name || m.id;
+  if (m?.name || m?.id) return compactModelName(m.name || m.id);
   if (pi.connected && pi.models.length === 0) return "未检测到模型";
   return "选择模型";
 }
@@ -3110,8 +3055,13 @@ function currentModelDisplayName() {
 function renderModelDisplay() {
   const id = currentModelId();
   const display = currentModelDisplayName();
+  const model = currentPiModel();
   if (modelLabelEl) modelLabelEl.textContent = display;
-  if (modelPickerBtn) modelPickerBtn.title = id || "选择模型";
+  if (modelPickerBtn) {
+    modelPickerBtn.title = model
+      ? `${model.name || model.id} · ${model.provider || ""} — 点击切换模型`
+      : id || "选择模型";
+  }
   if (modelPickerMark) {
     modelPickerMark.replaceChildren(
       id
@@ -3125,16 +3075,22 @@ function renderModelDisplay() {
   }
 }
 
-function openModelPicker() {
-  const list = pi.models.map((m) => ({
+function buildModelPickerItems() {
+  return pi.models.map((m) => ({
     id: piModelKey(m),
     rawId: m.id,
     label: m.name || m.id,
-    subtitle: `${m.provider} · ${m.id}`,
+    subtitle: m.id,
+    provider: m.provider,
     badge: m.provider,
+    host: hostOfUrl(m.baseUrl),
+    model: m,
   }));
+}
+
+function openModelPicker() {
   modelPickerModal.open({
-    models: list,
+    models: buildModelPickerItems(),
     selectedId: currentModelId(),
     mode: "Pi Agent",
   });
@@ -3164,17 +3120,97 @@ function updateSendEnabled() {
 function updateComposerBannerVisibility() {
   const hasExt = extensionStatusEl && !extensionStatusEl.classList.contains("hidden");
   const hasQueue = queueStrip && !queueStrip.classList.contains("hidden");
-  setCollapsibleOpen(composerBannerCollapse, Boolean(hasExt || hasQueue));
+  const phase = activeTab()?.phase || "idle";
+  const hasPhase = phase !== "idle";
+  setCollapsibleOpen(
+    composerBannerCollapse,
+    Boolean(hasExt || hasQueue || hasPhase)
+  );
+}
+
+let securityModeMenuOpen = false;
+
+function renderSecurityModeMenu() {
+  if (!securityModeMenu) return;
+  const current = normalizeSecurityMode(activeTab()?.securityMode);
+  securityModeMenu.innerHTML = `<div class="composer-mode-head">运行模式 · 仅对当前会话生效</div>`;
+  for (const mode of SECURITY_MODES) {
+    const active = mode.id === current;
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `composer-mode-item${active ? " is-active" : ""}`;
+    item.dataset.securityMode = mode.id;
+    item.setAttribute("role", "menuitemradio");
+    item.setAttribute("aria-checked", active ? "true" : "false");
+    item.innerHTML = `
+      <span class="composer-mode-item-icon">${iconSvg(mode.icon, { size: 13.5 })}</span>
+      <span class="composer-mode-item-main">
+        <span class="composer-mode-item-title">${mode.label}</span>
+        <span class="composer-mode-item-hint">${mode.hint}</span>
+      </span>
+      ${active ? `<span class="composer-mode-item-check">${iconSvg("check", { size: 13 })}</span>` : ""}
+    `;
+    securityModeMenu.appendChild(item);
+  }
+}
+
+function updateSecurityModeControl() {
+  const current = securityModeMeta(activeTab()?.securityMode);
+  if (securityModeBtn) {
+    securityModeBtn.dataset.mode = current.id;
+    securityModeBtn.classList.toggle("is-open", securityModeMenuOpen);
+    securityModeBtn.setAttribute("aria-expanded", securityModeMenuOpen ? "true" : "false");
+    securityModeBtn.setAttribute("aria-label", `当前会话运行模式：${current.label}`);
+    securityModeBtn.title = `运行模式：${current.label}（仅当前会话生效）\n${current.hint}`;
+  }
+  if (securityModeIcon) {
+    securityModeIcon.innerHTML = iconSvg(current.icon, { size: 12.5 });
+  }
+  if (securityModeLabelEl) securityModeLabelEl.textContent = current.label;
+  if (securityModeMenu) {
+    securityModeMenu.classList.toggle("hidden", !securityModeMenuOpen);
+    renderSecurityModeMenu();
+  }
+}
+
+function setSecurityModeMenuOpen(open) {
+  const next = Boolean(open);
+  if (next === securityModeMenuOpen) return;
+  securityModeMenuOpen = next;
+  updateSecurityModeControl();
+}
+
+async function setTabSecurityMode(mode) {
+  const tab = activeTab();
+  if (!tab) return;
+  const next = normalizeSecurityMode(mode);
+  if (next === normalizeSecurityMode(tab.securityMode)) return;
+  if (streaming || piRun.active || pi.connecting) {
+    toast("请先停止当前回答，再切换运行模式。", "warning");
+    return;
+  }
+  tab.securityMode = next;
+  persistTabs();
+  updateSecurityModeControl();
+  const meta = securityModeMeta(next);
+  toast(`当前会话运行模式：${meta.label}`, "success", 2400);
+  if (pi.connected) {
+    await connectPi({ restart: true, restoreHistory: true });
+  }
 }
 
 function updateComposerControls() {
-  const showThinking = pi.connected || pi.levels.length > 0;
+  const levels = resolveThinkingLevels(pi.levels, currentPiModel());
+  const showThinking = pi.connected && levels.length > 1;
 
   thinkingSep?.classList.toggle("hidden", !showThinking);
   thinkingSliderHost?.classList.toggle("hidden", !showThinking);
   if (showThinking) {
-    const level = pi.state?.thinkingLevel || piSettings.thinking || "off";
-    thinkingSlider.setLevel(level, pi.levels);
+    const level = pickThinkingLevel(
+      pi.state?.thinkingLevel || piSettings.thinking || "off",
+      levels
+    );
+    thinkingSlider.setLevel(level, levels);
   }
 
   queueModeBtn?.classList.toggle("hidden", !streaming);
@@ -3185,25 +3221,27 @@ function updateComposerControls() {
 
   attachments.setEnabled(true);
   renderPiStats();
-  updatePlanChrome();
+  updateSecurityModeControl();
   renderPhase();
   updateSendEnabled();
 }
 
 function setSendStop() {
+  if (!sendBtn) return;
   sendBtn.disabled = false;
   sendBtn.classList.add("stop");
   sendBtn.title = "停止生成";
   sendBtn.setAttribute("aria-label", "停止生成");
-  sendBtn.innerHTML = `<span class="pulse-ring"></span>${iconSvg("stop", { size: 11 })}`;
+  sendBtn.innerHTML = `<span class="stop-square" aria-hidden="true"></span>`;
   updateComposerControls();
 }
 
 function resetSendButton() {
+  if (!sendBtn) return;
   sendBtn.classList.remove("stop");
   sendBtn.title = "发送";
   sendBtn.setAttribute("aria-label", "发送消息");
-  sendBtn.innerHTML = iconSvg("arrowUp", { size: 14.5, strokeWidth: 2.2 });
+  sendBtn.innerHTML = `<span class="send-btn-bg" aria-hidden="true"></span>${iconSvg("arrowUp", { size: 14.5, strokeWidth: 2.2 })}`;
   updateComposerControls();
 }
 
@@ -3475,6 +3513,41 @@ function pickBestPiModel(stateModel) {
   return pi.models.length ? piModelKey(pi.models[0]) : "";
 }
 
+async function syncPiThinkingForModel(model, { silent = true } = {}) {
+  const targetModel = model || currentPiModel();
+  let rpcLevels = null;
+  if (pi.connected) {
+    try {
+      const data = await piRequest({ type: "get_available_thinking_levels" });
+      if (Array.isArray(data?.levels)) rpcLevels = data.levels;
+    } catch (_) {}
+  }
+  pi.levels = resolveThinkingLevels(rpcLevels, targetModel);
+  const preference =
+    piSettings.thinkingPreference ||
+    piSettings.thinking ||
+    pi.state?.thinkingLevel ||
+    "off";
+  const desired = pickThinkingLevel(preference, pi.levels);
+  let applied = pi.state?.thinkingLevel || "";
+  if (pi.connected && desired && applied !== desired) {
+    try {
+      await piRequest({ type: "set_thinking_level", level: desired });
+      applied = desired;
+    } catch (error) {
+      if (!silent) toast(`设置思考级别失败：${errorText(error)}`, "error");
+      if (!pi.levels.includes(applied)) applied = pi.levels[0] || "off";
+    }
+  }
+  if (pi.state) pi.state.thinkingLevel = applied || desired;
+  piSettings.thinking = applied || desired;
+  if (activeTab()) activeTab().thinking = piSettings.thinking;
+  persistTabs();
+  savePiSettings();
+  updateComposerControls();
+  return piSettings.thinking;
+}
+
 async function applyPiModel(key, { silent = false } = {}) {
   if (!key) return;
   const { provider, modelId } = splitPiModelKey(key);
@@ -3501,6 +3574,9 @@ async function applyPiModel(key, { silent = false } = {}) {
       persistTabs();
       savePiSettings();
     }
+    // A new model can support a different set of thinking levels. Re-read the
+    // live list, then clamp the user's preferred level to what it accepts.
+    await syncPiThinkingForModel(currentPiModel(), { silent: true });
     renderPiSettings();
     renderModelDisplay();
   } catch (error) {
@@ -3521,21 +3597,35 @@ async function applyPiModel(key, { silent = false } = {}) {
 }
 
 async function applyPiThinking(level, { silent = false } = {}) {
-  piSettings.thinking = level || "";
-  if (activeTab()) activeTab().thinking = piSettings.thinking;
+  const previousLevel = pi.state?.thinkingLevel || piSettings.thinking || "off";
+  const previousPreference = piSettings.thinkingPreference;
+  const levels = resolveThinkingLevels(pi.levels, currentPiModel());
+  const nextLevel = pickThinkingLevel(level, levels);
+  piSettings.thinkingPreference = nextLevel;
+  piSettings.thinking = nextLevel;
+  if (activeTab()) activeTab().thinking = nextLevel;
   persistTabs();
   savePiSettings();
-  if (!pi.connected || !level) {
+  if (!pi.connected || !nextLevel) {
     renderPiSettings();
     updateComposerControls();
     return;
   }
   try {
-    await piRequest({ type: "set_thinking_level", level });
-    if (pi.state) pi.state.thinkingLevel = level;
+    await piRequest({ type: "set_thinking_level", level: nextLevel });
+    if (pi.state) pi.state.thinkingLevel = nextLevel;
     renderPiSettings();
     updateComposerControls();
   } catch (error) {
+    // Keep the UI honest: the engine rejected the change, so fall back to the
+    // level it actually confirmed.
+    piSettings.thinkingPreference = previousPreference;
+    piSettings.thinking = previousLevel;
+    if (activeTab()) activeTab().thinking = previousLevel;
+    persistTabs();
+    savePiSettings();
+    renderPiSettings();
+    updateComposerControls();
     if (!silent) toast(`设置思考级别失败：${errorText(error)}`, "error");
   }
 }
@@ -3556,18 +3646,16 @@ async function connectPi(
       setPiStatus("idle", "未选择工作目录");
       tab.status = "idle";
       tab.subtitle = "";
-      renderTabs();
       return false;
     }
     piSettings.sessionFile = tab.sessionFile || "";
-    const readOnlyTools =
-      tab.kind === "plan" || securityCenter?.getMode() === "read-only";
+    const securityMode = normalizeSecurityMode(tab.securityMode);
+    const readOnlyTools = securityMode === "read-only";
     const resumeSession = !!(piSettings.resume && piSettings.sessionFile);
     pi.connecting = true;
     pi.stderr = "";
     tab.status = "busy";
     tab.subtitle = "";
-    renderTabs();
     clearExtensionStatuses();
     setPiStatus("busy", "初始化中…");
 
@@ -3590,6 +3678,7 @@ async function connectPi(
               : null,
           approveProject: !!piSettings.approveProject,
           tools: readOnlyTools ? "read,grep,find,ls" : null,
+          mode: securityMode,
         },
       });
       const status = await invoke("pi_status", {
@@ -3622,15 +3711,14 @@ async function connectPi(
         savePiSettings();
         if (!stateModel || piModelKey(stateModel) !== desiredModel) {
           await applyPiModel(desiredModel, { silent: true });
+        } else {
+          await syncPiThinkingForModel(stateModel, { silent: true });
         }
       } else {
         piSettings.model = "";
         tab.model = "";
+        pi.levels = [];
         savePiSettings();
-      }
-      const desiredThinking = piSettings.thinking || state?.thinkingLevel || "";
-      if (desiredThinking && state?.thinkingLevel !== desiredThinking) {
-        await applyPiThinking(desiredThinking, { silent: true });
       }
 
       pi.state = (await piRequest({ type: "get_state" })) || pi.state;
@@ -3656,7 +3744,6 @@ async function connectPi(
       tab.subtitle = "";
       tab.runtime = { connected: false, stderr: errorText(error) };
       persistTabs();
-      renderTabs();
       const message = errorText(error);
       pi.stderr = message;
       setPiStatus("error", "启动失败");
@@ -3717,8 +3804,11 @@ async function refreshPi() {
     const best = pickBestPiModel(pi.state?.model);
     if (best && best !== piSettings.model) {
       await applyPiModel(best, { silent: true });
+    } else if (best) {
+      await syncPiThinkingForModel(pi.state?.model || currentPiModel(), { silent: true });
     } else if (!best) {
       piSettings.model = "";
+      pi.levels = [];
       savePiSettings();
     }
     await refreshPiCommands();
@@ -3736,7 +3826,6 @@ async function refreshPi() {
       tab.status = "error";
       tab.runtime = { connected: false, stderr: errorText(error) };
       persistTabs();
-      renderTabs();
     }
     setPiStatus("error", "同步失败");
     toast(`刷新模型失败：${errorText(error)}`, "error");
@@ -3800,7 +3889,7 @@ async function refreshPiCommands() {
     piCommandsLoading = false;
   }
   commandPalette?.setCommands(piCommands);
-  if (currentPage === "skills") renderSkillsPage();
+  if (currentPage === "settings" && lastSettingsPanel === "skills") renderSkillsPage();
 }
 
 function renderQueue() {
@@ -3932,7 +4021,7 @@ function renderSessionDrawer() {
   const level = state?.thinkingLevel || piSettings.thinking || "off";
   if (drawerModel) {
     drawerModel.textContent = model
-      ? `${model.name || model.id} · 思考 ${level}`
+      ? `${model.name || model.id} · 思考 ${thinkingMeta(level).label}`
       : pi.connected
         ? "未选择模型"
         : "初始化中…";
@@ -4289,6 +4378,7 @@ function ensurePiMessageUi(msg) {
   msg.ui = createAssistantFrame(
     piModelName(currentPiModel()) || msg.model || "Pi Agent"
   );
+  startWorkingRow(msg.ui, msg.startedAt || performance.now());
   return msg.ui;
 }
 
@@ -4307,6 +4397,7 @@ function startPiMessage(message) {
     blocks: [],
     raf: 0,
     finalized: false,
+    aborted: false,
     startedAt: performance.now(),
     firstTokenAt: 0,
     thinkingStartedAt: 0,
@@ -4386,6 +4477,7 @@ function finalizePiMessage(msg, message) {
   if (finalText) msg.text = finalText;
   if (finalThinking) msg.thinking = finalThinking;
 
+  stopWorkingRow(ui);
   if (msg.thinking) {
     const thinkingEnd = msg.thinkingEndedAt || performance.now();
     const secs = msg.thinkingStartedAt
@@ -4401,13 +4493,14 @@ function finalizePiMessage(msg, message) {
   ui.body.classList.remove("md-streaming");
   ui.pulse.classList.add("hidden");
 
-  setAssistantMeta(ui, msg.text, piDetailLine(msg, message));
+  const limitReached = message?.stopReason === "length";
+  setAssistantMeta(ui, msg.text, piDetailLine(msg, message), {
+    interrupted: !!msg.aborted,
+    limit: limitReached,
+  });
 
   if (message?.stopReason === "error" && message.errorMessage) {
     ui.error.textContent = stripAnsi(message.errorMessage);
-    ui.error.classList.remove("hidden");
-  } else if (message?.stopReason === "length") {
-    ui.error.textContent = "达到模型输出上限，回答被截断。";
     ui.error.classList.remove("hidden");
   }
   if (stickToBottom) scrollToBottom();
@@ -4526,39 +4619,23 @@ function toolResultText(result) {
   return "";
 }
 
-function createPiToolCard(toolName, args, toolCallId) {
-  const card = document.createElement("div");
-  card.className = "tool-card";
-  card.dataset.state = "running";
-  card.dataset.toolId = toolCallId;
+/// MIMI ToolCalls: one collapsible group per assistant turn; every call sits
+/// inside the same left-accent panel instead of stacking separate cards.
+function createToolGroup() {
+  const wrap = document.createElement("div");
+  wrap.className = "tool-calls hidden";
 
-  const head = document.createElement("button");
-  head.type = "button";
-  head.className = "tool-head";
-  head.setAttribute("aria-expanded", "false");
-
-  const toolIconName =
-    toolName === "bash"
-      ? "terminal"
-      : toolName === "edit"
-        ? "gitDiff"
-        : toolName === "read" || toolName === "write"
-          ? "file"
-          : "tool";
-
-  const summaryText = toolSummaryText(toolName, args);
-  head.innerHTML = `
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "tool-group-toggle";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.innerHTML = `
     <span class="tool-chevron">${iconSvg("chevronRight", { size: 10 })}</span>
-    <span class="tool-icon">${iconSvg(toolIconName, { size: 11.5 })}</span>
-    <span class="tool-name"></span>
-    <span class="tool-summary"></span>
-    <span class="tool-status">运行中</span>
-    <span class="tool-duration num"></span>
+    <span class="tool-icon">${iconSvg("tool", { size: 11.5 })}</span>
+    <span class="tool-group-label">工具调用</span>
+    <span class="tool-group-count num hidden"></span>
+    <span class="tool-group-summary"></span>
   `;
-  head.querySelector(".tool-name").textContent = toolName || "tool";
-  const summaryEl = head.querySelector(".tool-summary");
-  summaryEl.textContent = summaryText;
-  summaryEl.title = summaryText;
 
   const collapse = document.createElement("div");
   collapse.className = "collapsible";
@@ -4566,9 +4643,100 @@ function createPiToolCard(toolName, args, toolCallId) {
   collapse.inert = true;
   const collapseInner = document.createElement("div");
   collapseInner.className = "collapsible-inner";
+  const body = document.createElement("div");
+  body.className = "tool-group-body";
+  collapseInner.appendChild(body);
+  collapse.appendChild(collapseInner);
+  wrap.append(toggle, collapse);
+
+  let open = false;
+  const items = [];
+  const labelEl = toggle.querySelector(".tool-group-label");
+  const countEl = toggle.querySelector(".tool-group-count");
+  const summaryEl = toggle.querySelector(".tool-group-summary");
+
+  const syncHeader = () => {
+    const total = items.length;
+    wrap.classList.toggle("hidden", total === 0);
+    if (!total) return;
+    const active = items.find((item) => item.card.dataset.state === "running");
+    if (active) {
+      labelEl.textContent = "正在调用";
+      labelEl.classList.add("shimmer-label");
+    } else {
+      labelEl.textContent = "工具调用";
+      labelEl.classList.remove("shimmer-label");
+    }
+    countEl.textContent = `${total} 项`;
+    countEl.classList.remove("hidden");
+    const summary = active
+      ? active.toolName || "tool"
+      : [...new Set(items.map((item) => item.toolName || "tool"))].join(" · ");
+    summaryEl.textContent = summary;
+    summaryEl.title = summary;
+  };
+
+  const setOpen = (next) => {
+    open = Boolean(next);
+    wrap.classList.toggle("is-open", open);
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    setCollapsibleOpen(collapse, open);
+  };
+  toggle.addEventListener("click", () => setOpen(!open));
+
+  return {
+    wrap,
+    body,
+    items,
+    syncHeader,
+    setOpen,
+    add(item) {
+      items.push(item);
+      body.appendChild(item.card);
+      syncHeader();
+    },
+  };
+}
+
+function createPiToolCard(toolName, args, toolCallId, hostUi = null) {
+  let target = hostUi || piRun.msg?.ui || null;
+  if (!target && piRun.msg) target = ensurePiMessageUi(piRun.msg);
+  if (target && !target.toolGroup) {
+    const created = createToolGroup();
+    if (target.wrap?.parentElement && target.body) {
+      target.wrap.insertBefore(created.wrap, target.body);
+    }
+    target.toolGroup = created;
+  }
+  let group = target?.toolGroup || null;
+  if (!group) {
+    group = createToolGroup();
+    chatInner.appendChild(group.wrap);
+  }
+
+  const card = document.createElement("div");
+  card.className = "tool-item";
+  card.dataset.state = "running";
+  card.dataset.toolId = toolCallId;
+
+  const head = document.createElement("div");
+  head.className = "tool-item-head";
+  head.innerHTML = `
+    <span class="tool-item-mark"><span class="working-spinner small" aria-hidden="true"></span></span>
+    <span class="tool-tag"></span>
+    <span class="tool-item-summary"></span>
+    <span class="tool-item-duration num"></span>
+  `;
+  const toolTag = head.querySelector(".tool-tag");
+  toolTag.textContent = toolName || "tool";
+  toolTag.title = toolName || "tool";
+  const summaryText = toolSummaryText(toolName, args);
+  const summaryEl = head.querySelector(".tool-item-summary");
+  summaryEl.textContent = summaryText;
+  summaryEl.title = summaryText;
 
   const body = document.createElement("div");
-  body.className = "tool-body";
+  body.className = "tool-item-body";
   const isFileTool =
     toolName === "edit" || toolName === "write" || toolName === "read" || toolName === "bash";
   if (!isFileTool) {
@@ -4592,48 +4760,28 @@ function createPiToolCard(toolName, args, toolCallId) {
 
   const resultWrap = document.createElement("div");
   resultWrap.className = "tool-result hidden";
-  const outputLabel = document.createElement("div");
-  outputLabel.className = "tool-result-label";
-  outputLabel.textContent = "输出";
   const output = document.createElement("pre");
   output.className = "tool-output";
-  resultWrap.append(outputLabel, output);
+  resultWrap.appendChild(output);
   body.appendChild(resultWrap);
 
-  collapseInner.appendChild(body);
-  collapse.appendChild(collapseInner);
-  card.append(head, collapse);
+  card.append(head, body);
 
-  let isOpen = false;
-  const setOpen = (next) => {
-    isOpen = Boolean(next);
-    card.classList.toggle("is-open", isOpen);
-    head.setAttribute("aria-expanded", isOpen ? "true" : "false");
-    setCollapsibleOpen(collapse, isOpen);
-  };
-  head.addEventListener("click", () => setOpen(!isOpen));
-
-  const hostWrap = piRun.msg?.ui?.wrap;
-  if (hostWrap?.parentElement && piRun.msg?.ui?.body) {
-    hostWrap.insertBefore(card, piRun.msg.ui.body);
-  } else {
-    chatInner.appendChild(card);
-  }
   hideEmptyUi();
-  if (stickToBottom) scrollToBottom();
-  updateJumpButton();
-
   const ui = {
     card,
-    status: head.querySelector(".tool-status"),
-    duration: head.querySelector(".tool-duration"),
+    icon: head.querySelector(".tool-item-mark"),
+    duration: head.querySelector(".tool-item-duration"),
     resultWrap,
     output,
     diffHost,
     toolName,
     args,
-    setOpen,
+    group,
   };
+  group.add(ui);
+  if (stickToBottom) scrollToBottom();
+  updateJumpButton();
   piTools.set(toolCallId, ui);
   return ui;
 }
@@ -4642,8 +4790,11 @@ function applyPiToolResult(ui, result, isError, durationMs) {
   if (!ui) return;
   const text = toolResultText(result);
   ui.card.dataset.state = isError ? "error" : "done";
-  ui.status.textContent = isError ? "失败" : "已完成";
-  if (Number.isFinite(durationMs)) {
+  ui.icon.innerHTML = isError
+    ? iconSvg("close", { size: 11, strokeWidth: 2.2 })
+    : iconSvg("check", { size: 11 });
+  ui.icon.classList.toggle("is-error", isError);
+  if (Number.isFinite(durationMs) && ui.duration) {
     ui.duration.textContent =
       durationMs >= 1000
         ? `${(durationMs / 1000).toFixed(2)}s`
@@ -4654,7 +4805,7 @@ function applyPiToolResult(ui, result, isError, durationMs) {
     ui.output.textContent = text;
     ui.resultWrap.classList.remove("hidden");
   }
-  if (isError) ui.setOpen(true);
+  if (isError) ui.group?.setOpen(true);
   const detailed = buildToolDetails(ui.toolName, ui.args, result);
   if (detailed) {
     if (!ui.diffHost) {
@@ -4664,6 +4815,7 @@ function applyPiToolResult(ui, result, isError, durationMs) {
     }
     ui.diffHost.replaceChildren(detailed);
   }
+  ui.group?.syncHeader();
   if (stickToBottom) scrollToBottom();
 }
 
@@ -4742,7 +4894,10 @@ function addPiHistoryAssistant(message) {
     enhanceMarkdownDom(ui.body);
   }
   ui.body.classList.remove("md-streaming");
-  setAssistantMeta(ui, text, piDetailLine(null, message));
+  setAssistantMeta(ui, text, piDetailLine(null, message), {
+    limit: message.stopReason === "length",
+    interrupted: message.stopReason === "aborted",
+  });
   if (message.stopReason === "error" && message.errorMessage) {
     ui.error.textContent = stripAnsi(message.errorMessage);
     ui.error.classList.remove("hidden");
@@ -4753,7 +4908,7 @@ function addPiHistoryAssistant(message) {
 async function restorePiHistory() {
   if (pi.historyLoaded) return;
   pi.historyLoaded = true;
-  if (chatInner.querySelector(".msg, .tool-card")) return;
+  if (chatInner.querySelector(".msg, .tool-calls")) return;
   let data = null;
   try {
     data = await piRequest({ type: "get_messages" });
@@ -4788,9 +4943,13 @@ async function restorePiHistory() {
         }
       }
       const isLast = message === list[list.length - 1];
+      const hasToolCalls =
+        Array.isArray(message.content) &&
+        message.content.some((block) => block?.type === "toolCall");
       if (
         extractMessageText(message.content) ||
         extractMessageThinking(message.content) ||
+        hasToolCalls ||
         (isLast && activeTab()?.activeRun)
       ) {
         lastAssistantUi = addPiHistoryAssistant(message);
@@ -4800,7 +4959,8 @@ async function restorePiHistory() {
       const ui = createPiToolCard(
         call?.name || message.toolName || "tool",
         call?.arguments,
-        message.toolCallId
+        message.toolCallId,
+        lastAssistantUi
       );
       applyPiToolResult(ui, message, !!message.isError);
     }
@@ -4834,6 +4994,8 @@ async function restorePiHistory() {
     lastAssistantUi.pulse.classList.remove("hidden");
     lastAssistantUi.body.innerHTML = "";
     piRun.msg.blocks = renderBlocksInto(lastAssistantUi.body, [], piRun.msg.text);
+    lastAssistantUi.workingStopped = false;
+    startWorkingRow(lastAssistantUi, performance.now());
   }
   scrollToBottom();
   updateJumpButton();
@@ -4847,9 +5009,8 @@ async function sendPi() {
   const images = attachments.getImages();
   if (!text && !images.length) return;
   if (!effectiveTabCwd(activeTab())) {
-    toast("请先选择工作目录，再发送消息", "warning", 2600);
-    await pickWorkspaceFolder({ createThread: false });
-    return;
+    const picked = await pickWorkspaceFolder({ createThread: false, silent: true });
+    if (!picked || !effectiveTabCwd(activeTab())) return;
   }
   if (streaming) {
     await queuePiMessage(text, images);
@@ -4869,7 +5030,7 @@ async function sendPi() {
     if (!ok) return;
   }
  
-  setTabPhase(activeTab()?.kind === "plan" ? "planning" : "executing");
+  setTabPhase("executing");
  
   const protocolImages = images.map((image) => ({
     type: "image",
@@ -4891,7 +5052,6 @@ async function sendPi() {
     active.activeRun = true;
     active.status = "streaming";
     active.subtitle = "";
-    renderTabs();
   }
   setSendStop();
 
@@ -4993,6 +5153,7 @@ function finishPiRun(aborted = false) {
   clearTimeout(piRun.abortTimer);
   piRun.abortTimer = null;
   if (piRun.msg && !piRun.msg.finalized) {
+    piRun.msg.aborted = !!aborted;
     finalizePiMessage(piRun.msg);
   }
   piRun.msg = null;
@@ -5018,7 +5179,6 @@ function finishPiRun(aborted = false) {
   }
   syncActiveTabFromPi();
   refreshPiStats();
-  updatePlanChrome();
   refreshWorkspaceFiles();
   scheduleGitRefresh();
   if (historyOpen) refreshSessionDrawer();
@@ -5130,15 +5290,20 @@ function handlePiUiRequest(request) {
     case "setTitle":
       if (request.title) document.title = request.title;
       return;
-    case "setStatus":
-      if (request.statusKey) {
-        piExtStatuses.set(
-          request.statusKey,
-          request.statusText ? stripAnsi(request.statusText) : ""
-        );
+    case "setStatus": {
+      const statusKey = String(request.statusKey || "");
+      const statusText = request.statusText ? stripAnsi(request.statusText) : "";
+      if (
+        statusKey &&
+        (/(^|[^a-z0-9])mcp([^a-z0-9]|$)/i.test(statusKey) ||
+          /(^|[^a-z0-9])mcp([^a-z0-9]|$)/i.test(statusText))
+      ) {
+        return;
       }
+      if (statusKey) piExtStatuses.set(statusKey, statusText);
       renderExtensionStatus();
       return;
+    }
     case "select":
     case "confirm":
     case "input":
@@ -5211,7 +5376,6 @@ function respondPiUi(payload) {
   if (tab && tab.status === "busy" && tab.subtitle === "等待输入") {
     tab.status = piRun.active ? "streaming" : "idle";
     tab.subtitle = "";
-    renderTabs();
   }
   invoke("pi_write", {
     tabId: CURRENT_TAB_ID,
@@ -5285,7 +5449,7 @@ function handlePiEvent(record) {
       piRun.active = true;
       if (activeTab()) {
         activeTab().interrupted = true;
-        setTabPhase(activeTab().kind === "plan" ? "planning" : "executing");
+        setTabPhase("executing");
         persistTabs();
       }
       break;
@@ -5376,10 +5540,6 @@ function handlePiEvent(record) {
             setTabPhase("idle");
             return;
           }
-          if (tab.kind === "plan" && (!Array.isArray(results) || !results.length)) {
-            setTabPhase("plan_review");
-            return;
-          }
           if (!Array.isArray(results) || !results.length) {
             setTabPhase("done");
             return;
@@ -5412,6 +5572,12 @@ function handlePiExit(payload) {
   if (exitPid != null && exitPid === pi.pid) pi.pid = null;
   pi.connected = false;
   pi.state = null;
+  if (payload?.stopped) {
+    pi.stopping = false;
+    renderPiSettings();
+    renderModelDisplay();
+    return false;
+  }
   if (pi.stopping || pi.connecting) {
     pi.stopping = false;
     renderPiSettings();
@@ -5553,14 +5719,6 @@ function buildGlobalCommandItems() {
     },
     {
       group: "快捷操作",
-      icon: "engines",
-      label: "管理 MCP 与扩展",
-      subtitle: "编辑用户级/项目级 MCP 配置",
-      keywords: "mcp extension 扩展 服务 配置",
-      run: () => openSettings("extensions"),
-    },
-    {
-      group: "快捷操作",
       icon: "folderPlus",
       label: "在隔离 worktree 中新开会话",
       subtitle: "为并行任务创建独立 Git 工作树",
@@ -5582,14 +5740,6 @@ function buildGlobalCommandItems() {
       subtitle: "把当前会话的子代理结果放回输入框",
       keywords: "subagent collect 汇总 子任务 结果",
       run: () => collectSubagentResults(),
-    },
-    {
-      group: "快捷操作",
-      icon: "spark",
-      label: "新建计划标签",
-      subtitle: "只读工具，先对齐方案",
-      keywords: "plan plan mode 计划 方案",
-      run: () => startPlanTab(),
     },
     {
       group: "快捷操作",
@@ -5648,7 +5798,7 @@ function buildGlobalCommandItems() {
       icon: "spark",
       label: "命令与技能目录",
       keywords: "skills commands 技能 命令",
-      run: () => openSkillsPage(),
+      run: () => openSettings("skills"),
     },
     {
       group: "快捷操作",
@@ -5793,12 +5943,11 @@ listen("pi-exit", (event) => {
       tab.runtime = { connected: false, stderr: payload?.stderr || "" };
       tab.activeRun = false;
       tab.pendingUi = [];
-      const intentional = !!tab.suspending || !!tab.suspended;
+      const intentional = !!payload?.stopped || !!tab.suspending || !!tab.suspended;
       tab.status = intentional ? "idle" : "error";
       tab.subtitle = intentional ? "已休眠" : "引擎已退出";
       if (intentional) tab.suspended = true;
       persistTabs();
-      renderTabs();
     }
     return;
   }
@@ -5812,7 +5961,6 @@ listen("pi-exit", (event) => {
     tab.status = "error";
     tab.subtitle = "引擎已退出";
     persistTabs();
-    renderTabs();
   }
 });
 
@@ -5826,10 +5974,6 @@ chatTitleEl?.addEventListener("click", () => startTopbarThreadRename());
 workspacePill?.addEventListener("click", (e) => {
   e.stopPropagation();
   toggleWorkspaceMenu();
-});
-topbarTabsBtn?.addEventListener("click", (e) => {
-  e.stopPropagation();
-  toggleTopbarTabsMenu();
 });
 topbarOpenBtn?.addEventListener("click", (e) => {
   e.stopPropagation();
@@ -5870,25 +6014,29 @@ document.addEventListener("contextmenu", (e) => {
   closeAppContextMenu();
 });
 
-welcomeProjectChip?.addEventListener("click", () => {
-  pickWorkspaceFolder({ createThread: false });
+chatNewBtn?.addEventListener("click", () => {
+  setPage("chat");
+  startNewChat();
 });
-
-welcomeStarters?.addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-starter]");
-  if (!btn) return;
-  const prompt = btn.dataset.starter || "";
-  if (!prompt) return;
-  typedInput.setValue(prompt);
-  typedInput.focus();
-  updateSendEnabled();
+chatHistoryBtn?.addEventListener("click", () => {
+  setPage("chat");
+  toggleSidebar();
 });
-
-planTabBtn?.addEventListener("click", startPlanTab);
-planApproveBtn?.addEventListener("click", approvePlan);
-planDismissBtn?.addEventListener("click", exitPlanTab);
-ctxBarProjectBtn?.addEventListener("click", () => toggleWorkspaceMenu());
-ctxBarCmdBtn?.addEventListener("click", () => globalCommandModal.open());
+securityModeBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setSecurityModeMenuOpen(!securityModeMenuOpen);
+});
+securityModeMenu?.addEventListener("click", (e) => {
+  const item = e.target.closest("[data-security-mode]");
+  if (!item) return;
+  setSecurityModeMenuOpen(false);
+  setTabSecurityMode(item.dataset.securityMode);
+});
+document.addEventListener("pointerdown", (e) => {
+  if (!securityModeMenuOpen) return;
+  if (e.target.closest("#security-mode-anchor")) return;
+  setSecurityModeMenuOpen(false);
+});
 
 skillsRefreshBtn?.addEventListener("click", async () => {
   await refreshPiCommands();
@@ -6037,7 +6185,7 @@ diagCopyBtn?.addEventListener("click", async () => {
       piStatus: status,
       model: pi.state?.model ? piModelKey(pi.state.model) : piSettings.model,
       thinking: pi.state?.thinkingLevel || piSettings.thinking,
-      safetyMode: securityCenter?.getMode?.() || "unknown",
+      safetyMode: normalizeSecurityMode(activeTab()?.securityMode),
       checks: securityCenter?.getChecks?.() || null,
       checkResults: securityCenter?.getResults?.() || [],
       checkpointCount: Array.isArray(checkpoints) ? checkpoints.length : null,
@@ -6156,9 +6304,16 @@ piUiEditor?.addEventListener("keydown", (e) => {
 // Global Keyboard Shortcuts
 document.addEventListener("keydown", (e) => {
    if (e.isComposing) return;
+   if (e.defaultPrevented) return;
    if (quickOpen?.isOpen()) return;
 
    if (e.key === "Escape") {
+    if (securityModeMenuOpen) {
+      e.preventDefault();
+      setSecurityModeMenuOpen(false);
+      securityModeBtn?.focus();
+      return;
+    }
     closeAllTopbarMenus();
     if (isAppContextMenuOpen()) {
       e.preventDefault();
@@ -6338,9 +6493,6 @@ async function bootstrap() {
     toast,
     getRoot: () => effectiveTabCwd(activeTab()),
     onChecksUpdate: () => checksPanel?.refresh(),
-    onModeChange: async () => {
-      if (pi.connected) await connectPi({ restart: true, restoreHistory: true });
-    },
   });
   checksPanel = createChecksPanel({
     securityCenter,
@@ -6370,13 +6522,6 @@ async function bootstrap() {
     invoke,
     toast,
     getRoot: () => effectiveTabCwd(activeTab()),
-  });
-  mcpSettings = createMcpSettings({
-    invoke,
-    toast,
-    getRoot: () => effectiveTabCwd(activeTab()),
-    onRestart: () => connectPi({ restart: true, restoreHistory: true }),
-    onOpenSkills: () => openSkillsPage(),
   });
   gitCommitDialog = createGitCommitDialog({
     rootEl: gitCommitModalEl,

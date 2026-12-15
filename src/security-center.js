@@ -1,12 +1,5 @@
 import { iconSvg } from "./icons.js";
 
-const POLICY_MODE_HINTS = {
-  "read-only": "只读工具可用；写入与命令执行会被拒绝",
-  standard: "工作区编辑自动允许，高风险操作需要确认",
-  auto: "工作区编辑与常见命令自动允许，高风险操作仍确认",
-  full: "不弹确认；硬拒绝规则仍然生效，仅对可信项目使用",
-};
-
 const DEFAULT_TIMEOUT_MS = 180000;
 
 function element(id) {
@@ -43,10 +36,8 @@ function formatTime(seconds) {
  * shared with the right inspector. Kept out of main.js so the UI module owns
  * its own state and event wiring.
  */
-export function createSecurityCenter({ invoke, toast, getRoot, onChecksUpdate, onModeChange } = {}) {
+export function createSecurityCenter({ invoke, toast, getRoot, onChecksUpdate } = {}) {
   const dom = {
-    mode: element("policy-mode"),
-    modeHint: element("policy-mode-hint"),
     rules: element("policy-rules"),
     ruleCount: element("policy-rule-count"),
     ruleForm: element("policy-rule-form"),
@@ -91,12 +82,6 @@ export function createSecurityCenter({ invoke, toast, getRoot, onChecksUpdate, o
 
   function renderPolicy() {
     if (!policy) return;
-    if (dom.mode && document.activeElement !== dom.mode) {
-      dom.mode.value = policy.mode || "standard";
-    }
-    if (dom.modeHint) {
-      dom.modeHint.textContent = POLICY_MODE_HINTS[policy.mode] || POLICY_MODE_HINTS.standard;
-    }
     const rules = Array.isArray(policy.rules) ? policy.rules : [];
     if (dom.ruleCount) dom.ruleCount.textContent = `${rules.length} 条`;
     if (!dom.rules) return;
@@ -449,12 +434,6 @@ export function createSecurityCenter({ invoke, toast, getRoot, onChecksUpdate, o
   function bind() {
     if (initialized) return;
     initialized = true;
-    dom.mode?.addEventListener("change", async () => {
-      if (!policy) return;
-      policy.mode = dom.mode.value;
-      const saved = await savePolicy("权限模式已更新");
-      if (saved) onModeChange?.(saved.mode);
-    });
     dom.ruleForm?.addEventListener("submit", async (event) => {
       event.preventDefault();
       const pattern = dom.rulePattern?.value.trim() || "";
@@ -521,6 +500,5 @@ export function createSecurityCenter({ invoke, toast, getRoot, onChecksUpdate, o
     getResults: () => results,
     isBusy: () => busy,
     getStatusText: () => statusText,
-    getMode: () => policy?.mode || "standard",
   };
 }

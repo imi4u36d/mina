@@ -127,6 +127,76 @@
   overflow: hidden;
 }
 
+.codex-sidebar-foot {
+  flex: none;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.codex-sidebar-settings-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 31px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink2);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.codex-sidebar-settings-btn:hover {
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
+  color: var(--ink);
+}
+
+.codex-sidebar-settings-btn.is-active {
+  background: color-mix(in oklab, var(--ink) 7.5%, transparent);
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.codex-sidebar-settings-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  flex: none;
+  color: var(--ink2);
+}
+
+.codex-sidebar-settings-btn.is-active .codex-sidebar-settings-icon {
+  color: var(--accent);
+}
+
+.codex-sidebar-settings-label {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codex-sidebar-settings-kbd {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 10.5px;
+  color: var(--ink3);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.codex-sidebar-settings-btn:hover .codex-sidebar-settings-kbd {
+  opacity: 1;
+}
+
 /* ----------------------------------------------------------------------------
    Main Column & Unified Topbar
    ---------------------------------------------------------------------------- */
@@ -247,48 +317,6 @@
   flex: 1 1 0%;
 }
 
-.topbar-thread-title {
-  min-width: 0;
-  max-width: min(320px, 42vw);
-  padding: 3px 7px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 130ms ease;
-}
-
-.topbar-thread-title:hover {
-  background: color-mix(in oklab, var(--ink) 5%, transparent);
-}
-
-.topbar-thread-rename {
-  width: 200px;
-  height: 26px;
-  padding: 0 7px;
-  border: 1px solid var(--accent-line);
-  border-radius: 6px;
-  background: var(--canvas);
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
-  outline: none;
-  box-shadow: 0 0 0 2px var(--accent-soft);
-}
-
-.topbar-ctx-sep {
-  color: var(--ink3);
-  font-size: 12px;
-  flex: none;
-}
-
 .topbar-menu-anchor {
   position: relative;
   flex: none;
@@ -323,39 +351,6 @@
   align-items: center;
   gap: 6px;
   flex: none;
-}
-
-.topbar-tabs-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--ink2);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.topbar-tabs-btn:hover {
-  border-color: var(--line-strong);
-  background: var(--well);
-  color: var(--ink);
-}
-
-.topbar-tabs-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ink3);
-}
-
-.topbar-tabs-btn.has-streaming .topbar-tabs-dot {
-  background: var(--accent);
-  box-shadow: 0 0 0 2.5px var(--accent-soft);
 }
 
 .topbar-open-btn {
@@ -472,111 +467,9 @@
   min-height: 0;
 }
 
-/* Adjust chat-column top padding since floating buttons are gone */
+/* Chat column keeps MIMI's 56px top breathing room under the floating title. */
 .chat-column {
-  padding-top: 24px;
-}
-
-/* Welcome Screen Upgrades */
-.welcome-project-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 12px;
-  padding: 4px 11px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--well);
-  color: var(--ink2);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.welcome-project-chip:hover {
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-
-.welcome-branch-pill {
-  padding-left: 6px;
-  border-left: 1px solid var(--line-strong);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink3);
-}
-
-.welcome-starters {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  width: 100%;
-  max-width: 560px;
-  margin-top: 22px;
-}
-
-.welcome-starter-card {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 11px 13px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, transform 140ms var(--ease-spring);
-}
-
-.welcome-starter-card:hover {
-  border-color: var(--line-strong);
-  background: var(--well);
-}
-
-.starter-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.starter-desc {
-  font-size: 11.5px;
-  color: var(--ink3);
-  line-height: 1.4;
-}
-
-/* Composer Bottom Context Strip */
-.composer-context-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 7px;
-  padding: 0 6px;
-  font-size: 11px;
-  color: var(--ink3);
-}
-
-.ctx-bar-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 4px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ink3);
-  font-size: 11px;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.ctx-bar-item:hover {
-  background: color-mix(in oklab, var(--ink) 5%, transparent);
-  color: var(--ink);
-}
-
-.ctx-bar-spacer {
-  flex: 1 1 0%;
+  padding-top: 56px;
 }
 
 /* ----------------------------------------------------------------------------
@@ -1014,41 +907,8 @@
 }
 
 /* ----------------------------------------------------------------------------
-   Skills & Commands Page
+   Skills & Commands Settings Panel
    ---------------------------------------------------------------------------- */
-.skills-scroll {
-  flex: 1 1 0%;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 28px 24px 48px;
-}
-
-.skills-layout {
-  max-width: 880px;
-  margin: 0 auto;
-}
-
-.skills-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 18px;
-}
-
-.skills-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-}
-
-.skills-sub {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--ink2);
-}
 
 .skills-toolbar {
   display: flex;
@@ -1124,7 +984,8 @@
 
 .skills-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  grid-auto-rows: 162px;
   gap: 10px;
 }
 
@@ -1132,11 +993,13 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  height: 162px;
   padding: 13px 14px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
   transition: border-color 140ms ease, background-color 140ms ease;
+  overflow: hidden;
 }
 
 .skill-card:hover {
@@ -1151,6 +1014,7 @@
 }
 
 .skill-card-name {
+  min-width: 0;
   font-family: var(--font-mono);
   font-size: 12.5px;
   font-weight: 600;
@@ -1177,15 +1041,23 @@
 
 .skill-card-desc {
   flex: 1 1 0%;
+  min-height: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
   font-size: 12px;
   line-height: 1.45;
   color: var(--ink2);
+  overflow-wrap: anywhere;
 }
 
 .skill-card-foot {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  min-height: 26px;
 }
 
 .skills-empty {
@@ -1226,9 +1098,6 @@
     padding-left: 80px;
   }
 
-  .welcome-starters {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1702,26 +1571,3 @@ button.diff-branch-chip:hover {
   color: var(--accent);
 }
 
-.codex-session-import-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 6px 8px 8px;
-  padding: 7px 9px;
-  border: 1px dashed var(--line);
-  border-radius: 8px;
-  color: var(--ink3);
-  font-size: 10.5px;
-}
-
-.codex-session-import-notice button {
-  flex: none;
-  padding: 2px 7px;
-  border: 1px solid var(--accent-line);
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10px;
-  cursor: pointer;
-}
