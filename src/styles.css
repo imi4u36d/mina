@@ -15,13 +15,13 @@
   --ink3: #8a8a8a;
 
   /* Accent tokens (updated dynamically by accent.js) */
-  --accent: #c2410c;
-  --accent-fill: #d94e0f;
-  --accent-top: #e85d1c;
-  --accent-bot: #c2410c;
-  --accent-soft: rgba(217, 78, 15, 0.13);
-  --accent-line: rgba(194, 65, 12, 0.34);
-  --accent-glow: rgba(217, 78, 15, 0.30);
+  --accent: #7c3aed;
+  --accent-fill: #7c3aed;
+  --accent-top: #8f4eff;
+  --accent-bot: #6d2ddb;
+  --accent-soft: rgba(124, 58, 237, 0.13);
+  --accent-line: rgba(124, 58, 237, 0.32);
+  --accent-glow: rgba(124, 58, 237, 0.30);
   --on-accent: #ffffff;
 
   /* Status tokens */
@@ -95,14 +95,14 @@
   --ink2: #b3b3b3;
   --ink3: #7c7c7c;
 
-  --accent: #fb923c;
-  --accent-fill: #f97316;
-  --accent-top: #fb923c;
-  --accent-bot: #ea580c;
-  --accent-soft: rgba(249, 115, 22, 0.20);
-  --accent-line: rgba(251, 146, 60, 0.38);
-  --accent-glow: rgba(249, 115, 22, 0.34);
-  --on-accent: #18110c;
+  --accent: #a375f2;
+  --accent-fill: #7c3aed;
+  --accent-top: #8f4eff;
+  --accent-bot: #6d2ddb;
+  --accent-soft: rgba(124, 58, 237, 0.20);
+  --accent-line: rgba(163, 117, 242, 0.38);
+  --accent-glow: rgba(124, 58, 237, 0.36);
+  --on-accent: #ffffff;
 
   --good: #4ade80;
   --bad: #f87171;

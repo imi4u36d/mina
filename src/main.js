@@ -7,7 +7,13 @@ import { createFileSidebar } from "./file-sidebar.js";
 import { createCodexInspector } from "./codex-inspector.js";
 import { closeAppContextMenu, isAppContextMenuOpen, openAppContextMenu } from "./context-menu.js";
 import { iconSvg } from "./icons.js";
-import { ACCENT_PRESETS, applyAccent, loadAccentPref, saveAccentPref } from "./accent.js";
+import {
+  ACCENT_PRESETS,
+  DEFAULT_ACCENT_PRESET,
+  applyAccent,
+  loadAccentPref,
+  saveAccentPref,
+} from "./accent.js";
 import { createFamilyMark } from "./family-mark.js";
 import { createTypedTextarea } from "./typed-textarea.js";
 import { createThinkingSlider } from "./thinking-slider.js";
@@ -603,7 +609,7 @@ accentColorInput?.addEventListener("input", () => {
 });
 
 accentResetBtn?.addEventListener("click", () => {
-  saveAccentPref("iconOrange", null);
+  saveAccentPref(DEFAULT_ACCENT_PRESET, null);
   applyThemeAndAccent(currentTheme());
   toast("已恢复默认主题色", "success", 1800);
 });

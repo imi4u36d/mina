@@ -2,6 +2,8 @@
 
 const ACCENT_KEY = "mina.accent";
 
+export const DEFAULT_ACCENT_PRESET = "violet";
+
 const SEEDS = {
   peach: 0xfdba74,
   rose: 0xe11d48,
@@ -34,12 +36,12 @@ const ORANGE = {
 };
 
 export const ACCENT_PRESETS = [
-  { id: "iconOrange", label: "默认图标橙", color: "#ff862f" },
+  { id: "violet", label: "默认紫罗兰", color: "#7c3aed" },
+  { id: "iconOrange", label: "暖橙", color: "#ff862f" },
   { id: "peach", label: "暖桃", color: "#fdba74" },
   { id: "rose", label: "玫瑰", color: "#e11d48" },
   { id: "teal", label: "青碧", color: "#0d9488" },
   { id: "indigo", label: "靛蓝", color: "#4f46e5" },
-  { id: "violet", label: "紫罗兰", color: "#7c3aed" },
 ];
 
 function hexToRgb(hex) {
@@ -239,7 +241,7 @@ export function loadAccentPref() {
       }
     }
   } catch (_) {}
-  return { preset: "iconOrange", seed: null };
+  return { preset: DEFAULT_ACCENT_PRESET, seed: null };
 }
 
 export function saveAccentPref(preset, seed) {
