@@ -3,9 +3,34 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  version-consistency:
+    # The release that ships must agree with the tag that names it.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: VERSION matches the manifests
+        run: |
+          ./scripts/check-version.sh
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag_version="${GITHUB_REF#refs/tags/v}"
+            file_version="$(./scripts/version.sh)"
+            if [[ "$file_version" != "$tag_version" ]]; then
+              echo "::error::VERSION ($file_version) != tag ($tag_version)"
+              exit 1
+            fi
+          fi
+
   frontend:
     runs-on: ubuntu-latest
     steps:
