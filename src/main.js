@@ -787,6 +787,7 @@ function setPage(page) {
   if (topbarSubpageTitle) {
     topbarSubpageTitle.textContent = "设置";
   }
+  fileSidebar?.setSettingsActive(target === "settings");
 
   if (target === "settings") {
     renderBackendList();
@@ -2584,6 +2585,10 @@ function initCodexShell() {
       rootEl: codexSidebarEl,
       invoke,
       onToggleCollapse: () => toggleSidebar(),
+      onOpenSettings: () => {
+        if (currentPage === "settings") setPage("chat");
+        else openSettings();
+      },
       onChangeDir: (dir) => setWorkspaceDir(dir, { restart: true }),
       onInsertPath: (rel) => insertWorkspacePath(rel),
       onPreviewFile: (entry, rel) => {
