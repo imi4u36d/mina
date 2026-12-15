@@ -23,6 +23,10 @@ src/main.bundle.js
 src-tauri/resources/pi/*
 !src-tauri/resources/pi/.gitkeep
 
+# Local agent worktrees and scratch
+.agents/
+.scratch/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
