@@ -191,6 +191,7 @@ const topbarOpenMenu = document.getElementById("topbar-open-menu");
 const topbarDiffBtn = document.getElementById("topbar-diff-btn");
 const topbarDiffAdd = document.getElementById("topbar-diff-add");
 const topbarDiffDel = document.getElementById("topbar-diff-del");
+const topbarSettingsBtn = document.getElementById("topbar-settings-btn");
 const inspectorToggleBtn = document.getElementById("inspector-toggle-btn");
 
 const viewChat = document.getElementById("view-chat");
@@ -824,7 +825,6 @@ function setStatus(state, label, title) {
             ? "内置 Pi 异常 · 点击重启"
             : "检测本地模型"),
   };
-  codexSidebar?.setEngineStatus(lastEngineStatus);
   updateRateVisibility();
 }
 
@@ -842,6 +842,8 @@ function setPage(page) {
 
   topbarChatContext?.classList.toggle("hidden", target !== "chat");
   topbarSubpageBar?.classList.toggle("hidden", target === "chat");
+  topbarSettingsBtn?.classList.toggle("is-active", target === "settings");
+  topbarSettingsBtn?.setAttribute("aria-pressed", target === "settings" ? "true" : "false");
   if (topbarSubpageTitle) {
     topbarSubpageTitle.textContent = target === "skills" ? "命令与技能" : "设置";
   }
@@ -913,6 +915,10 @@ for (const item of settingsNavItems) {
 }
 
 topbarBackBtn?.addEventListener("click", () => setPage("chat"));
+topbarSettingsBtn?.addEventListener("click", () => {
+  if (currentPage === "settings") setPage("chat");
+  else openSettings();
+});
 
 // ---------------------------------------------------------------------------
 // Welcome, Empty State, Title & Scroll Stickiness
@@ -1179,8 +1185,6 @@ function renderSidebar() {
     activePage: currentPage,
     inspectorOpen,
     inspectorTab,
-    piStatus: lastEngineStatus,
-    theme: currentTheme(),
   });
   renderTopbarTabsBadge();
 }
@@ -2775,20 +2779,6 @@ function initCodexShell() {
         setPage("chat");
         openInspector("files");
       },
-      onOpenSettings: () => {
-        if (currentPage === "settings") setPage("chat");
-        else openSettings();
-      },
-      onCycleTheme: () => {
-        const order = ["auto", "light", "dark"];
-        const next = order[(order.indexOf(currentTheme()) + 1) % order.length];
-        setTheme(next);
-        toast(
-          `外观已切换为${next === "auto" ? "跟随系统" : next === "light" ? "日间" : "夜间"}`,
-          "success",
-          1600
-        );
-      },
       onAddProject: () => pickWorkspaceFolder({ createThread: true }),
       onArchiveProject: (dir) => archiveProjectDir(dir),
       onUnarchiveProject: (dir) => unarchiveProjectDir(dir),
@@ -2815,7 +2805,6 @@ function initCodexShell() {
       onDeleteSession: (session) => deleteSessionFile(session),
       onRefreshSessions: () => refreshSessionDrawer(),
       onEnableSessions: () => enableSessionImport(),
-      onStatusClick: () => refreshModels(),
     });
   }
 
