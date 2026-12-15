@@ -2303,7 +2303,7 @@ function syncSidebarUi() {
   if (chatHistoryBtn) {
     chatHistoryBtn.classList.toggle("is-active", sidebarOpen);
     chatHistoryBtn.setAttribute("aria-pressed", sidebarOpen ? "true" : "false");
-    chatHistoryBtn.title = sidebarOpen ? "收起会话列表" : "展开会话列表";
+    chatHistoryBtn.title = sidebarOpen ? "收起侧边栏" : "展开侧边栏";
   }
 }
 
