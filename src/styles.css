@@ -3200,37 +3200,6 @@ kbd {
   color: var(--ink2);
 }
 
-.composer-phase {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--ink3) 12%, transparent);
-  color: var(--ink3);
-  font-size: 10px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.composer-phase[data-phase="executing"],
-.composer-phase[data-phase="verifying"] {
-  background: color-mix(in oklab, var(--info) 13%, transparent);
-  color: var(--info);
-}
-
-.composer-phase[data-phase="done"] {
-  background: color-mix(in oklab, var(--good) 13%, transparent);
-  color: var(--good);
-}
-
-.composer-phase[data-phase="needs_fix"],
-.composer-phase[data-phase="failed"] {
-  background: color-mix(in oklab, var(--bad) 13%, transparent);
-  color: var(--bad);
-}
-
 .extension-status {
   display: flex;
   align-items: center;

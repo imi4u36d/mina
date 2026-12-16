@@ -261,7 +261,6 @@ const securityModeMenu = document.getElementById("security-mode-menu");
 const securityModeIcon = document.getElementById("security-mode-icon");
 const securityModeLabelEl = document.getElementById("security-mode-label");
 const queueModeLabel = document.getElementById("queue-mode-label");
-const agentPhaseEl = document.getElementById("agent-phase");
 
 const modelPickerBtn = document.getElementById("model-picker-btn");
 const modelPickerMark = document.getElementById("model-picker-mark");
@@ -1010,7 +1009,6 @@ function createTabRecord({
   model,
   thinking,
   securityMode,
-  phase,
   queue,
   suspended,
   lastActiveAt,
@@ -1030,7 +1028,6 @@ function createTabRecord({
     model: model || "",
     thinking: thinking === undefined ? "" : thinking,
     securityMode: normalizeSecurityMode(securityMode || DEFAULT_SECURITY_MODE),
-    phase: phase || "idle",
     suspended: !!suspended,
     lastActiveAt: lastActiveAt || Date.now(),
     interrupted: !!interrupted,
@@ -1179,7 +1176,6 @@ function persistTabs() {
           securityMode: normalizeSecurityMode(tab.securityMode),
           queue: tab.queue,
           interrupted: !!tab.interrupted,
-          phase: tab.phase,
           suspended: !!tab.suspended,
           lastActiveAt: tab.lastActiveAt,
           updatedAt: tab.updatedAt,
@@ -1413,7 +1409,6 @@ function handleBackgroundPiEvent(tabId, record) {
     case "agent_start":
       tab.activeRun = true;
       tab.interrupted = true;
-      tab.phase = "executing";
       tab.status = "streaming";
       tab.subtitle = "";
       break;
@@ -1421,7 +1416,6 @@ function handleBackgroundPiEvent(tabId, record) {
     case "agent_settled":
       tab.activeRun = false;
       tab.interrupted = false;
-      tab.phase = "done";
       tab.status = tab.status === "error" ? "error" : "ok";
       tab.subtitle = "";
       break;
@@ -1742,33 +1736,6 @@ async function collectSubagentResults() {
   typedInput.focus();
   updateSendEnabled();
   toast(`已汇总 ${parts.length} 个子任务结果`, "success", 2400);
-}
-
-const PHASE_LABELS = {
-  idle: "空闲",
-  executing: "执行中",
-  verifying: "验证中",
-  done: "已完成",
-  needs_fix: "需修复",
-  failed: "失败",
-};
-
-function setTabPhase(phase) {
-  const tab = activeTab();
-  if (!tab) return;
-  tab.phase = phase || "idle";
-  persistTabs();
-  renderPhase();
-}
-
-function renderPhase() {
-  const phase = activeTab()?.phase || "idle";
-  if (agentPhaseEl) {
-    agentPhaseEl.textContent = PHASE_LABELS[phase] || phase;
-    agentPhaseEl.dataset.phase = phase;
-    agentPhaseEl.classList.toggle("hidden", phase === "idle");
-  }
-  updateComposerBannerVisibility();
 }
 
 async function openSessionFromSidebar(session, { inNewTab = false } = {}) {
@@ -2611,7 +2578,6 @@ async function setWorkspaceDir(newDir, { restart = true, silent = false } = {}) 
       tab.titleFallback = "";
       tab.status = "idle";
       tab.subtitle = "";
-      tab.phase = "idle";
     }
     savePiSettings();
     persistTabs();
@@ -3118,7 +3084,6 @@ async function resetActiveTabToCleanSession(nextCwd = null) {
   tab.activeRun = false;
   tab.status = "idle";
   tab.subtitle = "";
-  tab.phase = "idle";
   tab.suspended = false;
   tab.suspending = false;
   tab.queue = { steering: [], followUp: [] };
@@ -3470,12 +3435,7 @@ function updateSendEnabled() {
 function updateComposerBannerVisibility() {
   const hasExt = extensionStatusEl && !extensionStatusEl.classList.contains("hidden");
   const hasQueue = queueStrip && !queueStrip.classList.contains("hidden");
-  const phase = activeTab()?.phase || "idle";
-  const hasPhase = phase !== "idle";
-  setCollapsibleOpen(
-    composerBannerCollapse,
-    Boolean(hasExt || hasQueue || hasPhase)
-  );
+  setCollapsibleOpen(composerBannerCollapse, Boolean(hasExt || hasQueue));
 }
 
 let securityModeMenuOpen = false;
@@ -3572,7 +3532,6 @@ function updateComposerControls() {
   attachments.setEnabled(true);
   renderPiStats();
   updateSecurityModeControl();
-  renderPhase();
   updateSendEnabled();
 }
 
@@ -5382,8 +5341,6 @@ async function sendPi() {
     if (!ok) return;
   }
  
-  setTabPhase("executing");
- 
   const protocolImages = images.map((image) => ({
     type: "image",
     data: image.data,
@@ -5479,7 +5436,6 @@ async function sendPi() {
     }
   } catch (error) {
     addAssistantError(errorText(error));
-    setTabPhase("failed");
     finishPiRun(false);
   }
 }
@@ -5535,7 +5491,6 @@ function finishPiRun(aborted = false) {
   scheduleGitRefresh();
   if (historyOpen) refreshSessionDrawer();
   if (aborted) {
-    setTabPhase("idle");
     toast("已停止生成", "info", 1800);
   }
   if (pendingBackendReload && !pi.connecting) {
@@ -5801,7 +5756,6 @@ function handlePiEvent(record) {
       piRun.active = true;
       if (activeTab()) {
         activeTab().interrupted = true;
-        setTabPhase("executing");
         persistTabs();
       }
       break;
@@ -5879,7 +5833,6 @@ function handlePiEvent(record) {
     case "agent_settled":
       if (activeTab()) {
         activeTab().interrupted = false;
-        if (!record.aborted) setTabPhase("verifying");
         persistTabs();
       }
       if (piRun.active || streaming) finishPiRun(!!record.aborted);
@@ -5889,19 +5842,15 @@ function handlePiEvent(record) {
           const tab = activeTab();
           if (!tab) return;
           if (record.aborted) {
-            setTabPhase("idle");
             return;
           }
           if (!Array.isArray(results) || !results.length) {
-            setTabPhase("done");
             return;
           }
           const failed = results.filter((result) => result.status !== "passed");
           if (!failed.length) {
-            setTabPhase("done");
             return;
           }
-          setTabPhase("needs_fix");
           if (securityCenter?.getChecks?.().doneGate) {
             setPiRunStatus(
               `验证未通过：${failed.map((result) => result.name).join("、")}`,
