@@ -100,7 +100,7 @@
 }
 
 .codex-section-title {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--ink3);
@@ -160,7 +160,7 @@
   border-radius: 7px;
   background: var(--canvas);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 12.5px;
   outline: none;
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
@@ -225,7 +225,7 @@
   border-radius: 7px;
   background: transparent;
   color: var(--ink2);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 550;
   text-align: left;
   cursor: pointer;
@@ -262,10 +262,6 @@
   justify-content: center;
   flex: none;
   color: var(--ink3);
-}
-
-.codex-project-group.is-current .codex-project-icon {
-  color: var(--accent);
 }
 
 .codex-project-name {
@@ -337,7 +333,7 @@
   border-radius: 7px;
   background: transparent;
   color: var(--ink2);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
   text-align: left;
   cursor: pointer;
@@ -424,7 +420,7 @@
   border-radius: 5px;
   background: var(--canvas);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13px;
   outline: none;
 }
 
@@ -434,13 +430,13 @@
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 500;
 }
 
 .codex-thread-time {
   flex: none;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--ink3);
   transition: opacity 110ms ease;
 }
@@ -509,7 +505,7 @@
   border-radius: 5px;
   background: transparent;
   color: var(--ink3);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -520,14 +516,14 @@
 
 .codex-project-empty {
   padding: 4px 8px 6px 28px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink3);
 }
 
 .codex-tree-empty {
   padding: 28px 12px;
   text-align: center;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink3);
 }
 
@@ -548,7 +544,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--ink2);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
@@ -1589,7 +1585,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--ink3);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   transition: border-color 130ms ease, color 130ms ease, background-color 130ms ease;
 }
@@ -1610,7 +1606,7 @@
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--canvas);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink2);
 }
 
@@ -1624,7 +1620,7 @@
   border-radius: 6px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
   cursor: pointer;
 }
@@ -1635,7 +1631,7 @@
 
 .codex-archived-label {
   padding: 2px 8px 4px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--ink3);
 }
@@ -1659,7 +1655,7 @@
 }
 
 .codex-archived-name {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--ink);
   overflow: hidden;
@@ -1668,7 +1664,7 @@
 }
 
 .codex-archived-sub {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink3);
   overflow: hidden;
   text-overflow: ellipsis;
