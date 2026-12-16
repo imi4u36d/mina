@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- The bundle folder and executable stay ASCII (MINA.app), so scripts and
+       paths never need quoting; the Dock, menu bar and About box read this. -->
+  <key>CFBundleDisplayName</key>
+  <string>米娜</string>
+</dict>
+</plist>

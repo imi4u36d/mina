@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>米娜</title>
+  </head>
+  <body>
+    <div id="root">
+      <div style="height:100vh;display:flex;align-items:center;justify-content:center;font:12px -apple-system,BlinkMacSystemFont,sans-serif;color:#8a8a8a">
+        正在加载界面…
+      </div>
+    </div>
+    <script>
+      (function () {
+        function show(message) {
+          var root = document.getElementById("root");
+          if (!root) return;
+          root.innerHTML =
+            '<pre style="white-space:pre-wrap;padding:24px;font:11px/1.6 ui-monospace,Menlo,monospace;color:#b91c1c;background:#fff8f7;height:100vh;margin:0;overflow:auto">界面启动失败\n\n' +
+            String(message).replace(/&/g, "&amp;").replace(/</g, "&lt;") +
+            "</pre>";
+        }
+        window.addEventListener("error", function (event) {
+          var detail = (event.message || "script error") + "\n" + (event.filename || "") + ":" + (event.lineno || 0);
+          if (event.error && event.error.stack) detail += "\n\n" + event.error.stack;
+          show(detail);
+          try {
+            window.__TAURI_INTERNALS__ &&
+              window.__TAURI_INTERNALS__.invoke("log_js", { message: "error: " + detail });
+          } catch (e) {}
+        });
+        window.addEventListener("unhandledrejection", function (event) {
+          var reason = event.reason;
+          var detail = (reason && (reason.stack || reason.message)) || String(reason);
+          // Only before the UI exists is a rejection a boot failure. After that it
+          // is one call site that forgot a catch: report it, keep the app alive.
+          if (!window.__minaMounted) show(detail);
+          try {
+            window.__TAURI_INTERNALS__ &&
+              window.__TAURI_INTERNALS__.invoke("log_js", { message: "rejection: " + detail });
+          } catch (e) {}
+        });
+        ["error", "warn"].forEach(function (level) {
+          var original = console[level];
+          console[level] = function () {
+            var text = Array.prototype.map
+              .call(arguments, function (value) {
+                try {
+                  return typeof value === "string" ? value : JSON.stringify(value);
+                } catch (e) {
+                  return String(value);
+                }
+              })
+              .join(" ");
+            try {
+              window.__TAURI_INTERNALS__ &&
+                window.__TAURI_INTERNALS__.invoke("log_js", { message: level + ": " + text });
+            } catch (e) {}
+            return original.apply(console, arguments);
+          };
+        });
+        window.__minaBooted = true;
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

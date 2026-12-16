@@ -1,154 +1,166 @@
-[![CI](https://github.com/imi4u36d/mina/actions/workflows/ci.yml/badge.svg)](https://github.com/imi4u36d/mina/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<img src="src-tauri/icons/128x128.png" width="88" align="right" alt="米娜" />
 
-<img src="src-tauri/icons/128x128.png" width="88" align="right" alt="mina" />
+# MINA
 
-# mina
+**MINA 是一个由模型提供商驱动的桌面对话 Agent。** 在设置里连接云端模型，或连接独立运行的
+本机 MIMI / Ollama / LM Studio，即可在同一个窗口里完成流式对话、图片/视频生成与语音回复。
+MINA 自己只负责对话与配置，不启动、停止或管理任何本地推理引擎。
 
-一个内置 Pi Agent 的桌面 AI 客户端（Tauri + Web 前端）。开箱即用内置 `pi` 引擎，手动添加 OpenAI 兼容模型端点，获得工具调用、多会话与本地优先的工程工作流。
+简体中文 | [English](README.en.md)
 
-## 功能
+## 核心能力
 
-- 内置 Pi Agent 引擎：应用内打包独立 `pi` 二进制，无需本机额外安装 Node.js 或 `pi` CLI；通过 `pi --mode rpc` 子进程对话，支持流式文本、思考过程、工具调用/结果卡片、重试与压缩状态
-- 手动模型配置：不内置默认端点；在设置 → 模型 中添加 OpenAI 兼容服务，点击同步后才写入 `~/.pi/agent/models.json`，不自动导入本机发现的服务
-- 流式对话与 Markdown 渲染（代码块、列表、表格等），支持日夜间模式（自动跟随系统 / 手动切换）
-- 多会话标签页：每个会话独立运行一个 pi 进程，后台继续流式生成；支持切换、重命名、休眠与关闭，标签列表在重启后保留
-- 会话面板：最近会话列表与搜索、切换、重命名、从消息分叉、复制分支、手动压缩、导出 HTML
-- 会话统计：上下文用量、输入/输出 token、费用、自动压缩与自动重试开关
-- pi 模型与思考级别切换，模型选择器、设置页与聊天栏同步；上下文用量快捷键
-- 流式引导/跟进：运行中继续输入可加入 steer 或 follow-up 队列，显示队列，停止时自动把队列消息放回输入框
-- 图片附件：选择、拖拽或粘贴图片，随 prompt 发送并在用户消息中回显
-- 工具卡片：edit 差异视图、write 文件预览、bash/read 输出，错误与耗时展示
-- 扩展 UI：confirm / select / input / editor 对话框，以及通知
-- 斜杠命令面板：自动加载 pi 的 skills、prompt templates 与扩展命令，支持键盘选择
-- 权限与审计：每个会话独立选择只读 / 标准 / 自动编辑 / 全自动运行模式（输入栏切换，不在全局设置中），确定性策略、逐工具确认、敏感路径保护与本机审计日志
-- 检查点与回滚：发送前用独立影子 Git 仓库快照工作区，支持整轮恢复、单文件差异与逐块反向回退，不污染用户 Git index
-- 验证闭环：`.mina/checks.json` 配置测试 / 类型检查 / Lint，检查器展示结果、耗时与失败输出，可作为完成门禁
-- 阶段条：底部显示执行中/验证中/已完成/需修复
-- 快速打开与搜索：⌘P 模糊打开文件、⌘⇧F 全文搜索、`@` 引用路径，输入框与文件树联动
-- 项目上下文：编辑 AGENTS.md、CLAUDE.md 与 Pi 系统提示，查看 token 估算，保存后下一轮生效
-- Git 交付：按文件选择性提交、查看分支并切换分支、显式确认后推送；提交不会带入未勾选的文件
-- 隔离 worktree 与子代理：命令面板可把输入框任务交给独立 worktree 的子代理，完成后汇总结果，避免并行修改互相覆盖
-- 技能与命令：统一在设置的「命令与技能」中查看，并可直接填入对话使用
-- 预算与诊断：会话费用上限确认、复制脱敏诊断信息、打开应用数据目录、检查 GitHub 最新 Release
-- Enter 发送 / ⌘Enter 换行；⌘K 命令面板、⌘P 快速打开、⌘⇧F 搜索、⌘⇧S 会话面板、⌘N 新建会话
+### 模型提供商
 
-## 开发运行
+「设置 → 模型提供商」是 MINA 的唯一模型接入入口，可同时保存并切换多个服务：
 
-```bash
-npm install
-npm run fetch:pi   # 下载对应平台的内置 pi 二进制到 src-tauri/resources/pi/
-npm run build:js   # 用 esbuild 打包前端（含 marked/dompurify）
-npm run tauri dev
-```
+- 支持 **OpenAI 兼容**与 **Anthropic Messages** 两种协议。
+- 内置 **本机 MIMI**、OpenAI、Anthropic、DeepSeek、OpenRouter、Gemini、Ollama、
+  LM Studio、硅基流动与自定义模板。
+- **本机 MIMI** 默认连接 `http://127.0.0.1:9000/v1`，用于对话界面所连接的、你自己单独
+  运行起来的 mimi 服务；MINA 只发 HTTP 请求，不会启动、停止或托管它。
+- 可填写 Base URL、API Key、额外请求头，并控制是否发送扩展采样参数；可启用、停用或
+  删除提供商。
+- 支持测试连接、从 `/models` 拉取模型列表、手动新增和编辑模型。
+- 每个模型可配置对话、视觉、工具调用、推理、语音、音频、生图、视频等能力，以及上下文
+  窗口和最大输出。
+- 可设置 **对话 / 语音 / 图像 / 视频** 四类全局默认角色，分别决定新对话、语音回复与
+  朗读、形象照/生图、视频生成优先使用哪个提供商模型。
 
-`npm run tauri dev` 会先启动零缓存静态服务器（`scripts/dev-server.mjs`），再拉起 Tauri；前端改动重新打包后刷新窗口即可。提交前本地验证：
+### 对话页体验
 
-```bash
-npm test                                                         # 前端纯逻辑单测
-npm run build:js:prod                                            # esbuild 生产打包
-cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
-./scripts/check-version.sh                                       # 清单版本与 VERSION 一致
-```
+- 流式输出、思考块、Markdown 与代码块；支持图片输入（最多 4 张）及截图粘贴。
+- 输入框底部一体化选择模型与思考等级；支持每轮生成参数和身份切换。
+- 对话历史收在对话页：搜索、置顶、重命名、删除；首轮对话后自动生成简短标题。
+- 会话可归属到工作区，用于整理不同项目或主题的对话。
+- 语音回复模式会把最终正文按句合成为语音并连续播放；每条回复也可单独朗读或停止。
+- 模型可通过工具调用生成图片、视频与语音；这些生成能力全部走当前配置的提供商模型，
+  结果直接出现在对话里。
 
-开发规范、架构规矩与提交要求见 [CONTRIBUTING.md](CONTRIBUTING.md)；AI 助手与自动化代理的额外约束见 [AGENTS.md](AGENTS.md)。
+### 身份与声音
 
-## 构建打包
+- 内置默认身份 **米娜娘**（`mina-official`）与同名默认声音，首次启动即选中，且不可删除。
+- 可编辑、复制、恢复默认，也可创建自己的自定义身份与音色。
+- 身份可配置 System Prompt、思考覆盖和采样参数；支持为角色保存参考形象照、固定形象
+  seed，并通过配置的图像提供商生成定妆照。
+- 音色描述会作为语音提供商 TTS 的指令或参数；设置页可直接试听，语音回复、朗读和
+  `generate_speech` 共用默认音色。
 
-```bash
-npm run fetch:pi
-npm run build:js:prod   # 生产压缩 + sourcemap
-npm run tauri build
-```
+### 设置
 
-产物在 `src-tauri/target/release/bundle/`。
+设置页只保留与 Provider-backed Agent 相关的六个分区：
 
-## 架构
+- **模型提供商**：服务连接、模型能力与四类全局默认角色。
+- **通用**：日间/夜间、界面字号、主题色，以及登录项和菜单栏图标等偏好。
+- **对话**：温度、Top P、Top K、Min P、惩罚项、最大输出、思考等级与系统提示。
+- **语音**：音色预设、描述、试听和默认音色。
+- **身份预设**：默认身份、内置与自定义身份、形象档案。
+- **关于**：版本、支持目录与运行环境信息。
 
-- `scripts/fetch-pi.mjs`：从 `earendil-works/pi` GitHub Releases 下载并校验当前平台独立 `pi` 二进制及资源到 `src-tauri/resources/pi/`
-- `src-tauri/src/lib.rs`：Rust 后端命令注册与生命周期管理
-- `src-tauri/src/pi.rs`：内置 pi RPC 子进程管理。解析随包打包的 `pi` 二进制，维护 JSONL 命令/响应关联，转发会话事件，并在窗口关闭时优雅停止进程
-  - `pi_info` / `pi_start` / `pi_stop` / `pi_stop_all` / `pi_status`
-  - `pi_request`（关联 id 的命令请求）/ `pi_write`（扩展 UI 回复）
-- `src-tauri/src/pi_models.rs`：并发探测配置的 OpenAI 兼容端点，将可用模型安全合并到 `~/.pi/agent/models.json`（保留用户手动配置的条目）
-  - `sync_pi_backends`
-- `src-tauri/src/pi_sessions.rs`：扫描 pi 会话目录，返回最近会话摘要（名称、cwd、首条用户消息、消息数、更新时间）
-- `src-tauri/src/policy.rs`：规则、项目信任与 JSONL 审计；运行模式按会话通过 `MINA_POLICY_MODE` 传给 guard 扩展
-- `src-tauri/src/checkpoint.rs`：应用数据目录下的影子 Git 仓库，逐轮快照、恢复与差异
-- `src-tauri/src/checks.rs`：读取 `.mina/checks.json`、自动探测项目命令、带超时执行并返回结果
-- `src-tauri/src/search.rs`：尊重 `.gitignore` 的文件列表与全文搜索，供 ⌘P / ⌘⇧F 使用
-- `src-tauri/src/git_ops.rs`：选择性 stage / commit、分支列表与切换，全部参数数组调用
-- `src-tauri/src/rules.rs`：读取/保存 AGENTS.md、CLAUDE.md 与 Pi 系统提示
-- `src-tauri/src/release.rs`：检查 GitHub 最新 Release，不自动安装
-- `src-tauri/src/worktree.rs`：在应用数据目录创建隔离 Git worktree，供并行会话使用
-- `src-tauri/resources/extensions/mina-guard.ts`：随包分发的 Pi 扩展，在 `tool_call` 执行前按策略拦截或确认
-- `src/main.js`：前端源码（ESM，import marked/dompurify），由 esbuild 打包成 `src/main.bundle.js` 供页面加载
-- `src/pi-attachments.js` / `src/pi-diff.js` / `src/pi-command-palette.js`：附件、diff 与斜杠命令面板模块
-- `src/pi-tabs.js` / `src/pi-tabs.css`：会话标签栏（选择、关闭、新建、内联重命名）
-- `src/security-center.js` / `src/checks-panel.js` / `src/checkpoints-panel.js`：安全、验证与检查点 UI
-- `src/quick-open.js` / `src/git-commit.js`：快速打开、全文搜索与选择性提交对话框
-- `src/unified-diff.js` / `src/hunk-review.js`：解析检查点 diff、勾选 hunk 并反向应用补丁
-- `src/project-rules.js`：项目上下文编辑与 token 估算
-- `src/`：HTML/CSS + 打包后的 JS，通过 `window.__TAURI__` 调用后端命令、监听事件
+默认主题色是米娜紫罗兰 `#7c3aed`；`⌘K` 打开命令面板，`⌘1` 返回对话，`⌘N` 新建对话，
+`⌘,` 打开设置。
 
-## 模型配置
+## 产品边界
 
-首次使用不绑定任何工作目录，也不预置模型。打开设置 → **模型**，手动填写名称与 Base URL（可选 API Key），添加后点击 **重新同步**。mina 只探测你添加的端点，不会自动把本机发现的服务加入列表。
+MINA 的职责是**作为对话 Agent 连接模型提供商**，因此以下能力不属于 MINA：
 
-## Pi Agent
+- 不启动、停止、安装、更新或管理任何本地推理引擎；
+- 不提供模型下载中心、权重管理、共享权重或本地模型目录管理；
+- 不提供概览、画廊、日志页；
+- 不在 MINA 内部托管本机网关或控制接口，也不提供随应用发布的本地 API、CLI 或 MCP。
 
-mina 启动时不会预先拉起 Pi Agent；只有恢复已有会话、打开会话或首次发送消息时才按需启动内置 pi 进程，并复用 `~/.pi/agent/` 下的认证、扩展、技能与历史会话。
+要使用本机模型，请独立运行 MIMI、Ollama 或 LM Studio，再在 MINA 的「模型提供商」里
+添加对应模板。以 MIMI 为例：先启动 mimi，使其监听 `http://127.0.0.1:9000/v1`，然后在
+MINA 选择「本机 MIMI」模板并测试连接。对话、语音、图像和视频请求都走同一个 MIMI
+网关地址，由 MIMI 自己按模型能力准备对应的辅助引擎。关闭 mimi 后，MINA 的该提供商连接也会失败。
 
-1. 工作目录由顶部项目选择器设置，左侧边栏按工作区展示项目与会话结构，右侧检查器的「文件」页签显示当前工作目录的文件浏览器；首次使用和顶部「新建会话」不绑定目录，发送时会直接弹出目录选择器，选好后再发送。
-2. 模型与思考级别在输入栏切换；首次使用不预置模型端点，需要时在设置 → 模型 中手动添加。
-3. 「启动时恢复上次会话」在设置 → 通用中；「新建会话」会开启空白会话。
-4. 顶部标签栏的 `+` 新建一个独立会话；每个会话对应独立的 pi 进程，后台会话继续运行，切换时恢复该会话的历史。后台空闲会话默认在 10 分钟后休眠，切回时自动恢复；也可在命令面板手动休眠。双击标签可重命名，`×` 关闭。
-5. 顶部工具栏的会话按钮（或 ⌘⇧S）打开会话面板：搜索/切换最近会话、重命名、从用户消息分叉、复制分支、压缩上下文、导出 HTML，并查看 token/费用/上下文统计。
-6. 运行中继续输入并回车会按「引导 / 跟进」模式排队；停止按钮会先清空队列并把消息放回输入框。⌘K 打开命令面板，直接调用 pi 的 skills/命令或切换模型。
-7. 图片可用回形针、拖拽或粘贴加入，支持随消息发送。
-
-pi 在本机拥有文件与命令工具权限。只有可信目录才建议开启「信任项目资源」（`--approve`，加载项目级 AGENTS.md、扩展与技能）。不开启时 pi 在 RPC 模式下会跳过未信任的项目资源。
-
-## 安全模型
-
-- 权限判断由本地确定性策略完成，不让模型决定是否放行。
-- `mina-guard` 在 Pi 的 `tool_call` 阶段拦截：每个会话独立选择只读 / 标准 / 自动编辑 / 全自动运行模式（输入栏切换，仅当前会话生效）；只读模式拒绝写入/命令，敏感路径直接拒绝，高风险命令要求显式授权。
-- 授权选项为「允许一次 / 本会话允许 / 始终允许 / 拒绝」，始终允许会写入项目策略。
-- 审计日志保存在应用数据目录的 `audit.jsonl`，可在设置 → 安全中查看、刷新或清空。
-- 审批减少误操作，但不是 OS 级沙箱。对不可信仓库仍建议使用容器/虚拟机，并保持只读模式。
-- 检查点使用独立影子 Git 仓库，不会执行 `git stash`、`reset` 或修改你的 index；`.env`、`.ssh`、密钥等默认排除在快照之外。
-- 策略与审计文件在 Unix 上以 `0600` 权限写入，避免同机其他用户读取。
-
-## 项目检查配置
-
-在仓库根目录创建 `.mina/checks.json`：
-
-```json
-{
-  "version": 1,
-  "checks": [
-    { "id": "test", "name": "测试", "command": "npm test", "timeoutMs": 300000 },
-    { "id": "typecheck", "name": "类型检查", "command": "npm run typecheck", "timeoutMs": 120000 }
-  ],
-  "autoRun": ["typecheck"],
-  "doneGate": true
-}
-```
-
-未配置时，检查器会从 `package.json`、`Cargo.toml`、`pyproject.toml`、`go.mod` 自动探测候选命令。
+旧版本内部遗留的引擎、下载、概览、画廊、日志、网关或 CLI 相关模块如果仍存在于源码中，
+仅用于迁移期间的代码兼容，不再注册为界面、Tauri 命令或对外产品能力。
 
 ## 官方形象
 
 <img src="docs/assets/mascot/mina-chibi.jpg" width="120" align="right" alt="米娜娘" />
 
-**米娜娘（MINA）** 是 mina 的官方紫罗兰星芒猫娘（默认主题色 `#7c3aed`）：月光白渐变薰衣草紫长发配四角星芒发卡 ✦，掌管影子 Git 检查点回滚、`mina-guard` 安全策略与 `.mina/checks.json` 验证闭环。
+**米娜娘（MINA）** 是 MINA 对话 Agent 的官方看板猫娘：月光白渐变薰衣草紫长发、左刘海
+四角星芒发卡、紫罗兰女仆裙与星芒吊坠。她温柔俏皮，也会认真对接配置好的模型提供商；
+知道 MINA 只连接云端或独立运行的本机 mimi，不管理本地引擎。
 
-完整设定集、角色三视图、四宫格表情、色板规范与初代橙色图标存档见 [docs/mascot.md](docs/mascot.md)。
+默认身份与默认声音均为内置 `mina-official`，初始即选中且不可删除；主视觉概念图会作为
+默认形象照并参与相似形象生成。完整设定、三视图、声音指令与 System Prompt 见
+[docs/mascot.md](docs/mascot.md)。
 
 <br clear="right" />
 
-## License
+## 系统要求
 
-[MIT](LICENSE)
+| | |
+| --- | --- |
+| 芯片 | Apple Silicon（M 系列） |
+| 系统 | macOS 12.0 或更高 |
+| 模型服务 | 至少配置一个可访问的模型提供商；使用「本机 MIMI」时需另行启动 mimi |
+
+MINA 不附带推理引擎，也不在本地保存或下载模型权重。使用云端服务时，对话内容会按提供商
+配置发送到该服务；使用本机 MIMI、Ollama 或 LM Studio 时，请求发往你配置的本机地址。
+
+## 构建与安装
+
+仓库不预设公开下载链接，可从源码构建：
+
+```bash
+npm install
+make dev       # Tauri 开发窗口
+make app       # 生成 release .app，位于 src-tauri/target/release/bundle/macos/MINA.app
+make install   # 构建并安装到 /Applications/MINA.app
+```
+
+本地构建使用 ad-hoc 签名，未经过 Apple 公证。首次打开若被 Gatekeeper 拦截，可在 Finder
+中右键 `MINA.app` →「打开」，或前往「系统设置 → 隐私与安全性」选择「仍要打开」。
+
+## 快速开始
+
+### 连接云端模型
+
+1. 打开「设置 → 模型提供商」，点击「添加提供商」并选择 OpenAI、Anthropic、DeepSeek、
+   OpenRouter、Gemini 或硅基流动等模板。
+2. 填入 Base URL 与 API Key，保存提供商，然后测试连接或点击「拉取模型」。
+3. 在「全局默认角色」中把某个模型设为对话默认模型；也可以回到对话页在输入框底部选择。
+
+### 连接独立运行的本机 MIMI
+
+1. 在 MINA 之外单独启动 mimi，确保其网关监听在 `http://127.0.0.1:9000/v1`。
+2. 在 MINA 打开「设置 → 模型提供商」，选择「本机 MIMI」模板；该模板默认不需要 API Key。
+3. 保存后测试连接并拉取模型，把所需模型设为对话默认或直接在对话页选择。
+
+MINA 不会替用户启动或停止 mimi。若 mimi 没有运行，连接测试会失败；先启动 mimi 再重试。
+Ollama 与 LM Studio 同理：先独立启动服务，再在 MINA 配置对应模板。
+
+## 数据与隐私
+
+| 内容 | 位置 |
+| --- | --- |
+| 设置、会话历史、工作区、身份与音色 | `~/Library/Application Support/MINA` |
+| 模型提供商配置与 API Key | `.../MINA/providers.json`（原子写，权限 `0600`） |
+| 米娜娘默认形象照 | `.../MINA/identity-images/mina-key-visual.jpg` |
+| 生成的图片 / 视频 / 语音 | `.../MINA/images`、`.../MINA/videos`、`.../MINA/audio` |
+| 粘贴与参考图片 | `.../MINA/pasted-images`、`.../MINA/identity-images` |
+
+API Key 由 Rust 后端保存，界面快照只返回是否已配置及脱敏提示，不回传明文。编辑提供商时
+留空会保持现有密钥，只有显式开启「清除已存密钥」才会删除。日志与错误消息同样不得包含
+完整密钥。
+
+## 开发
+
+```bash
+npm install
+npm run build
+cd src-tauri && cargo test
+```
+
+应用层是 Tauri 2：`src/` 是 React + TypeScript + Tailwind 界面，`src-tauri/` 是 Rust
+核心（提供商、对话、身份、声音、媒体生成、工作区与设置持久化）。目录、数据流与安全边界
+见 [docs/architecture.md](docs/architecture.md)，提供商与角色配置见
+[docs/model-settings.md](docs/model-settings.md)，发版流程见 [docs/release.md](docs/release.md)。
+
+## 许可
+
+[MIT](LICENSE) © 2026 wangzhuo

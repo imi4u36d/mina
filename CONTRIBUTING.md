@@ -1,123 +1,123 @@
 # 贡献指南
 
-mina 把内置 Pi Agent、桌面会话、权限审批、检查点回滚与验证闭环收进一个窗口。
-它的价值不在功能数量，而在**把 agent 的文件与命令能力约束在可控制、可恢复、
-可验证的边界内**——所以这里最重要的规矩都跟“别绕过这些边界”有关。
+**简体中文** | [English](CONTRIBUTING.en.md)
+
+MINA 是一个 **Provider-backed 桌面对话 Agent**：模型推理来自由用户配置的模型提供商，
+MINA 自身负责提供商连接、对话、身份、声音、生成工具与本地数据。项目基于 Tauri 2 与
+Rust，最重要的约束是让协议差异和密钥留在 Rust 核心，不把本地引擎管理或前端直连模型
+服务的逻辑带回产品。
 
 ## 环境
 
 | 需要 | 版本 |
 | --- | --- |
-| macOS | 12.0+（Tauri 2 桌面端；需 Xcode Command Line Tools） |
-| Node.js | 22（`npm` 随附，与 CI 一致） |
-| Rust | stable（`rustup` 安装；需要 `rustfmt` 与 `clippy`） |
+| macOS | 12.0+ |
+| Xcode Command Line Tools | 编译视频封装 sidecar 时需要 `swiftc` |
+| Node.js | 24（`npm` 随附） |
+| Rust | stable（`rustup` 安装；`cargo` 需要在 PATH 里） |
 
 首次拉取后：
 
 ```bash
 npm install
-npm run fetch:pi   # 下载当前平台内置 pi 二进制到 src-tauri/resources/pi/
 ```
 
 ## 本地验证（提交前请全过）
 
 ```bash
-npm test                                                         # 前端纯逻辑单测（node --test）
-npm run build:js:prod                                            # esbuild 生产打包
-cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
-./scripts/check-version.sh                                       # 清单版本一致
+npm run build                                   # tsc --noEmit + vite build
+cd src-tauri && cargo test                      # Rust 单元测试
+./scripts/check-version.sh                      # 版本清单一致
+make app                                        # 构建 release .app
 ```
 
-`npm run tauri dev` 构建前端并通过零缓存静态服务器打开 Tauri 开发窗口；
-`npm run dev:web` 只起前端静态服务；`npm run build:js` 生成未压缩 bundle。
+也可以在根目录运行 `make test` 执行前端构建与 Rust 单元测试；`make dev` 打开 Tauri
+开发窗口，前端热更新、Rust 增量编译。
 
 ## 架构规矩（评审会直接打回的那种）
 
-1. **权限由确定性策略决定，不交给模型。** 权限模式、规则、敏感路径保护与审计
-   在 `src-tauri/src/policy.rs` 与随包的 `mina-guard.ts` 共享；新增工具或命令
-   风险规则时两边同步并配用例，不允许在别处写第二套判断。
-2. **pi 子进程集中管理。** 内置二进制的解析、RPC 请求关联、事件转发与优雅停止
-   只在 `src-tauri/src/pi.rs`；页面和其他模块不直接 spawn `pi`，只走
-   `pi_start` / `pi_request` / `pi_write` 等命令。
-3. **前端只走 Tauri 桥。** 页面通过 `window.__TAURI__` 的 `invoke` 与事件读写
-   状态，不直接访问文件系统、不发任意 HTTP 请求；文件、Git、搜索、检查等操作
-   走 Rust 命令。外部命令用参数数组调用，不拼 shell 字符串（见 `git_ops.rs`）。
-   界面只加载打包资源，不引入远程脚本或内联脚本。
-4. **Rust 核心不依赖界面。** 策略、检查点、检查执行、搜索、Git 等逻辑要能在
-   `cargo test` 里无窗口运行；窗口生命周期与事件转发留在 `lib.rs` / `pi.rs`。
-5. **写盘、删除与推送必须确认。** 文件工具的路径围栏在 `policy.rs`；删除、敏感
-   路径、`git push` 等不可逆动作显式确认。选择性提交不得带入未勾选的文件。
-6. **检查点只动影子仓库。** `checkpoint.rs` 在应用数据目录维护独立 Git 仓库；
-   禁止用 `git stash` / `reset` / 修改用户 index 的方式做快照。`.env`、`.ssh`、
-   密钥等默认排除规则不可弱化。
-7. **`.mina/checks.json` 是稳定契约。** 保持 `version` / `checks` / `autoRun` /
-   `doneGate` 字段语义；命令按 `timeoutMs` 执行并返回结果、耗时与失败输出。
-   自动探测只作为未配置时的降级，不覆盖显式配置。
-8. **安全边界不是可选功能。** 只读模式、审批选项（允许一次 / 本会话 / 始终 /
-   拒绝）、敏感路径保护、审计日志与 Unix 上的 `0600` 权限不得绕过；审计只追加，
-   不静默丢历史。
-9. **路径与配置有单一来源。** 应用数据目录、项目目录、pi 资源目录从既有解析
-   函数/命令取，不在新模块里硬编码 `~/...`。模型配置只合并用户手动添加的端点，
-   不自动导入本机发现的服务。
-10. **前端产物由 esbuild 打包。** 修改 `src/*.js`、CSS 与 HTML 源文件，不直接
-    编辑被 gitignore 的 `src/main.bundle.js`；`marked` / `dompurify` 从依赖 import
-    打包，不走 CDN。
+1. **Rust 核心不依赖界面。** 提供商协议、对话循环、身份、音色、媒体生成、工作区与持久化
+   都要能在 `cargo test` 里无窗口运行；窗口、菜单与命令注册留在 `lib.rs` / `commands.rs`。
+2. **前端只走 Tauri 桥。** 页面通过 `src/lib/api.ts` 的 `invoke` 与事件读写状态，不直接
+   请求外部模型 API，不读取或保存 API Key，也不绕过 store 改共享状态。
+3. **提供商差异只留在 `providers.rs`。** OpenAI 兼容与 Anthropic Messages 的鉴权头、
+   URL 拼接、请求体、流式事件、工具调用和错误转换由 Rust 统一处理；页面只消费
+   `ProviderView`、模型能力与标准化错误，不要在组件里复制协议分支。
+4. **模板和预设保持声明式。** 「本机 MIMI」、OpenAI、Anthropic、DeepSeek、OpenRouter、
+   Gemini、Ollama、LM Studio、硅基流动与自定义模板在提供商层维护默认协议与 Base URL，
+   不要把服务名散落成页面里的 `if`。
+5. **密钥不进入界面快照、日志或错误提示。** 前端只能得到 `hasApiKey` 与脱敏
+   `apiKeyHint`；保存后不得把明文密钥回传给 webview。草稿留空保持旧密钥，显式清除才删除。
+   调试输出与诊断日志必须先脱敏。
+6. **生成工具必须走提供商能力。** `generate_images`、`generate_speech`、视频生成和
+   形象照都由已配置提供商及其模型能力/全局默认角色解析模型；没有匹配能力时给出清晰的
+   配置引导，不要偷偷启动本地引擎或下载模型。
+7. **「本机 MIMI」只是外部 HTTP 提供商。** MINA 只按用户配置的 Base URL
+   （默认 `http://127.0.0.1:9000/v1`）发请求，不启动、停止或托管 mimi，也不在本机监听
+   新端口。
+8. **保持纯 Agent 边界。** 不要重新引入本地引擎启停、模型下载/管理、概览、画廊、日志页、
+   本机网关、控制接口或 CLI/MCP。仓库中仍存在的旧内部模块不得注册为新的界面、Tauri 命令
+   或外部契约；如清理旧代码，保持改动聚焦并补测试。
+9. **未知能力降级，不失败。** 提供商返回未知 capability 或模型字段时仍应读取成功；界面
+   只关闭对应入口，不让整个设置页或聊天页崩溃。
+10. **路径只有一份。** 支持目录、媒体目录、提供商配置、会话和临时附件路径从 `paths.rs`
+    及其所属存储模块取得，不在组件里拼绝对路径。
+11. **删除必须确认。** 删除提供商、身份、音色、工作区或会话要给出明确确认与影响说明；
+    涉及密钥时说明会一并移除。
+
+## 品牌与默认预设
+
+- 产品名统一为 `MINA`，中文名「米娜」；官方角色为「米娜娘」，内置 id 为 `mina-official`。
+- 默认主题色是紫罗兰 `#7c3aed`；官方形象资产位于 `docs/assets/mascot/mina-*.jpg`。
+- 米娜娘身份与默认音色是初始默认和回退默认，必须内置且不可删除；仍支持编辑、复制和恢复
+  默认。修改预设时同步更新前后端常量、默认值测试与 [docs/mascot.md](docs/mascot.md)。
+- 不要引入旧版 MIMI 的暖橘默认色、闪电发卡或 `mimi-official` 作为 MINA 默认值。
+- 米娜娘的系统提示应说明 MINA 是连接已配置模型提供商的对话 Agent，可连接云端或独立运行
+  的本机 mimi，但不管理本地引擎；不要把引擎、画廊、概览或日志页描述为产品能力。
 
 ## 代码风格
 
-- **Rust**：`cargo fmt` 与 `cargo clippy --all-targets` 必须干净。错误用 `Result`
-  往上传，不在请求路径上 `unwrap()` 运行期输入；用户能看到的失败进日志或界面。
-- **JavaScript / CSS**：ESM 模块化；纯逻辑拆成独立模块并导出，便于
-  `node --test` 覆盖；`main.js` 负责装配与 Tauri 事件，不在 DOM 回调里堆业务
-  规则。沿用现有 CSS 变量与样式 token，不引入第二套色板、圆角或动画曲线。
-  渲染 Markdown / 文件名等不可信输入沿用 `marked` + `dompurify` 链路。
-- **注释：设计说明写中文，面向外部贡献者的接口文档写英文。** 同文件内不要混。
-  注释解释“为什么”，不解释“做了什么”。
-- 新增面板沿用现有结构：`src/<name>.js`（可带同名 CSS），在 `index.html` 引 CSS，
-  在 `main.js` 装配；涉及后端能力的命令注册在 `lib.rs`，实现在对应 Rust 模块。
+- **Rust**：`cargo fmt` 与 `cargo clippy --all-targets` 必须干净。错误用 `Result` 往上传，
+  不在请求路径上 `unwrap()` 运行期输入；用户可见失败写日志前先脱敏。
+- **TypeScript / React**：严格 `tsc`；组件从 store 读取快照，只订阅需要的字段。沿用
+  `src/index.css` 的设计 token 与 `components/ui.tsx` 的组件，不引入第二套色板、圆角或
+  动画曲线。
+- **注释：设计说明写中文，面向外部贡献者的接口文档写英文。** 同文件不要混。注释解释
+  「为什么」，不解释「做了什么」。
+- 新增设置入口放入现有六个分区；新增页面应克制，只为当前 Agent 能力服务。
 
 ## 测试
 
-- 纯逻辑进 Rust 并配单元测试，或进 `tests/*.test.js` 用 `node --test`。
-  判据：能在没有窗口、没有 pi 进程、没有 Tauri 的情况下断言的行为，就不该只写在
-  DOM 回调里。
-- 修 bug 请带一条能复现它的用例，解析、策略、差异、会话扫描类问题尤其如此。
-- Rust 测试不启动真实 pi，不读写真实用户目录；用临时目录与假数据。
-- 涉及真实二进制、模型端点或网络的流程在 CI 里跳过或使用假响应，不在 CI 拉
-  外部服务；`fetch:pi` 只在开发与打包需要时运行。
-- 前端至少保证 `npm test` 与 `npm run build:js:prod` 通过；交互回归在
-  `npm run tauri dev` 里实际点一遍。
+- 纯逻辑进 Rust 并配单元测试。能在没有窗口、没有真实网络和没有 API Key 的情况下断言的
+  行为，不应只写在 React 组件里。
+- Provider 协议（OpenAI 兼容 / Anthropic）、SSE 解析、工具调用、错误归一化、密钥脱敏、
+  默认角色解析、内置身份/音色不可删除、会话标题与工作区归属都应有直接测试。
+- 真实提供商或付费 API 的测试使用本地 mock server；不要在 CI 中保存或请求真实密钥。
+- 前端至少保证 `npm run build` 通过；交互回归在 `make dev` 里实际点一遍。
 
-## 提交
+## 提交与分支
 
 Conventional Commits，scope 用模块名：
 
 ```
-feat(pi): 支持流式引导与跟进队列
-fix(policy): 修复敏感路径保护的漏判
-docs(contributing): 记录开发规范
+feat(providers): 支持 Anthropic Messages 流式响应
+fix(chat): 修复停止生成时上游连接未回收
+docs(mascot): 更新米娜娘 Agent 定位
 ```
 
 类型：`feat` / `fix` / `refactor` / `perf` / `test` / `docs` / `chore` / `build`。
-常用 scope：`pi` / `policy` / `checkpoint` / `checks` / `search` / `git` /
-`mcp` / `rules` / `sessions` / `worktree` / `models` / `security` / `tabs` /
-`ui` / `quick-open` / `diff` / `docs` / `ci` / `build`。
 
-一个提交只做一件事。格式化、重命名这类大 diff 单独提交，方便 `git blame --ignore-rev`
-跳过。
-
-改动一律走分支 + PR，不直接提交到 `main`。AI 助手与自动化代理的额外约束见
-[AGENTS.md](AGENTS.md)。
+一个提交只做一件事。纯格式或机械重命名单独提交，方便 `git blame --ignore-rev` 跳过。
+新功能、修复或优化从最新 `origin/main` 新建分支（`feat/<slug>`、`fix/<slug>`、
+`chore/<slug>`、`docs/<slug>`），推送后发起 PR；不要直接修改或推送 `main`。
 
 ## 版本
 
-仓库根的 `VERSION` 文件是唯一来源。不要在任何脚本或配置里硬编码版本号——
-`scripts/version.sh` 读取它，`scripts/check-version.sh` 校验 `package.json`、
-`package-lock.json`、`src-tauri/Cargo.toml` 与 `src-tauri/tauri.conf.json` 与它一致。
-发版时 `VERSION` 与 tag 必须一致，CI 会校验。
+`VERSION` 是唯一来源。`scripts/version.sh` 读取它，`scripts/check-version.sh` 校验
+`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`
+与仓库中仍参与脚本的遗留清单一致；发版时还需与 tag 一致。遗留 `cli/` 清单的版本同步不
+代表 CLI 是支持的产品能力。
 
 ## 许可
 
-提交即表示同意以 [MIT](LICENSE) 授权。
+提交即表示你同意以 [MIT](LICENSE) 许可贡献代码。

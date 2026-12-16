@@ -1,6 +1,8 @@
 # 初代应用图标存档（Legacy App Icon v1）
 
-本目录完整备份 **mina** 初代「橙色 `M✦`」应用图标（使用至 `v0.1.0`），在正式切换为官方拟人形象「米娜娘」紫罗兰大头贴前原样留存。
+本目录完整备份 MINA 在旧版 Electron 阶段使用的初代「橙色 `M✦`」应用图标。
+MINA 切换到 Tauri 架构和官方拟人形象「米娜娘」紫罗兰大头贴后，旧图标原样留存在此，
+仅作历史存档。
 
 ## 存档文件清单
 
@@ -25,3 +27,5 @@ cp docs/assets/icons/legacy-v1/mina-1024.png icon-src/mina-1024.png
 cp docs/assets/icons/legacy-v1/app-icon.png src/assets/app-icon.png
 npm run tauri -- icon icon-src/mina-1024.png
 ```
+
+恢复前请先按正常流程备份当前 `src-tauri/icons/`；该命令会重新生成整套 Tauri 图标。

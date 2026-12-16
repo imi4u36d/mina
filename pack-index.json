@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": 1796367297,
+  "engines": {
+    "mlx-serve": [
+      {
+        "version": "26.11.4",
+        "url": "mlx-serve-26.11.4-arm64-macos26.4.tar.gz",
+        "sha256": "d790026c66422e8b29086f2561a8fba2cd98f6a870af509a18e289acb91a95a8",
+        "bytes": 98363543,
+        "minMacOS": "26.4",
+        "notes": ""
+      }
+    ],
+    "mtplx": [
+      {
+        "version": "2.13.3",
+        "url": "mtplx-2.13.3-arm64-macos26.0.tar.gz",
+        "sha256": "1f71ee42e328bb3c45893d82d2393d5dbea6230e55968137eb9d35ca3af4bbf2",
+        "bytes": 132591716,
+        "minMacOS": "26.0",
+        "notes": ""
+      }
+    ],
+    "omlx": [
+      {
+        "version": "0.8.5",
+        "url": "omlx-0.8.5-arm64-macos27.0.tar.gz",
+        "sha256": "84e625618ec3d7dc9d9b899e7b314e3255ed3d8772b876bfdfbb1ee68580b944",
+        "bytes": 406868815,
+        "minMacOS": "27.0",
+        "notes": ""
+      },
+      {
+        "version": "0.8.4",
+        "url": "omlx-0.8.4-arm64-macos15.0.tar.gz",
+        "sha256": "c6f2a42d9ce222125cb0fc6786720459d31d1f3bd619ae085addd83e8b02f620",
+        "bytes": 380173975,
+        "minMacOS": "15.0",
+        "notes": ""
+      }
+    ],
+    "splash": [
+      {
+        "version": "1.7.6",
+        "url": "splash-1.7.6-arm64-macos26.0.tar.gz",
+        "sha256": "6cd0511099f7a2842ecaf975e153d1b5a19e86ef33518ee6e9681b439d21ccd7",
+        "bytes": 99244618,
+        "minMacOS": "26.0",
+        "notes": ""
+      },
+      {
+        "version": "1.7.5",
+        "url": "splash-1.7.5-arm64-macos26.0.tar.gz",
+        "sha256": "081515e0ac0a61e9fd44c76471c388f99fade499e04b676a521cf1c3b58046dd",
+        "bytes": 99104350,
+        "minMacOS": "26.0",
+        "notes": ""
+      },
+      {
+        "version": "1.7.4",
+        "url": "splash-1.7.4-arm64-macos26.0.tar.gz",
+        "sha256": "ab3e649e587b0a47bf595a5116a1e0b303eb13ee72e26a29b900353a315b48a9",
+        "bytes": 99469550,
+        "minMacOS": "26.0",
+        "notes": ""
+      }
+    ]
+  }
+}
