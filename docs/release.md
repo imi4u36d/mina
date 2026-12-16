@@ -25,16 +25,17 @@ MINA 应用版本的唯一来源是仓库根的 `VERSION`。本文说明从准�
 `scripts/release.sh <version> --summary "<总结>"` 依次执行：
 
 1. **bump**：`scripts/bump-version.sh` 将 `VERSION`、`package.json`、
-   `package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 更新为同一
-   版本号。脚本目前还会同步仓库中的遗留 `cli/Cargo.toml` 以通过版本校验；这不代表 CLI
-   是 MINA 的交付能力。
+   `package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、
+   `src-tauri/tauri.conf.json` 更新为同一版本号。脚本目前还会同步仓库中的遗留
+   `cli/Cargo.toml` 与 `cli/Cargo.lock` 以通过版本校验；这不代表 CLI 是 MINA 的交付
+   能力。
 2. **CHANGELOG 收口**：`[Unreleased]` → `[<version>] - <日期>`，上方保留空的
    `[Unreleased]`。
 3. **校验**：`scripts/check-version.sh`。
-4. **提交**：`chore(release): <version>`（只含版本清单与 CHANGELOG 变更）。
+4. **提交**：`chore(release): <version>`（只含版本清单、锁文件与 CHANGELOG 变更）。
 5. **构建与测试**：`npm run build`、`cd src-tauri && cargo test`，随后执行
-   `npm run tauri build -- --bundles app,dmg`。构建会刷新 Cargo lock 文件，发版后补一个
-   锁文件同步提交。
+   `npm run tauri build -- --bundles app,dmg`。未设置 `APPLE_SIGNING_IDENTITY` 时脚本
+   默认使用 `-` 做 ad-hoc 签名，并在发布前校验 App 签名、版本与 DMG 完整性。
 6. **发布**：产物按 `MINA-<version>.dmg` 收进 `.build/release/` 并计算 SHA-256；
    `scripts/release-notes.sh` 生成正文，打 tag `v<version>`。若配置了发布目标，再通过
    `gh release create` 上传产物并推送 tag 与分支。

@@ -29,7 +29,12 @@ done
 
 [ -f "$ROOT/CHANGELOG.md" ] || { echo "error: CHANGELOG.md is missing" >&2; exit 1; }
 
-awk -v ver="$VERSION" -v prev="$PREV" -v shastr="$(printf '%s\n' "${SHAS[@]+"${SHAS[@]}"}")" '
+DISPLAY_VERSION="$VERSION"
+if [ "$DISPLAY_VERSION" = "unreleased" ]; then
+    DISPLAY_VERSION="<version>"
+fi
+
+awk -v ver="$VERSION" -v display_ver="$DISPLAY_VERSION" -v prev="$PREV" -v shastr="$(printf '%s\n' "${SHAS[@]+"${SHAS[@]}"}")" '
 BEGIN {
     insec = 0; started = 0; sub_mode = "";
     intro = ""; intro_buf = ""; upd = ""; fix = "";
@@ -71,13 +76,16 @@ END {
     if (intro_buf != "") intro = intro intro_buf "\n\n";
     if (intro != "") printf "%s", intro;
     if (upd != "") printf "%s", upd;
-    if (fix != "") printf "%s", fix;
+    if (fix != "") printf "\n%s", fix;
 
-    printf "## 安装\n\n";
+    printf "\n## 安装\n\n";
     printf "需要 Apple Silicon Mac 与 macOS 12.0 或更新版本。应用使用 ad-hoc 签名、";
     printf "未经过 Apple 公证：首次打开若被 Gatekeeper 拦下，在「应用程序」里右键 MINA →";
     printf "「打开」，或到「系统设置 → 隐私与安全性」点「仍要打开」。\n\n";
-    printf "**dmg（推荐）**：打开 \`MINA-%s.dmg\`，把 MINA 拖进「应用程序」。\n", ver;
+    printf "**dmg（推荐）**：打开 \`MINA-%s.dmg\`，把 MINA 拖进「应用程序」。\n", display_ver;
+    printf "\n**开始前**：请在「设置 → 模型提供商」配置一个可访问的模型提供商。";
+    printf "MINA 不附带推理引擎，也不下载模型；使用「本机 MIMI」模板时，";
+    printf "需要自行运行 mimi 并让它监听配置的地址。\n";
 
     n = split(shastr, rows, "\n");
     if (n > 0 && rows[1] != "") {

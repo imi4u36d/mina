@@ -14,6 +14,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# 未配置 Developer ID 时显式使用 ad-hoc 签名，避免生成无法通过 codesign 校验的 App。
+export APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
+
 VERSION="${1:?usage: scripts/release.sh <version> --summary \"...\"}"
 shift
 SUMMARY=""
@@ -43,9 +46,19 @@ collect_assets() {
     # 先清掉旧版本产物：残留的 dmg 会混进 --sha 列表，多行值会被 macOS awk 拒绝。
     mkdir -p "$STAGE"
     rm -f "$STAGE"/MINA-*.dmg "$STAGE"/MINA-*.pkg
+    local app="src-tauri/target/release/bundle/macos/MINA.app"
+    local built_version
+    [ -d "$app" ] || { echo "error: no app bundle under bundle/macos" >&2; exit 1; }
+    built_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+    [ "$built_version" = "$VERSION" ] || {
+        echo "error: app version $built_version does not match $VERSION" >&2
+        exit 1
+    }
+    codesign --verify --deep --strict "$app" >/dev/null
     local dmg
     dmg="$(ls src-tauri/target/release/bundle/dmg/MINA_*"$VERSION"*.dmg 2>/dev/null | head -1 || true)"
     [ -n "$dmg" ] || { echo "error: no dmg for $VERSION under bundle/dmg" >&2; exit 1; }
+    hdiutil verify "$dmg" >/dev/null
     cp "$dmg" "$STAGE/MINA-$VERSION.dmg"
 }
 
@@ -63,7 +76,7 @@ if [ "$DRY" = 1 ]; then
     step "dry-run：以下步骤都不会执行"
     if [ "$VERSION" != "$CUR" ]; then echo "bump: VERSION 与清单 -> $VERSION"; else echo "版本已是 ${VERSION}，无需 bump"; fi
     echo "CHANGELOG: [Unreleased] -> [$VERSION] - $DATE"
-    echo "commit: chore(release): ${VERSION}（只含 VERSION / CHANGELOG / 五个清单）"
+    echo "commit: chore(release): ${VERSION}（只含 VERSION / CHANGELOG / 版本清单与锁文件）"
     echo "check: scripts/check-version.sh"
     if [ "$BUILD" = 1 ]; then echo "build: npm run build + cargo test + tauri build (app,dmg)"; fi
     echo "tag: $TAG"
@@ -107,7 +120,9 @@ step "3/6 校验"
 ./scripts/check-version.sh
 
 step "4/6 提交发版准备"
-git add VERSION CHANGELOG.md package.json package-lock.json src-tauri/Cargo.toml src-tauri/tauri.conf.json cli/Cargo.toml
+git add VERSION CHANGELOG.md package.json package-lock.json \
+    src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json \
+    cli/Cargo.toml cli/Cargo.lock
 if ! git diff --cached --quiet; then
     git commit -m "chore(release): $VERSION"
 else
