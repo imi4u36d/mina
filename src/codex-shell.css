@@ -638,18 +638,6 @@
   flex: 1 1 0%;
 }
 
-.topbar-collapsed-nav {
-  display: none;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-  margin-right: 4px;
-}
-
-.app.is-sidebar-collapsed .topbar-collapsed-nav {
-  display: flex;
-}
-
 .topbar-icon-btn {
   display: inline-flex;
   align-items: center;

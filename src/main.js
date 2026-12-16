@@ -188,8 +188,6 @@ const sidebarResizerEl = document.getElementById("sidebar-resizer");
 const codexInspectorEl = document.getElementById("codex-inspector");
 const inspectorResizerEl = document.getElementById("inspector-resizer");
 
-const sidebarExpandBtn = document.getElementById("sidebar-expand-btn");
-const topbarNewBtn = document.getElementById("topbar-new-btn");
 const topbarSubpageBar = document.getElementById("topbar-subpage-bar");
 const topbarBackBtn = document.getElementById("topbar-back-btn");
 const topbarSubpageTitle = document.getElementById("topbar-subpage-title");
@@ -6321,9 +6319,6 @@ listen("pi-exit", (event) => {
 // ---------------------------------------------------------------------------
 // DOM Event Wiring
 // ---------------------------------------------------------------------------
-sidebarExpandBtn?.addEventListener("click", () => openSidebar());
-topbarNewBtn?.addEventListener("click", () => startNewChat());
-
 chatTitleEl?.addEventListener("click", () => startTopbarThreadRename());
 workspacePill?.addEventListener("click", (e) => {
   e.stopPropagation();
