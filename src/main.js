@@ -2697,7 +2697,6 @@ function initCodexShell() {
   if (codexSidebarEl) {
     codexSidebar = createCodexSidebar({
       rootEl: codexSidebarEl,
-      onToggleCollapse: () => toggleSidebar(),
       onOpenSettings: () => {
         if (currentPage === "settings") setPage("chat");
         else openSettings();
@@ -2706,7 +2705,6 @@ function initCodexShell() {
         if (dir) createThreadInProject(dir);
         else startNewChat();
       },
-      onOpenSkills: () => openSettings("skills"),
       onAddProject: () => pickWorkspaceFolder({ createThread: true }),
       onArchiveProject: (dir) => archiveProjectDir(dir),
       onUnarchiveProject: (dir) => unarchiveProjectDir(dir),
