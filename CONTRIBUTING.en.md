@@ -78,8 +78,9 @@ opens the Tauri window with frontend hot reload and incremental Rust builds.
   `mina-official`.
 - The default accent is Royal Violet `#7c3aed`; official art lives in
   `docs/assets/mascot/mina-*.jpg`.
-- The Mina identity and default voice are initial and fallback defaults, built in and
-  undeletable, while editing, duplicating and resetting remain available. Update backend and
+- Mina is the only built-in identity preset: do not bundle other example identities. She is
+  also the initial and fallback default, built in and undeletable; the default voice follows
+  the same rules. Editing, duplicating and resetting remain available. Update backend and
   frontend constants, default-value tests and [docs/mascot.md](docs/mascot.md) together.
 - Do not reintroduce MIMI's warm-orange default, lightning-bolt hairpin or `mimi-official` as
   MINA defaults.

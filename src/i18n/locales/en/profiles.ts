@@ -81,7 +81,7 @@ export default {
   identityHint: "Let the AI know your name, build and looks, and use reference photos plus a fixed seed to keep every render consistent",
   evidenceCount: "{{count}} references",
   profileNameLabel: "Name",
-  profileNamePlaceholder: "e.g. Mina, Lin Xia",
+  profileNamePlaceholder: "e.g. Mina, My Partner",
   genderAgeLabel: "Gender & age",
   genderAgeHint: "e.g. 22-year-old woman",
   genderAgePlaceholder: "e.g. 22-year-old woman",

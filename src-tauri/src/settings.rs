@@ -420,11 +420,11 @@ mod tests {
         );
 
         let mut valid = Settings {
-            default_persona_id: Some(" casual-friend ".into()),
+            default_persona_id: Some(" custom-persona ".into()),
             ..Default::default()
         };
         valid.clamp();
-        assert_eq!(valid.default_persona_id.as_deref(), Some("casual-friend"));
+        assert_eq!(valid.default_persona_id.as_deref(), Some("custom-persona"));
     }
 
     #[test]
@@ -485,14 +485,14 @@ mod tests {
         assert_eq!(migrated.speech_style, LEGACY_DEFAULT_SPEECH_STYLE);
 
         let legacy_custom = serde_json::json!({
-            "defaultPersonaId": "casual-friend",
+            "defaultPersonaId": "custom-persona",
             "activeVoiceId": "loli",
             "speechStyle": "萝莉音色",
             "settingsVersion": 0,
         });
         let mut custom: Settings = serde_json::from_value(legacy_custom).unwrap();
         custom.clamp();
-        assert_eq!(custom.default_persona_id.as_deref(), Some("casual-friend"));
+        assert_eq!(custom.default_persona_id.as_deref(), Some("custom-persona"));
         assert_eq!(custom.active_voice_id.as_deref(), Some("loli"));
         assert_eq!(custom.speech_style, "萝莉音色");
     }

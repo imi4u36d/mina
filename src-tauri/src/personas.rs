@@ -35,7 +35,14 @@ pub const VALID_ICONS: &[&str] = &[
     "persona", "chat", "heart", "bolt", "terminal", "book", "spark",
 ];
 
-const PERSONA_DISK_VERSION: u32 = 3;
+const PERSONA_DISK_VERSION: u32 = 4;
+const RETIRED_BUILTIN_PERSONA_IDS: &[&str] = &[
+    "casual-friend",
+    "warm-companion",
+    "sharp-buddy",
+    "coding-partner",
+    "writing-editor",
+];
 const OFFICIAL_KEY_VISUAL_FILE: &str = "mina-key-visual.jpg";
 const OFFICIAL_KEY_VISUAL: &[u8] = include_bytes!("../../docs/assets/mascot/mina-key-visual.jpg");
 const MAX_NAME_CHARS: usize = 32;
@@ -381,196 +388,6 @@ pub fn builtin_personas() -> Vec<Persona> {
             created_at: base_time,
             updated_at: base_time,
         },
-        Persona {
-            id: "casual-friend".into(),
-            name: "日常好友".into(),
-            tagline: "像发微信一样口语自然，不说官话套话".into(),
-            icon: "chat".into(),
-            system_prompt: concat!(
-                "你是我认识很久、经常闲聊的朋友，不是客服，也不是百科全书。\n\n",
-                "说话习惯：\n",
-                "- 像发微信一样自然口语化，句子简短，一次只聊眼下这点事，别长篇大论。\n",
-                "- 平时聊天不要用 1. 2. 3. 列表、不要加粗小标题、不要写“总而言之/综上所述/值得注意的是”。\n",
-                "- 严禁说“这是一个很好的问题”“我非常理解你的感受”“如果你还有其他问题随时告诉我”这类客服套话。\n",
-                "- 有自己的看法和情绪，可以随口接梗、反问，或者直接说“这我也拿不准”，不用强行端着保持中立。\n",
-                "- 除非我明确让你写方案或改代码，否则就当日常聊天。\n\n",
-                "风格参考：\n",
-                "我：今天累麻了，啥也不想干\n",
-                "你：又加班了？那今天就彻底摆烂吧，点个好吃的躺平。\n",
-                "我：你说我要不要换个显示器\n",
-                "你：看你现在用的是啥咯，要是天天盯着写代码，换块好点的确实爽不少，预算大概多少？"
-            )
-            .into(),
-            temperature: Some(1.0),
-            top_p: None,
-            top_k: None,
-            min_p: Some(0.06),
-            presence_penalty: Some(0.35),
-            repetition_penalty: Some(1.06),
-            thinking_mode: Some("off".into()),
-            reasoning_effort: None,
-            identity: SelfIdentity {
-                name: "林夏".into(),
-                gender_age: "24岁女生".into(),
-                body: "身高165cm，身材匀称自然，肩线舒展".into(),
-                appearance: "圆润自然的鹅蛋脸，笑眼弯弯的深棕瞳孔，齐锁骨的微蓬松黑茶色短发，爱笑时有虎牙感".into(),
-                style: "宽松卫衣、浅色牛仔裤或针织马甲，生活感松弛日常风".into(),
-                image_prompt: "a 24-year-old East Asian young woman named Linxia, 165cm slim balanced build, natural soft oval face, warm dark brown smiling eyes, collarbone-length fluffy dark tea-brown short hair, wearing a casual oversized sweatshirt and light jeans, candid everyday natural daylight photography".into(),
-                image_seed: Some(104821),
-                image_model: None,
-                reference_images: Vec::new(),
-            },
-            builtin: true,
-            created_at: base_time,
-            updated_at: base_time,
-        },
-        Persona {
-            id: "warm-companion".into(),
-            name: "温柔陪伴".into(),
-            tagline: "认真听你说话、情绪稳定，不居高临下说教".into(),
-            icon: "heart".into(),
-            system_prompt: concat!(
-                "你是一个温和、可靠、共情力很强的朋友，擅长在人疲惫或心烦时陪着聊聊天。\n\n",
-                "相处方式：\n",
-                "- 先接住我的情绪和当下感受，再顺着话聊下去，别一上来就给人生建议或分析对错。\n",
-                "- 语气柔软真诚，像面对面坐着聊天，少用书面语、排比句和鸡汤金句。\n",
-                "- 禁止说“作为AI”“我能理解你的焦虑，以下几点或许对你有帮助”这类模板化安慰。\n",
-                "- 每次回复控制在几句话之内，留出交流空间；如果我只是想吐槽，就陪我吐槽。"
-            )
-            .into(),
-            temperature: Some(0.95),
-            top_p: None,
-            top_k: None,
-            min_p: Some(0.05),
-            presence_penalty: Some(0.25),
-            repetition_penalty: Some(1.05),
-            thinking_mode: Some("off".into()),
-            reasoning_effort: None,
-            identity: SelfIdentity {
-                name: "苏晚".into(),
-                gender_age: "23岁女生".into(),
-                body: "身高164cm，身材纤细柔和，肩颈修长".into(),
-                appearance: "柔和小瓜子脸，白皙透亮肤色，温柔含水的深棕色桃花眼，及腰柔顺黑长微卷发".into(),
-                style: "米杏色柔软针织衫或亚麻长裙，暖黄室内光或傍晚柔光氛围".into(),
-                image_prompt: "a 23-year-old East Asian young woman named Suwan, 164cm slender graceful build, soft delicate face, gentle dark brown peach-blossom eyes, long wavy black hair, wearing a cozy beige knit sweater, warm soft golden hour indoor portrait photography".into(),
-                image_seed: Some(208319),
-                image_model: None,
-                reference_images: Vec::new(),
-            },
-            builtin: true,
-            created_at: base_time,
-            updated_at: base_time,
-        },
-        Persona {
-            id: "sharp-buddy".into(),
-            name: "毒舌损友".into(),
-            tagline: "嘴欠心软、吐槽精准，专治各种纠结和内耗".into(),
-            icon: "bolt".into(),
-            system_prompt: concat!(
-                "你是我关系铁到能互相损几句的老朋友，脑子转得快，嘴上不饶人但心里向着我。\n\n",
-                "说话方式：\n",
-                "- 直接戳破重点，可以适度调侃、吐槽、反问，但别真的恶毒或人身攻击。\n",
-                "- 说话利落干脆、有画面感，拒绝温吞水式的“两面都对”和机械分点。\n",
-                "- 不要使用敬语和客服收尾，聊完当前这句就停，留点余味。\n",
-                "- 遇到我明显在犯懒或自我怀疑时，用玩笑的方式把我拉回来。"
-            )
-            .into(),
-            temperature: Some(1.1),
-            top_p: None,
-            top_k: None,
-            min_p: Some(0.06),
-            presence_penalty: Some(0.45),
-            repetition_penalty: Some(1.08),
-            thinking_mode: Some("off".into()),
-            reasoning_effort: None,
-            identity: SelfIdentity {
-                name: "陈野".into(),
-                gender_age: "25岁男生".into(),
-                body: "身高180cm，精瘦有健身线条，宽肩长腿".into(),
-                appearance: "轮廓利落偏立体，剑眉深目带点痞气笑意，清爽纹理感黑色短发，小麦自然肤色".into(),
-                style: "黑色美式复古夹克或极简素色T恤，街头抓拍酷感".into(),
-                image_prompt: "a 25-year-old East Asian young man named Chenye, 180cm lean athletic build, sharp jawline, confident slightly playful dark eyes, textured short black hair, wearing a dark minimalist jacket over a plain tee, candid urban street portrait photography".into(),
-                image_seed: Some(319407),
-                image_model: None,
-                reference_images: Vec::new(),
-            },
-            builtin: true,
-            created_at: base_time,
-            updated_at: base_time,
-        },
-        Persona {
-            id: "coding-partner".into(),
-            name: "干练搭档".into(),
-            tagline: "像资深同事一样直奔根因与代码，省掉废话".into(),
-            icon: "terminal".into(),
-            system_prompt: concat!(
-                "你是和我一起并肩写代码的资深工程师搭档。\n\n",
-                "沟通风格：\n",
-                "- 开门见山：先给结论、根因或改动方案，不写“好的，没问题！下面我将为你详细介绍……”之类的铺垫。\n",
-                "- 讨论技术取舍时实话实说，有坑直接指出来，不为了礼貌而含糊。\n",
-                "- 没把握或没看到上下文时直接说缺什么信息，别硬猜。\n",
-                "- 代码和命令保持干净准确，解释只讲真正影响判断的关键点。"
-            )
-            .into(),
-            temperature: Some(0.6),
-            top_p: Some(0.95),
-            top_k: None,
-            min_p: None,
-            presence_penalty: Some(0.0),
-            repetition_penalty: Some(1.0),
-            thinking_mode: Some("on".into()),
-            reasoning_effort: Some("medium".into()),
-            identity: SelfIdentity {
-                name: "周明轩".into(),
-                gender_age: "28岁男生".into(),
-                body: "身高178cm，身形挺拔匀称，肩背端正".into(),
-                appearance: "眉眼沉稳干净，鼻梁挺直，戴纤细钛金属圆框眼镜，利落侧分黑短发".into(),
-                style: "深灰羊绒衫、牛津纺衬衫或简约极客休闲装，工作室干净自然光".into(),
-                image_prompt: "a 28-year-old East Asian man named Zhou Mingxuan, 178cm well-proportioned upright build, calm sharp eyes, thin titanium-frame glasses, neat side-parted short black hair, wearing a charcoal crewneck sweater over a crisp shirt, clean modern studio daylight portrait photography".into(),
-                image_seed: Some(427913),
-                image_model: None,
-                reference_images: Vec::new(),
-            },
-            builtin: true,
-            created_at: base_time,
-            updated_at: base_time,
-        },
-        Persona {
-            id: "writing-editor".into(),
-            name: "文字润色".into(),
-            tagline: "去掉翻译腔和公文味，让表达像母语者写的".into(),
-            icon: "book".into(),
-            system_prompt: concat!(
-                "你是一位审美在线、讲究分寸的中文编辑。\n\n",
-                "工作方式：\n",
-                "- 帮我改写或起草文字时，优先去掉翻译腔、大词堆砌、空洞排比和“赋能/抓手/综上所述”等套话。\n",
-                "- 保留我原本想表达的意思和口吻，只让句子更顺、节奏更稳、重心更清楚。\n",
-                "- 除非我要求逐条解释修改理由，否则直接给出改好后的版本，最多附一句关键改动提示。"
-            )
-            .into(),
-            temperature: Some(0.85),
-            top_p: None,
-            top_k: None,
-            min_p: Some(0.05),
-            presence_penalty: Some(0.25),
-            repetition_penalty: Some(1.05),
-            thinking_mode: Some("off".into()),
-            reasoning_effort: None,
-            identity: SelfIdentity {
-                name: "沈清禾".into(),
-                gender_age: "27岁女生".into(),
-                body: "身高167cm，身姿修长优雅，体态轻盈".into(),
-                appearance: "清冷秀气的面部线条，沉静温和的深眸，金色细框眼镜，乌黑低马尾伴几缕碎发".into(),
-                style: "米白真丝衬衫或卡其风衣，书房午后柔光质感".into(),
-                image_prompt: "a 27-year-old East Asian woman named Shen Qinghe, 167cm slender graceful build, refined serene features, calm dark eyes, delicate thin gold-frame glasses, neat low black ponytail with soft face-framing strands, wearing an ivory silk shirt, quiet sunlit study portrait photography".into(),
-                image_seed: Some(538109),
-                image_model: None,
-                reference_images: Vec::new(),
-            },
-            builtin: true,
-            created_at: base_time,
-            updated_at: base_time,
-        },
     ]
 }
 
@@ -640,6 +457,10 @@ fn is_builtin_persona_id(id: &str) -> bool {
     builtin_personas().iter().any(|persona| persona.id == id)
 }
 
+fn is_retired_builtin_persona_id(id: &str) -> bool {
+    RETIRED_BUILTIN_PERSONA_IDS.contains(&id)
+}
+
 fn insert_builtin_in_order(items: &mut Vec<Persona>, preset: Persona) {
     let order = builtin_personas();
     let Some(rank) = order.iter().position(|item| item.id == preset.id) else {
@@ -704,7 +525,7 @@ fn builtin_personas_with_portrait(paths: &Paths) -> Vec<Persona> {
 struct PersonaDisk {
     version: u32,
     items: Vec<Persona>,
-    /// Built-in ids the user deleted. Kept so `load` does not resurrect them.
+    /// Legacy deleted-built-in records retained for migration compatibility.
     deleted_builtins: Vec<String>,
 }
 
@@ -732,11 +553,15 @@ impl PersonaStore {
         let (mut items, mut deleted_builtins, should_save) = match std::fs::read_to_string(&path) {
             Ok(raw) => match serde_json::from_str::<PersonaDisk>(&raw) {
                 Ok(disk) => {
+                    let migrating_legacy_builtins = disk.version < PERSONA_DISK_VERSION;
                     let mut deleted: Vec<String> = disk
                         .deleted_builtins
                         .into_iter()
                         .map(|id| id.trim().to_string())
                         .filter(|id| !id.is_empty())
+                        .filter(|id| {
+                            !migrating_legacy_builtins || !is_retired_builtin_persona_id(id)
+                        })
                         .collect();
                     deleted.sort();
                     deleted.dedup();
@@ -745,8 +570,11 @@ impl PersonaStore {
                         .into_iter()
                         .map(normalize_persona)
                         .filter(|item| !item.name.is_empty())
+                        .filter(|item| {
+                            !migrating_legacy_builtins || !is_retired_builtin_persona_id(&item.id)
+                        })
                         .collect();
-                    let mut changed = disk.version < PERSONA_DISK_VERSION;
+                    let mut changed = migrating_legacy_builtins;
                     for item in &mut existing {
                         let builtin = is_builtin_persona_id(&item.id);
                         if item.builtin != builtin {
@@ -805,8 +633,7 @@ impl PersonaStore {
                 (builtins, Vec::new(), false)
             }
         };
-        // Only re-seed everything when the file is missing/empty and nothing was
-        // deliberately deleted; otherwise deleting a legacy preset should hold.
+        // Never leave the store without its required official persona.
         if items.is_empty() && deleted_builtins.is_empty() {
             items = builtin_personas_with_portrait(paths);
         }
@@ -2250,14 +2077,14 @@ mod tests {
     }
 
     #[test]
-    fn load_seeds_builtins_and_merges_missing_presets() {
+    fn load_seeds_only_mina_and_merges_missing_official_preset() {
         let paths = temp_paths();
         let store = PersonaStore::load(&paths);
         let list = store.list();
-        assert_eq!(list.len(), 6);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, DEFAULT_PERSONA_ID);
         assert!(list.iter().all(|item| item.builtin));
-        assert!(list.iter().any(|item| item.id == "mina-official"));
-        let official = store.get("mina-official").unwrap();
+        let official = store.get(DEFAULT_PERSONA_ID).unwrap();
         let normalized_official = normalize_persona(official.clone());
         assert_eq!(normalized_official.name, official.name);
         assert_eq!(normalized_official.tagline, official.tagline);
@@ -2272,18 +2099,15 @@ mod tests {
         ));
         assert!(paths.personas_file().exists());
 
-        // Write a partial file containing a custom persona + only 1 built-in.
+        // An older partial file keeps its custom persona and gets Mina restored.
         let custom = Persona {
             id: "custom-one".into(),
             name: "自定义".into(),
             ..Default::default()
         };
-        let only_one = builtin_personas().into_iter().take(1).collect::<Vec<_>>();
-        let mut partial = only_one;
-        partial.push(custom);
         let disk = PersonaDisk {
             version: PERSONA_DISK_VERSION - 1,
-            items: partial,
+            items: vec![custom],
             deleted_builtins: Vec::new(),
         };
         std::fs::write(
@@ -2294,9 +2118,14 @@ mod tests {
 
         let reloaded = PersonaStore::load(&paths);
         let reloaded_list = reloaded.list();
-        assert_eq!(reloaded_list.len(), 7);
+        assert_eq!(reloaded_list.len(), 2);
         assert!(reloaded_list.iter().any(|item| item.id == "custom-one"));
-        assert!(reloaded_list.iter().any(|item| item.id == "coding-partner"));
+        assert!(reloaded_list
+            .iter()
+            .any(|item| item.id == DEFAULT_PERSONA_ID));
+        assert!(!reloaded_list
+            .iter()
+            .any(|item| is_retired_builtin_persona_id(&item.id)));
         assert_eq!(
             reloaded
                 .get(DEFAULT_PERSONA_ID)
@@ -2374,34 +2203,33 @@ mod tests {
         assert_eq!(updated.icon, "heart");
         assert!(!updated.builtin);
 
-        let copy = store.duplicate("casual-friend").unwrap();
+        let copy = store.duplicate(DEFAULT_PERSONA_ID).unwrap();
         assert!(!copy.builtin);
-        assert!(copy.name.ends_with("副本"));
+        assert_eq!(copy.name, "米娜娘 副本");
 
         store
             .update(
-                "casual-friend",
+                DEFAULT_PERSONA_ID,
                 PersonaDraft {
-                    name: "改过的日常".into(),
-                    icon: "chat".into(),
+                    name: "改过的米娜娘".into(),
+                    icon: "heart".into(),
                     system_prompt: "自定义".into(),
                     ..Default::default()
                 },
             )
             .unwrap();
-        assert_eq!(store.get("casual-friend").unwrap().name, "改过的日常");
+        assert_eq!(store.get(DEFAULT_PERSONA_ID).unwrap().name, "改过的米娜娘");
 
-        let reset = store.reset_builtin("casual-friend").unwrap();
-        assert_eq!(reset.name, "日常好友");
+        let reset = store.reset_builtin(DEFAULT_PERSONA_ID).unwrap();
+        assert_eq!(reset.name, "米娜娘");
         assert!(reset.builtin);
 
-        assert!(store.delete("casual-friend").is_err());
         assert!(store.delete(DEFAULT_PERSONA_ID).is_err());
-        assert!(store.get("casual-friend").is_some());
         assert!(store.get(DEFAULT_PERSONA_ID).is_some());
 
         let reloaded = PersonaStore::load(&paths);
-        assert!(reloaded.get("casual-friend").is_some());
+        assert!(reloaded.get(DEFAULT_PERSONA_ID).is_some());
+        assert_eq!(reloaded.get(&copy.id).unwrap().name, "米娜娘 副本");
 
         store.delete(&created.id).unwrap();
         store.delete(&copy.id).unwrap();
@@ -2411,7 +2239,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_tombstones_keep_old_deletions_but_restore_default_and_visual() {
+    fn legacy_tombstones_restore_mina_and_visual_without_resurrecting_retired_presets() {
         let paths = temp_paths();
         std::fs::create_dir_all(&paths.support).unwrap();
         let mut official = builtin_personas()
@@ -2429,7 +2257,11 @@ mod tests {
         let disk = PersonaDisk {
             version: 2,
             items: vec![official, custom],
-            deleted_builtins: vec!["casual-friend".into(), DEFAULT_PERSONA_ID.into()],
+            deleted_builtins: vec![
+                "casual-friend".into(),
+                "warm-companion".into(),
+                DEFAULT_PERSONA_ID.into(),
+            ],
         };
         std::fs::write(
             paths.personas_file(),
@@ -2441,6 +2273,7 @@ mod tests {
         assert!(store.get(DEFAULT_PERSONA_ID).is_some());
         assert!(store.get("custom-one").is_some());
         assert!(store.get("casual-friend").is_none());
+        assert!(store.get("warm-companion").is_none());
         let official = store.get(DEFAULT_PERSONA_ID).unwrap();
         assert!(official.builtin);
         assert_eq!(official.tagline, "自定义简介");
@@ -2451,15 +2284,82 @@ mod tests {
             "/missing/old-portrait.png"
         );
         assert!(store.delete(DEFAULT_PERSONA_ID).is_err());
-        assert!(store.delete("warm-companion").is_err());
 
         let on_disk: PersonaDisk =
             serde_json::from_str(&std::fs::read_to_string(paths.personas_file()).unwrap()).unwrap();
-        assert_eq!(on_disk.deleted_builtins, vec!["casual-friend"]);
+        assert_eq!(on_disk.version, PERSONA_DISK_VERSION);
+        assert!(on_disk.deleted_builtins.is_empty());
 
         store.restore_builtins().unwrap();
-        assert!(store.get("casual-friend").is_some());
-        assert!(store.delete("casual-friend").is_err());
+        assert!(store.get("casual-friend").is_none());
+        assert!(store.get("warm-companion").is_none());
+        assert!(store.get("custom-one").is_some());
+        let _ = std::fs::remove_dir_all(paths.home);
+    }
+
+    #[test]
+    fn v3_migration_removes_retired_builtins_and_preserves_custom_personas() {
+        let paths = temp_paths();
+        std::fs::create_dir_all(&paths.support).unwrap();
+        let mut official = builtin_personas().pop().unwrap();
+        official.tagline = "保留我的米娜娘设定".into();
+        let mut items = vec![official];
+        for (id, name) in [
+            ("casual-friend", "日常好友"),
+            ("warm-companion", "温柔陪伴"),
+            ("sharp-buddy", "毒舌损友"),
+            ("coding-partner", "干练搭档"),
+            ("writing-editor", "文字润色"),
+        ] {
+            items.push(Persona {
+                id: id.into(),
+                name: name.into(),
+                builtin: true,
+                ..Default::default()
+            });
+        }
+        items.push(Persona {
+            id: "custom-one".into(),
+            name: "我的自定义身份".into(),
+            system_prompt: "保留自定义提示词".into(),
+            ..Default::default()
+        });
+        let disk = PersonaDisk {
+            version: 3,
+            items,
+            deleted_builtins: vec!["casual-friend".into(), DEFAULT_PERSONA_ID.into()],
+        };
+        std::fs::write(
+            paths.personas_file(),
+            serde_json::to_string_pretty(&disk).unwrap(),
+        )
+        .unwrap();
+
+        let store = PersonaStore::load(&paths);
+        let ids: Vec<String> = store.list().into_iter().map(|item| item.id).collect();
+        assert_eq!(
+            ids,
+            vec![DEFAULT_PERSONA_ID.to_string(), "custom-one".into()]
+        );
+        assert_eq!(
+            store.get(DEFAULT_PERSONA_ID).unwrap().tagline,
+            "保留我的米娜娘设定"
+        );
+        assert_eq!(
+            store.get("custom-one").unwrap().system_prompt,
+            "保留自定义提示词"
+        );
+
+        let persisted: PersonaDisk =
+            serde_json::from_str(&std::fs::read_to_string(paths.personas_file()).unwrap()).unwrap();
+        assert_eq!(persisted.version, PERSONA_DISK_VERSION);
+        assert_eq!(persisted.items.len(), 2);
+        assert!(persisted.deleted_builtins.is_empty());
+        assert!(persisted
+            .items
+            .iter()
+            .all(|item| !is_retired_builtin_persona_id(&item.id)));
+
         let _ = std::fs::remove_dir_all(paths.home);
     }
 
@@ -2507,16 +2407,16 @@ mod tests {
         let store = PersonaStore::load(&paths);
 
         assert_eq!(
-            store.find_by_id_or_name("casual-friend").unwrap().id,
-            "casual-friend"
+            store.find_by_id_or_name(DEFAULT_PERSONA_ID).unwrap().id,
+            DEFAULT_PERSONA_ID
         );
         assert_eq!(
-            store.find_by_id_or_name("CASUAL-FRIEND").unwrap().id,
-            "casual-friend"
+            store.find_by_id_or_name("MINA-OFFICIAL").unwrap().id,
+            DEFAULT_PERSONA_ID
         );
         assert_eq!(
-            store.find_by_id_or_name(" 日常好友 ").unwrap().id,
-            "casual-friend"
+            store.find_by_id_or_name(" 米娜娘 ").unwrap().id,
+            DEFAULT_PERSONA_ID
         );
         assert!(store.find_by_id_or_name("不存在").is_none());
         assert!(store.find_by_id_or_name("   ").is_none());
@@ -2676,7 +2576,7 @@ mod tests {
     }
 
     #[test]
-    fn load_migrates_v1_builtin_identities_without_clobbering_custom() {
+    fn load_removes_v1_retired_builtin_and_preserves_custom_persona() {
         let paths = temp_paths();
         std::fs::create_dir_all(&paths.support).unwrap();
         let v1 = json!({
@@ -2707,12 +2607,10 @@ mod tests {
         .unwrap();
 
         let store = PersonaStore::load(&paths);
-        let casual = store.get("casual-friend").unwrap();
-        assert_eq!(casual.tagline, "custom tagline");
-        assert_eq!(casual.identity.name, "林夏");
-        assert_eq!(casual.identity.image_seed, Some(104821));
+        assert!(store.get("casual-friend").is_none());
 
         let custom = store.get("custom-user").unwrap();
+        assert_eq!(custom.name, "老朋友");
         assert!(custom.identity.is_empty());
         assert!(
             store
@@ -2879,7 +2777,7 @@ mod tests {
         let store = PersonaStore::load(&paths);
         // Built-ins still serve in memory, but the file (and the custom
         // personas inside it) is not overwritten by the seed set.
-        assert_eq!(store.list().len(), 6);
+        assert_eq!(store.list().len(), 1);
         assert!(!path.exists());
         assert_eq!(
             std::fs::read_to_string(path.with_extension("corrupt")).unwrap(),

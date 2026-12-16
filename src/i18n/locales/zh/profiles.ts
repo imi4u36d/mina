@@ -81,7 +81,7 @@ export default {
   identityHint: "让 AI 知道自己的名字、身材与长相，并用形象照和固定 seed 保持每次拍出来的样子一致",
   evidenceCount: "{{count}} 张证据",
   profileNameLabel: "名字 / 称呼",
-  profileNamePlaceholder: "例如：米娜娘、林夏",
+  profileNamePlaceholder: "例如：米娜娘、我的搭档",
   genderAgeLabel: "性别与年龄",
   genderAgeHint: "例如：22岁女生",
   genderAgePlaceholder: "例如：22岁女生",
