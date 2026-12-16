@@ -181,8 +181,8 @@
 }
 
 .codex-search-input:focus {
-  border-color: var(--accent-fill);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  border-color: color-mix(in oklab, var(--accent) 44%, var(--line-strong));
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .codex-search-clear {
@@ -2081,5 +2081,504 @@ button.diff-branch-chip {
 button.diff-branch-chip:hover {
   border-color: var(--accent-line);
   color: var(--accent);
+}
+
+/* ============================================================================
+   Codex Interaction & Motion Pass
+   ============================================================================ */
+
+.sidebar-reveal-btn {
+  display: none;
+  flex: none;
+}
+
+.app.is-sidebar-collapsed .sidebar-reveal-btn {
+  display: inline-flex;
+}
+
+.app.is-resizing,
+.app.is-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+.pane-resizer::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0;
+  transform: translate(-50%, -50%) scaleY(0.55);
+  transition:
+    opacity var(--motion-fast) ease,
+    transform var(--motion-base) var(--ease-spring);
+  pointer-events: none;
+}
+
+.pane-resizer:hover::before,
+.pane-resizer:focus-visible::before,
+.pane-resizer.is-dragging::before {
+  opacity: 1;
+  transform: translate(-50%, -50%) scaleY(1);
+}
+
+.pane-resizer:focus-visible {
+  outline: none;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.pane-resizer.is-reset {
+  animation: pane-reset-pulse 300ms var(--ease-spring-out);
+}
+
+.drawer-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 44;
+  background: rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+.dark .drawer-scrim {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+/* Codex-like neutral selection: use accent only for intent, not chrome. */
+.codex-project-group.is-current > .codex-project-head-wrap .codex-project-head {
+  border-color: color-mix(in oklab, var(--ink) 10%, transparent);
+  background: color-mix(in oklab, var(--ink) 5.5%, transparent);
+  box-shadow: 0 1px 2px color-mix(in oklab, var(--ink) 4%, transparent);
+}
+
+.codex-project-group.is-current > .codex-project-head-wrap .codex-project-icon {
+  color: var(--ink2);
+}
+
+.codex-thread-row.is-active {
+  background: color-mix(in oklab, var(--ink) 7.5%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in oklab, var(--ink) 36%, transparent);
+}
+
+.codex-project-group:has(.codex-thread-wrap.is-active) .codex-project-head {
+  background: color-mix(in oklab, var(--ink) 6.5%, transparent);
+}
+
+.topbar-icon-btn.is-active,
+.chat-toolbar-btn.is-active {
+  background: color-mix(in oklab, var(--ink) 6.5%, transparent);
+  color: var(--ink);
+}
+
+.codex-sidebar-settings-btn.is-active .codex-sidebar-settings-icon,
+.settings-nav-item.is-active svg,
+.ws-dir-icon,
+.ws-row.is-dir .ws-entry-icon {
+  color: var(--ink2);
+}
+
+.ws-row:hover .ws-entry-icon,
+.ws-dir-btn:hover .ws-dir-icon {
+  color: var(--ink);
+}
+
+.ws-actions .icon-btn.is-active {
+  background: color-mix(in oklab, var(--ink) 6.5%, transparent);
+  color: var(--ink);
+}
+
+.codex-tree-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 44px 18px;
+  line-height: 1.5;
+}
+
+.codex-tree-empty svg {
+  margin-bottom: 4px;
+  color: var(--ink3);
+  opacity: 0.65;
+}
+
+.codex-tree-empty-title {
+  color: var(--ink2);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.codex-tree-empty-detail {
+  max-width: 190px;
+  color: var(--ink3);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+/* Align inspector chrome with the 44px topbar rhythm. */
+.inspector-head {
+  height: 44px;
+  padding: 0 8px 0 10px;
+}
+
+.inspector-tabs {
+  gap: 2px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.inspector-tab {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: var(--ink3);
+}
+
+.inspector-tab:hover {
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
+  color: var(--ink);
+}
+
+.inspector-tab.is-active {
+  background: color-mix(in oklab, var(--ink) 7%, transparent);
+  color: var(--ink);
+  box-shadow: none;
+}
+
+.dark .inspector-tab.is-active {
+  background: color-mix(in oklab, var(--ink) 10%, transparent);
+}
+
+.inspector-tab:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: -2px;
+}
+
+/* Page, settings and inspector transitions */
+.page-view.animate-page-enter[data-page-direction="forward"] {
+  animation: page-enter-forward var(--motion-page) var(--ease-spring-out) both;
+}
+
+.page-view.animate-page-enter[data-page-direction="back"] {
+  animation: page-enter-back var(--motion-page) var(--ease-spring-out) both;
+}
+
+.settings-panel.animate-page-enter[data-tab-direction="forward"] {
+  animation: panel-enter-forward var(--motion-base) var(--ease-spring-out) both;
+}
+
+.settings-panel.animate-page-enter[data-tab-direction="back"] {
+  animation: panel-enter-back var(--motion-base) var(--ease-spring-out) both;
+}
+
+.inspector-panel.animate-page-enter,
+.inspector-panel.is-entering {
+  animation: panel-enter-forward 180ms var(--ease-spring-out) both;
+}
+
+.file-preview-pane[data-preview-state="open"] {
+  animation: preview-in 180ms var(--ease-spring-out) both;
+}
+
+.file-preview-pane[data-preview-state="closing"],
+.file-preview-pane.is-closing {
+  pointer-events: none;
+  animation: preview-out 180ms var(--ease-exit) both;
+}
+
+.diff-inline-viewer:not(.hidden) {
+  animation: preview-in 160ms var(--ease-spring-out) both;
+}
+
+.drawer-forks:not(.hidden) {
+  animation: preview-in 180ms var(--ease-spring-out) both;
+}
+
+/* Sidebar search, project groups and tree motion */
+.codex-search-wrap {
+  height: 38px;
+  overflow: hidden;
+}
+
+.codex-search-wrap.is-open {
+  animation: sidebar-search-open 180ms var(--ease-spring-out) both;
+}
+
+.codex-search-wrap.is-closing {
+  pointer-events: none;
+  animation: sidebar-search-close 180ms var(--ease-exit) both;
+}
+
+.codex-thread-list.is-expanding,
+.codex-thread-list.is-collapsing {
+  overflow: hidden;
+  interpolate-size: allow-keywords;
+  will-change: height, opacity, transform;
+}
+
+.codex-thread-list.is-expanding {
+  animation: sidebar-list-expand 200ms var(--ease-spring-out) both;
+}
+
+.codex-thread-list.is-collapsing {
+  pointer-events: none;
+  animation: sidebar-list-collapse 200ms var(--ease-exit) both;
+}
+
+.codex-thread-list.is-expanding.is-expanding-history {
+  animation: sidebar-history-expand 180ms var(--ease-spring-out) both;
+}
+
+.codex-thread-wrap.is-renaming {
+  cursor: default;
+}
+
+.codex-thread-row.is-renaming {
+  cursor: default;
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+}
+
+.codex-thread-row.is-renaming .codex-thread-rename {
+  width: 100%;
+}
+
+.codex-tree-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+  color: var(--ink3);
+  opacity: 0.65;
+}
+
+/* Workspace tree expand/collapse */
+.ws-children {
+  overflow: hidden;
+  interpolate-size: allow-keywords;
+  will-change: height, opacity, transform;
+}
+
+.ws-children.is-expanding {
+  animation: ws-children-expand 180ms var(--ease-spring-out) both;
+}
+
+.ws-children.is-collapsing {
+  pointer-events: none;
+  animation: ws-children-collapse 180ms var(--ease-exit) both;
+}
+
+.ws-row-wrap.is-expanding .ws-chevron,
+.ws-row-wrap.is-collapsing .ws-chevron {
+  transition-duration: 180ms;
+}
+
+.ws-row:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: -2px;
+}
+
+@keyframes sidebar-search-open {
+  from {
+    height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    height: 38px;
+    padding-top: 6px;
+    padding-bottom: 4px;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes sidebar-search-close {
+  from {
+    height: 38px;
+    padding-top: 6px;
+    padding-bottom: 4px;
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes sidebar-list-expand {
+  from {
+    height: 0;
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    height: var(--codex-motion-height, auto);
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes sidebar-list-collapse {
+  from {
+    height: var(--codex-motion-height, auto);
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    height: 0;
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes sidebar-history-expand {
+  from {
+    opacity: 0.35;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ws-children-expand {
+  from {
+    height: 0;
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    height: var(--ws-motion-height, auto);
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ws-children-collapse {
+  from {
+    height: var(--ws-motion-height, auto);
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    height: 0;
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes preview-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* Menus and popovers: crisp enter, quick reverse, keyboard-friendly states */
+.codex-popover:not(.hidden):not(.is-closing) .codex-popover-item {
+  animation: menu-item-in 150ms var(--ease-spring-out) both;
+}
+
+.codex-popover:not(.hidden):not(.is-closing) .codex-popover-item:nth-of-type(2) {
+  animation-delay: 18ms;
+}
+
+.codex-popover:not(.hidden):not(.is-closing) .codex-popover-item:nth-of-type(n + 3) {
+  animation-delay: 34ms;
+}
+
+.codex-popover.is-closing,
+.composer-mode-popover.is-closing,
+.thinking-popover.is-closing,
+.codex-ctx-menu.is-closing {
+  pointer-events: none;
+  animation: popover-out 110ms var(--ease-exit) both;
+}
+
+.codex-popover-item:focus-visible,
+.codex-ctx-item:focus-visible,
+.composer-mode-item:focus-visible {
+  outline: none;
+  background: color-mix(in oklab, var(--ink) 8%, transparent);
+  color: var(--ink);
+}
+
+.modal-panel.animate-modal-in {
+  animation: modal-in 240ms var(--ease-spring-out) both;
+}
+
+.modal-panel.animate-modal-out {
+  animation: modal-out 180ms var(--ease-exit) both;
+}
+
+.modal-scrim.animate-backdrop-in {
+  animation: backdrop-in 180ms ease both;
+}
+
+.modal-scrim.animate-backdrop-out {
+  animation: backdrop-out 150ms ease both;
+}
+
+.composer-workspace-chip,
+.composer-mode-btn,
+.thinking-trigger,
+.model-picker-btn,
+.topbar-project-pill,
+.topbar-open-btn,
+.topbar-icon-btn {
+  -webkit-app-region: no-drag;
+}
+
+@media (max-width: 720px) {
+  .composer-workspace-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .app.is-inspector-open .codex-inspector {
+    width: min(var(--codex-inspector-width), calc(100vw - 40px));
+  }
+}
+
+@media (max-width: 720px) {
+  .app:not(.is-sidebar-collapsed) .codex-sidebar {
+    width: min(var(--codex-sidebar-width), calc(100vw - 52px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-delay: 0s !important;
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-delay: 0s !important;
+    transition-duration: 0.001ms !important;
+  }
 }
 
