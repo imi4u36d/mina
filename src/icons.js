@@ -3,6 +3,8 @@
 const ICON_PATHS = {
   overview:
     '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.6" /><rect x="14" y="3.5" width="6.5" height="6.5" rx="1.6" /><rect x="3.5" y="14" width="6.5" height="6.5" rx="1.6" /><rect x="14" y="14" width="6.5" height="6.5" rx="1.6" />',
+  computer:
+    '<rect x="4" y="4.5" width="16" height="11" rx="2" /><path d="M2.5 18.5h19" />',
   chat:
     '<path d="M20 12.2c0 3.6-3.6 6.5-8 6.5-1 0-2-.15-2.9-.42L4.5 20l1.2-3.5A6.2 6.2 0 0 1 4 12.2C4 8.6 7.6 5.7 12 5.7s8 2.9 8 6.5Z" />',
   models:

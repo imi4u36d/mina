@@ -3168,6 +3168,78 @@ kbd {
   max-width: 720px;
 }
 
+.composer-workspace-picker {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 34px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 16px 16px 0 0;
+  background: color-mix(in oklab, var(--ink) 3.2%, var(--surface));
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.composer-workspace-picker::-webkit-scrollbar {
+  display: none;
+}
+
+.composer-workspace-picker.is-prompting {
+  animation: workspace-picker-nudge 300ms ease;
+}
+
+@keyframes workspace-picker-nudge {
+  0%, 100% { transform: translateX(0); }
+  30% { transform: translateX(-4px); }
+  60% { transform: translateX(4px); }
+}
+
+.composer-workspace-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.composer-workspace-chip:hover {
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+
+.composer-workspace-chip-icon {
+  display: inline-flex;
+  flex: none;
+}
+
+.composer-workspace-chip-label {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-workspace-more {
+  padding: 0 7px;
+  color: var(--ink3);
+}
+
+.composer-column.has-workspace-picker .composer-shell {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
 .composer-shell {
   position: relative;
   overflow: visible;
@@ -5188,6 +5260,7 @@ kbd {
   .breathing-dot,
   .working-orbit,
   .shimmer-label,
+  .composer-workspace-picker.is-prompting,
   .pulse-dot-ring,
   .welcome-aura,
   .welcome-aura::before,

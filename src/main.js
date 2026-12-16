@@ -244,6 +244,7 @@ const chatStageSpacer = document.getElementById("chat-stage-spacer");
 const jumpBottomBtn = document.getElementById("jump-bottom");
 
 const composerColumn = document.getElementById("composer-column");
+const composerWorkspacePicker = document.getElementById("composer-workspace-picker");
 const composerShell = document.getElementById("composer-shell");
 const composerBannerCollapse = document.getElementById("composer-banner-collapse");
 const extensionStatusEl = document.getElementById("extension-status");
@@ -1133,6 +1134,7 @@ function activeTab() {
 }
 
 function renderSidebar() {
+  renderComposerWorkspacePicker();
   if (!codexSidebar) return;
   const active = activeTab();
   codexSidebar.render({
@@ -2486,6 +2488,99 @@ function updateWorkspaceChrome(dirPath) {
   const label = path ? dirBaseName(path) : "工作目录";
   if (workspacePillLabel) workspacePillLabel.textContent = label;
   if (workspacePill) workspacePill.title = path ? `项目目录：${path}（点击切换）` : "切换项目目录";
+  renderComposerWorkspacePicker();
+}
+
+async function selectComposerWorkspace(dir) {
+  const target = normalizeDirPath(dir || "");
+  if (!target) return;
+  if (streaming || piRun.active) {
+    toast("请先停止当前回答再切换工作目录。", "warning");
+    return;
+  }
+  rememberPinnedProject(target);
+  const tab = activeTab();
+  if (tab) tab.cwd = target;
+  piSettings.cwd = target;
+  savePiSettings();
+  persistTabs();
+  await codexInspector?.setRootDir(target);
+  updateWorkspaceChrome(target);
+  securityCenter?.loadChecks();
+  projectRules?.load();
+  renderSidebar();
+  typedInput.focus();
+}
+
+async function pickComposerWorkspace() {
+  try {
+    const initialDir = effectiveTabCwd(activeTab()) || resolvedDefaultDir || null;
+    const picked = await invoke("workspace_pick_folder", { initialDir });
+    if (picked) await selectComposerWorkspace(picked);
+  } catch (err) {
+    toast(`选择目录失败：${errorText(err)}`, "error");
+  }
+}
+
+function renderComposerWorkspacePicker() {
+  if (!composerWorkspacePicker) return;
+  const hasWorkspace = Boolean(effectiveTabCwd(activeTab()));
+  composerWorkspacePicker.classList.toggle("hidden", hasWorkspace);
+  composerColumn?.classList.toggle("has-workspace-picker", !hasWorkspace);
+  if (hasWorkspace) return;
+
+  composerWorkspacePicker.replaceChildren();
+
+  const defaultDir = normalizeDirPath(resolvedDefaultDir);
+  if (defaultDir) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "composer-workspace-chip tactile";
+    btn.title = `使用默认目录：${defaultDir}`;
+    btn.innerHTML = `<span class="composer-workspace-chip-icon">${iconSvg("computer", { size: 13 })}</span><span>此计算机</span>`;
+    btn.addEventListener("click", () => {
+      selectComposerWorkspace(defaultDir);
+    });
+    composerWorkspacePicker.appendChild(btn);
+  }
+
+  const projects = [...new Set(pinnedProjects.map(normalizeDirPath).filter(Boolean))]
+    .filter((dir) => dir !== defaultDir)
+    .slice(0, 3);
+  for (const dir of projects) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "composer-workspace-chip tactile";
+    btn.title = dir;
+    btn.innerHTML = `<span class="composer-workspace-chip-icon">${iconSvg("folder", { size: 13 })}</span><span class="composer-workspace-chip-label"></span>`;
+    btn.querySelector(".composer-workspace-chip-label").textContent = dirBaseName(dir);
+    btn.addEventListener("click", () => {
+      selectComposerWorkspace(dir);
+    });
+    composerWorkspacePicker.appendChild(btn);
+  }
+
+  const moreBtn = document.createElement("button");
+  moreBtn.type = "button";
+  moreBtn.className = "composer-workspace-chip composer-workspace-more tactile";
+  moreBtn.title = "选择工作区…";
+  moreBtn.setAttribute("aria-label", "选择工作区");
+  moreBtn.innerHTML = iconSvg("more", { size: 14 });
+  moreBtn.addEventListener("click", () => {
+    const items = [...new Set(pinnedProjects.map(normalizeDirPath).filter(Boolean))].map((dir) => ({
+      icon: "folder",
+      label: dirBaseName(dir),
+      run: () => selectComposerWorkspace(dir),
+    }));
+    if (items.length) items.push({ separator: true });
+    items.push({
+      icon: "folderPlus",
+      label: "选择其他目录…",
+      run: () => pickComposerWorkspace(),
+    });
+    openAppContextMenu({ anchorEl: moreBtn, items });
+  });
+  composerWorkspacePicker.appendChild(moreBtn);
 }
 
 function updateGitChrome(summary) {
@@ -5328,8 +5423,14 @@ async function sendPi() {
   const images = attachments.getImages();
   if (!text && !images.length) return;
   if (!effectiveTabCwd(activeTab())) {
-    const picked = await pickWorkspaceFolder({ createThread: false, silent: true });
-    if (!picked || !effectiveTabCwd(activeTab())) return;
+    renderComposerWorkspacePicker();
+    composerWorkspacePicker?.classList.remove("is-prompting");
+    if (composerWorkspacePicker) {
+      void composerWorkspacePicker.offsetWidth;
+      composerWorkspacePicker.classList.add("is-prompting");
+    }
+    toast("请先在上方选择工作区", "info", 2200);
+    return;
   }
   if (streaming) {
     await queuePiMessage(text, images);
