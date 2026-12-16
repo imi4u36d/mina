@@ -62,9 +62,7 @@ function saveCollapsedSet(set) {
  */
 export function createCodexSidebar({
   rootEl,
-  onToggleCollapse,
   onNewThread,
-  onOpenSkills,
   onOpenSettings,
   onAddProject,
   onArchiveProject,
@@ -97,40 +95,7 @@ export function createCodexSidebar({
 
   rootEl.innerHTML = `
     <div class="codex-sidebar-inner">
-      <header class="codex-sidebar-head" data-tauri-drag-region>
-        <div class="codex-sidebar-head-actions">
-          <button
-            type="button"
-            class="codex-head-btn tactile"
-            data-sb-collapse
-            title="收起侧边栏 (⌘B)"
-            aria-label="收起侧边栏"
-          >
-            ${iconSvg("sidebar", { size: 15 })}
-          </button>
-          <button
-            type="button"
-            class="codex-head-btn tactile"
-            data-sb-new-top
-            title="新建会话 (⌘N)"
-            aria-label="新建会话"
-          >
-            ${iconSvg("compose", { size: 15 })}
-          </button>
-        </div>
-      </header>
-
-      <nav class="codex-nav" aria-label="主导航">
-        <button type="button" class="codex-nav-item tactile" data-sb-nav="new">
-          <span class="codex-nav-icon">${iconSvg("compose", { size: 14.5 })}</span>
-          <span class="codex-nav-label">新建会话</span>
-          <kbd class="codex-nav-kbd">⌘N</kbd>
-        </button>
-        <button type="button" class="codex-nav-item tactile" data-sb-nav="skills">
-          <span class="codex-nav-icon">${iconSvg("spark", { size: 14.5 })}</span>
-          <span class="codex-nav-label">命令与技能</span>
-        </button>
-      </nav>
+      <header class="codex-sidebar-head" data-tauri-drag-region></header>
 
       <div class="codex-section-head">
         <span class="codex-section-title" data-sb-section-title>会话</span>
@@ -209,10 +174,6 @@ export function createCodexSidebar({
     </div>
   `;
 
-  const collapseBtn = rootEl.querySelector("[data-sb-collapse]");
-  const newTopBtn = rootEl.querySelector("[data-sb-new-top]");
-  const navNewBtn = rootEl.querySelector('[data-sb-nav="new"]');
-  const navSkillsBtn = rootEl.querySelector('[data-sb-nav="skills"]');
   const sectionTitleEl = rootEl.querySelector("[data-sb-section-title]");
   const searchToggleBtn = rootEl.querySelector("[data-sb-search-toggle]");
   const archivedToggleBtn = rootEl.querySelector("[data-sb-archived-toggle]");
@@ -828,11 +789,6 @@ export function createCodexSidebar({
     archivedToggleBtn.classList.toggle("is-active", showArchived);
     archivedToggleBtn.setAttribute("aria-pressed", showArchived ? "true" : "false");
 
-    navSkillsBtn.classList.toggle(
-      "is-active",
-      state.activePage === "settings" && state.settingsPanel === "skills"
-    );
-
     if (showArchived) {
       renderArchivedView(state, query);
       return;
@@ -1013,10 +969,6 @@ export function createCodexSidebar({
     }
   }
 
-  collapseBtn.addEventListener("click", () => onToggleCollapse?.());
-  newTopBtn.addEventListener("click", () => onNewThread?.());
-  navNewBtn.addEventListener("click", () => onNewThread?.());
-  navSkillsBtn.addEventListener("click", () => onOpenSkills?.());
   searchToggleBtn.addEventListener("click", () => toggleSearch());
   archivedToggleBtn.addEventListener("click", () => {
     showArchived = !showArchived;
