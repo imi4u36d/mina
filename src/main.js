@@ -33,6 +33,7 @@ import { createQuickOpen } from "./quick-open.js";
 import { createGitCommitDialog } from "./git-commit.js";
 import { createProjectRules } from "./project-rules.js";
 import { createHunkReview } from "./hunk-review.js";
+import { createModalController, shouldReduceMotion } from "./ui-motion.js";
 import {
   compactModelName,
   hostOfUrl,
@@ -199,6 +200,8 @@ const workspaceMenu = document.getElementById("workspace-menu");
 const topbarOpenBtn = document.getElementById("topbar-open-btn");
 const topbarOpenMenu = document.getElementById("topbar-open-menu");
 const inspectorToggleBtn = document.getElementById("inspector-toggle-btn");
+const sidebarRevealBtn = document.getElementById("sidebar-reveal-btn");
+const drawerScrimEl = document.getElementById("drawer-scrim");
 
 const viewChat = document.getElementById("view-chat");
 const viewSettings = document.getElementById("view-settings");
@@ -407,6 +410,13 @@ function formatRelativeTime(unixSeconds) {
   return new Date(unixSeconds * 1000).toLocaleDateString();
 }
 
+function prefersReducedMotion() {
+  return shouldReduceMotion({
+    system: Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches),
+    manual: document.documentElement.classList.contains("reduce-motion"),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Initialize Modular UI Components
 // ---------------------------------------------------------------------------
@@ -473,6 +483,9 @@ const thinkingSlider = createThinkingSlider({
   container: thinkingSliderHost,
   onChange: (level) => {
     applyPiThinking(level);
+  },
+  onOpenModel: () => {
+    openModelPicker();
   },
 });
 
@@ -749,18 +762,25 @@ function splitPiModelKey(key) {
 }
 
 function currentPiModel() {
+  const stateModel = pi.state?.model;
+  const validStateModel =
+    stateModel && stateModel.id !== "unknown" && stateModel.provider !== "unknown"
+      ? stateModel
+      : null;
   if (piSettings.model) {
     const { provider, modelId } = splitPiModelKey(piSettings.model);
     const found = pi.models.find(
       (m) => m.provider === provider && m.id === modelId
     );
     if (found) return found;
-    if (pi.state?.model && piModelKey(pi.state.model) === piSettings.model) {
-      return pi.state.model;
+    // Never synthesize a model from localStorage: if Pi did not report it as
+    // available, it does not exist in the current provider configuration.
+    if (validStateModel && piModelKey(validStateModel) === piSettings.model) {
+      return validStateModel;
     }
-    return { provider, id: modelId, name: modelId };
+    return null;
   }
-  return pi.state?.model || null;
+  return validStateModel;
 }
 
 // ---------------------------------------------------------------------------
@@ -787,10 +807,20 @@ function setStatus(state, label, title) {
 // ---------------------------------------------------------------------------
 function setPage(page) {
   const target = page === "settings" ? "settings" : "chat";
+  const previous = currentPage;
+  if (previous === target) return;
   currentPage = target;
   closeAllTopbarMenus();
-  viewChat?.classList.toggle("hidden", target !== "chat");
-  viewSettings?.classList.toggle("hidden", target !== "settings");
+  const targetView = target === "settings" ? viewSettings : viewChat;
+  const previousView = target === "settings" ? viewChat : viewSettings;
+  previousView?.classList.add("hidden");
+  targetView?.classList.remove("hidden");
+  if (targetView && !prefersReducedMotion()) {
+    targetView.dataset.pageDirection = target === "settings" ? "forward" : "back";
+    targetView.classList.remove("animate-page-enter");
+    void targetView.offsetWidth;
+    targetView.classList.add("animate-page-enter");
+  }
 
   topbarChatContext?.classList.toggle("hidden", target !== "chat");
   topbarSubpageBar?.classList.toggle("hidden", target === "chat");
@@ -816,7 +846,10 @@ function activateSettingsPanel(panel) {
   if (!["appearance", "security", "verification", "context", "skills", "backends", "about"].includes(panel)) {
     panel = "appearance";
   }
+  const previousPanel = lastSettingsPanel;
   lastSettingsPanel = panel;
+  const order = ["appearance", "security", "verification", "context", "skills", "backends", "about"];
+  const direction = order.indexOf(panel) >= order.indexOf(previousPanel) ? "forward" : "back";
   for (const item of settingsNavItems) {
     const active = item.dataset.panel === panel;
     item.classList.toggle("is-active", active);
@@ -826,7 +859,8 @@ function activateSettingsPanel(panel) {
   for (const sec of settingsPanels) {
     const active = sec.dataset.panel === panel;
     sec.classList.toggle("hidden", !active);
-    if (active) {
+    if (active && panel !== previousPanel && !prefersReducedMotion()) {
+      sec.dataset.tabDirection = direction;
       sec.classList.remove("animate-page-enter");
       void sec.offsetWidth;
       sec.classList.add("animate-page-enter");
@@ -855,8 +889,22 @@ function openSettings(panel) {
   setPage("settings");
 }
 
-for (const item of settingsNavItems) {
+for (const [index, item] of settingsNavItems.entries()) {
   item.addEventListener("click", () => activateSettingsPanel(item.dataset.panel));
+  item.addEventListener("keydown", (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    let nextIndex = index;
+    if (event.key === "ArrowDown") nextIndex = (index + 1) % settingsNavItems.length;
+    else if (event.key === "ArrowUp") {
+      nextIndex = (index - 1 + settingsNavItems.length) % settingsNavItems.length;
+    } else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = settingsNavItems.length - 1;
+    else return;
+    event.preventDefault();
+    const next = settingsNavItems[nextIndex];
+    activateSettingsPanel(next.dataset.panel);
+    next.focus();
+  });
 }
 
 topbarBackBtn?.addEventListener("click", () => setPage("chat"));
@@ -958,7 +1006,7 @@ function showEmptyUi() {
 
 function scrollToBottom(smooth = false) {
   if (!chatEl) return;
-  if (smooth) {
+  if (smooth && !prefersReducedMotion()) {
     chatEl.scrollTo({ top: chatEl.scrollHeight, behavior: "smooth" });
   } else {
     chatEl.scrollTop = chatEl.scrollHeight;
@@ -1277,7 +1325,7 @@ function resetTransientTabState() {
     const owner = findTab(request.tabId) || activeTab();
     if (owner) owner.pendingUi.push(request);
     piUiActive = null;
-    piUiModal?.classList.add("hidden");
+    piUiModalController?.close();
   }
   piUiQueue.length = 0;
   clearTimeout(piRun.abortTimer);
@@ -1831,7 +1879,7 @@ async function closeAgentTab(id, { silent = false } = {}) {
     piUiQueue.length = 0;
     if (piUiActive) {
       piUiActive = null;
-      piUiModal?.classList.add("hidden");
+      piUiModalController?.close();
     }
   }
   if (wasActive || tab.runtime?.connected) {
@@ -2338,9 +2386,49 @@ function applyPaneWidths() {
   } catch (_) {}
 }
 
-function setupPaneResizer({ resizerEl, cssVar, storageKey, min, max, side }) {
+function setupPaneResizer({
+  resizerEl,
+  cssVar,
+  storageKey,
+  min,
+  max,
+  side,
+  defaultValue,
+  label,
+}) {
   if (!resizerEl || !appEl) return;
   let dragging = false;
+  let storedWidth = null;
+  try {
+    storedWidth = localStorage.getItem(storageKey);
+  } catch (_) {}
+  let currentWidth = clampPaneWidth(
+    storedWidth,
+    min,
+    max,
+    defaultValue
+  );
+
+  const syncResizerA11y = () => {
+    resizerEl.setAttribute("aria-valuemin", String(min));
+    resizerEl.setAttribute("aria-valuemax", String(max));
+    resizerEl.setAttribute("aria-valuenow", String(currentWidth));
+    resizerEl.setAttribute("aria-valuetext", `${label}宽度 ${currentWidth} 像素`);
+  };
+
+  const setWidth = (value, { persist = false } = {}) => {
+    currentWidth = clampPaneWidth(value, min, max, defaultValue);
+    appEl.style.setProperty(cssVar, `${currentWidth}px`);
+    syncResizerA11y();
+    if (persist) {
+      try {
+        localStorage.setItem(storageKey, String(currentWidth));
+      } catch (_) {}
+    }
+    return currentWidth;
+  };
+
+  setWidth(currentWidth);
 
   resizerEl.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
@@ -2355,8 +2443,7 @@ function setupPaneResizer({ resizerEl, cssVar, storageKey, min, max, side }) {
     if (!dragging) return;
     const rect = appEl.getBoundingClientRect();
     const raw = side === "left" ? e.clientX - rect.left : rect.right - e.clientX;
-    const width = clampPaneWidth(raw, min, max, side === "left" ? 264 : 340);
-    appEl.style.setProperty(cssVar, `${width}px`);
+    setWidth(raw);
   });
 
   const endDrag = (e) => {
@@ -2367,16 +2454,39 @@ function setupPaneResizer({ resizerEl, cssVar, storageKey, min, max, side }) {
     if (resizerEl.hasPointerCapture(e.pointerId)) {
       resizerEl.releasePointerCapture(e.pointerId);
     }
-    const cur = parseInt(getComputedStyle(appEl).getPropertyValue(cssVar), 10);
-    if (Number.isFinite(cur)) {
-      try {
-        localStorage.setItem(storageKey, String(cur));
-      } catch (_) {}
-    }
+    setWidth(currentWidth, { persist: true });
   };
 
   resizerEl.addEventListener("pointerup", endDrag);
   resizerEl.addEventListener("pointercancel", endDrag);
+  resizerEl.addEventListener("lostpointercapture", (e) => {
+    if (dragging) endDrag(e);
+  });
+  resizerEl.addEventListener("dblclick", () => {
+    setWidth(defaultValue, { persist: true });
+    resizerEl.classList.remove("is-reset");
+    void resizerEl.offsetWidth;
+    resizerEl.classList.add("is-reset");
+  });
+  resizerEl.addEventListener("animationend", () => {
+    resizerEl.classList.remove("is-reset");
+  });
+  resizerEl.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const step = e.shiftKey ? 48 : 16;
+    let next = currentWidth;
+    const growKey = side === "left" ? "ArrowRight" : "ArrowLeft";
+    const shrinkKey = side === "left" ? "ArrowLeft" : "ArrowRight";
+    if (e.key === growKey) next += step;
+    else if (e.key === shrinkKey) next -= step;
+    else if (e.key === "Home") next = min;
+    else if (e.key === "End") next = max;
+    else if (e.key === "PageUp") next += 64;
+    else if (e.key === "PageDown") next -= 64;
+    else return;
+    e.preventDefault();
+    setWidth(next, { persist: true });
+  });
 }
 
 function persistSidebarPrefs() {
@@ -2401,24 +2511,93 @@ function syncSidebarUi() {
 
   inspectorToggleBtn?.classList.toggle("is-active", inspectorOpen);
   inspectorToggleBtn?.setAttribute("aria-pressed", inspectorOpen ? "true" : "false");
+  sidebarRevealBtn?.setAttribute("aria-expanded", sidebarOpen ? "true" : "false");
 
   if (chatHistoryBtn) {
     chatHistoryBtn.classList.toggle("is-active", sidebarOpen);
     chatHistoryBtn.setAttribute("aria-pressed", sidebarOpen ? "true" : "false");
     chatHistoryBtn.title = sidebarOpen ? "收起侧边栏" : "展开侧边栏";
   }
+  syncDrawerScrim();
+}
+
+function isSidebarDrawerMode() {
+  return Boolean(window.matchMedia?.("(max-width: 720px)").matches);
+}
+
+function isInspectorDrawerMode() {
+  return Boolean(window.matchMedia?.("(max-width: 960px)").matches);
+}
+
+function syncDrawerScrim() {
+  const sidebarDrawer = sidebarOpen && isSidebarDrawerMode();
+  const inspectorDrawer = inspectorOpen && isInspectorDrawerMode();
+  const active = sidebarDrawer ? "sidebar" : inspectorDrawer ? "inspector" : "";
+  appEl?.setAttribute("data-drawer", active);
+  const mainShell = appEl?.querySelector(".main-shell");
+  const mainStage = appEl?.querySelector(".main-stage");
+  const topbar = document.getElementById("topbar");
+  if (mainShell) mainShell.inert = active === "sidebar";
+  if (mainStage) mainStage.inert = active === "inspector";
+  if (topbar) topbar.inert = active === "inspector";
+  if (codexSidebarEl) {
+    codexSidebarEl.inert =
+      active === "inspector" ? true : !sidebarOpen;
+  }
+  if (codexInspectorEl) {
+    codexInspectorEl.inert =
+      active === "sidebar" ? true : !inspectorOpen;
+  }
+  if (!drawerScrimEl) return;
+  const show = Boolean(active);
+  const wasHidden = drawerScrimEl.classList.contains("hidden");
+  drawerScrimEl.classList.toggle("hidden", !show);
+  drawerScrimEl.setAttribute("aria-hidden", show ? "false" : "true");
+  if (show && wasHidden && !prefersReducedMotion()) {
+    drawerScrimEl.classList.remove("animate-backdrop-in");
+    void drawerScrimEl.offsetWidth;
+    drawerScrimEl.classList.add("animate-backdrop-in");
+  }
+}
+
+function closeSidebarDrawer() {
+  if (sidebarOpen && isSidebarDrawerMode()) closeSidebar();
+}
+
+function closeInspectorDrawer() {
+  if (inspectorOpen && isInspectorDrawerMode()) closeInspector();
 }
 
 function openSidebar() {
+  if (isSidebarDrawerMode() && inspectorOpen) {
+    inspectorOpen = false;
+    drawerForks?.classList.add("hidden");
+  }
   sidebarOpen = true;
   persistSidebarPrefs();
   syncSidebarUi();
+  if (isSidebarDrawerMode()) {
+    requestAnimationFrame(() => {
+      if (!sidebarOpen) return;
+      const target =
+        codexSidebarEl?.querySelector(".codex-thread-row.is-active") ||
+        codexSidebarEl?.querySelector(".codex-project-head") ||
+        codexSidebarEl?.querySelector("[data-sb-settings]");
+      target?.focus({ preventScroll: true });
+    });
+  }
 }
 
 function closeSidebar() {
+  const wasDrawer = sidebarOpen && isSidebarDrawerMode();
   sidebarOpen = false;
   persistSidebarPrefs();
   syncSidebarUi();
+  if (wasDrawer) {
+    requestAnimationFrame(() => {
+      if (!sidebarOpen) sidebarRevealBtn?.focus({ preventScroll: true });
+    });
+  }
 }
 
 function toggleSidebar() {
@@ -2427,6 +2606,9 @@ function toggleSidebar() {
 }
 
 function openInspector(tab) {
+  if (isSidebarDrawerMode() && sidebarOpen) {
+    sidebarOpen = false;
+  }
   if (["diff", "files", "checks", "checkpoints", "session"].includes(tab)) {
     inspectorTab = tab;
     codexInspector?.setTab(tab);
@@ -2447,9 +2629,18 @@ function openInspector(tab) {
     codexInspector?.refreshGit({ silent: true });
   }
   renderSidebar();
+  if (isInspectorDrawerMode() && inspectorOpen) {
+    requestAnimationFrame(() => {
+      if (!inspectorOpen) return;
+      codexInspectorEl
+        ?.querySelector("[data-insp-close]")
+        ?.focus({ preventScroll: true });
+    });
+  }
 }
 
 function closeInspector() {
+  const wasDrawer = inspectorOpen && isInspectorDrawerMode();
   if (piSessionInput) {
     piSessionInput.remove();
     piSessionInput = null;
@@ -2460,6 +2651,11 @@ function closeInspector() {
   syncSidebarUi();
   drawerForks?.classList.add("hidden");
   renderSidebar();
+  if (wasDrawer) {
+    requestAnimationFrame(() => {
+      if (!inspectorOpen) inspectorToggleBtn?.focus({ preventScroll: true });
+    });
+  }
 }
 
 function toggleInspector(tab) {
@@ -2474,6 +2670,22 @@ function toggleInspector(tab) {
 function closeHistoryPanel() {
   closeInspector();
 }
+
+sidebarRevealBtn?.addEventListener("click", openSidebar);
+drawerScrimEl?.addEventListener("click", () => {
+  if (isSidebarDrawerMode() && sidebarOpen) closeSidebar();
+  else if (isInspectorDrawerMode() && inspectorOpen) closeInspector();
+});
+window.addEventListener("resize", () => {
+  if (!appEl) return;
+  if (isSidebarDrawerMode() && sidebarOpen && inspectorOpen) {
+    inspectorOpen = false;
+    drawerForks?.classList.add("hidden");
+    syncSidebarUi();
+    return;
+  }
+  syncDrawerScrim();
+});
 
 function dirBaseName(dirPath) {
   if (!dirPath) return "工作目录";
@@ -2524,14 +2736,19 @@ async function pickComposerWorkspace() {
 
 function renderComposerWorkspacePicker() {
   if (!composerWorkspacePicker) return;
-  const hasWorkspace = Boolean(effectiveTabCwd(activeTab()));
-  composerWorkspacePicker.classList.toggle("hidden", hasWorkspace);
-  composerColumn?.classList.toggle("has-workspace-picker", !hasWorkspace);
-  if (hasWorkspace) return;
+  const workspaceSelected = Boolean(effectiveTabCwd(activeTab()));
+  composerWorkspacePicker.classList.toggle("hidden", workspaceSelected);
+  composerColumn?.classList.toggle("has-workspace-picker", !workspaceSelected);
+  if (workspaceSelected) return;
 
   composerWorkspacePicker.replaceChildren();
 
   const defaultDir = normalizeDirPath(resolvedDefaultDir);
+  const projects = [...new Set(pinnedProjects.map(normalizeDirPath).filter(Boolean))]
+    .filter((dir) => dir !== defaultDir)
+    .slice(0, 3);
+  const hasShortcut = Boolean(defaultDir || projects.length);
+
   if (defaultDir) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -2544,9 +2761,6 @@ function renderComposerWorkspacePicker() {
     composerWorkspacePicker.appendChild(btn);
   }
 
-  const projects = [...new Set(pinnedProjects.map(normalizeDirPath).filter(Boolean))]
-    .filter((dir) => dir !== defaultDir)
-    .slice(0, 3);
   for (const dir of projects) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -2562,10 +2776,14 @@ function renderComposerWorkspacePicker() {
 
   const moreBtn = document.createElement("button");
   moreBtn.type = "button";
-  moreBtn.className = "composer-workspace-chip composer-workspace-more tactile";
-  moreBtn.title = "选择工作区…";
+  moreBtn.className = `composer-workspace-chip tactile${
+    hasShortcut ? " composer-workspace-more" : " composer-workspace-cta"
+  }`;
+  moreBtn.title = "选择项目或目录作为工作区";
   moreBtn.setAttribute("aria-label", "选择工作区");
-  moreBtn.innerHTML = iconSvg("more", { size: 14 });
+  moreBtn.innerHTML = hasShortcut
+    ? iconSvg("more", { size: 14 })
+    : `${iconSvg("folderPlus", { size: 13.5 })}<span>选择工作区</span>`;
   moreBtn.addEventListener("click", () => {
     const items = [...new Set(pinnedProjects.map(normalizeDirPath).filter(Boolean))].map((dir) => ({
       icon: "folder",
@@ -2581,6 +2799,11 @@ function renderComposerWorkspacePicker() {
     openAppContextMenu({ anchorEl: moreBtn, items });
   });
   composerWorkspacePicker.appendChild(moreBtn);
+
+  const hint = document.createElement("span");
+  hint.className = "composer-workspace-hint";
+  hint.textContent = hasShortcut ? "未绑定项目" : "选择项目和目录后开始对话";
+  composerWorkspacePicker.appendChild(hint);
 }
 
 function updateGitChrome(summary) {
@@ -2753,6 +2976,8 @@ function initCodexShell() {
     min: 216,
     max: 380,
     side: "left",
+    defaultValue: 264,
+    label: "侧边栏",
   });
   setupPaneResizer({
     resizerEl: inspectorResizerEl,
@@ -2761,20 +2986,27 @@ function initCodexShell() {
     min: 260,
     max: 540,
     side: "right",
+    defaultValue: 340,
+    label: "检查器",
   });
 
   if (codexSidebarEl) {
     codexSidebar = createCodexSidebar({
       rootEl: codexSidebarEl,
       onOpenSettings: () => {
+        closeSidebarDrawer();
         if (currentPage === "settings") setPage("chat");
         else openSettings();
       },
       onNewThread: (dir) => {
+        closeSidebarDrawer();
         if (dir) createThreadInProject(dir);
         else startNewChat();
       },
-      onAddProject: () => pickWorkspaceFolder({ createThread: true }),
+      onAddProject: () => {
+        closeSidebarDrawer();
+        pickWorkspaceFolder({ createThread: true });
+      },
       onArchiveProject: (dir) => archiveProjectDir(dir),
       onUnarchiveProject: (dir) => unarchiveProjectDir(dir),
       onDeleteProject: (dir, count) => deleteProjectWorkspace(dir, count),
@@ -2787,10 +3019,14 @@ function initCodexShell() {
         }
       },
       onSelectTab: (id) => {
+        closeSidebarDrawer();
         setPage("chat");
         switchTab(id);
       },
-      onOpenSession: (session, opts) => openSessionFromSidebar(session, opts),
+      onOpenSession: (session, opts) => {
+        closeSidebarDrawer();
+        openSessionFromSidebar(session, opts);
+      },
       onCloseTab: (id) => closeAgentTab(id),
       onRenameTab: (id, value) => renameAgentTab(id, value),
       onArchiveTab: (id) => archiveLiveTab(id),
@@ -2846,17 +3082,93 @@ function initCodexShell() {
 // ---------------------------------------------------------------------------
 // Topbar Popover Menus (Project Switcher, Open External)
 // ---------------------------------------------------------------------------
-function closeAllTopbarMenus() {
+const topbarMenuCloseTimers = new Map();
+
+function isTopbarMenuOpen(menu) {
+  return Boolean(
+    menu &&
+      !menu.classList.contains("hidden") &&
+      !menu.classList.contains("is-closing")
+  );
+}
+
+function menuFocusableItems(menu) {
+  if (!menu) return [];
+  return [...menu.querySelectorAll('[role="menuitem"]:not(:disabled)')];
+}
+
+function handleTopbarMenuKeydown(event, menu, trigger) {
+  if (!isTopbarMenuOpen(menu)) return;
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const items = menuFocusableItems(menu);
+  if (!items.length) return;
+  const activeIndex = Math.max(0, items.indexOf(document.activeElement));
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    items[(activeIndex + delta + items.length) % items.length].focus();
+  } else if (event.key === "Home" || event.key === "End") {
+    event.preventDefault();
+    items[event.key === "Home" ? 0 : items.length - 1].focus();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeAllTopbarMenus({ restoreFocus: true });
+  } else if (event.key === "Tab") {
+    closeAllTopbarMenus();
+  }
+}
+
+function hideTopbarMenu(menu, { instant = false } = {}) {
+  if (!menu || menu.classList.contains("hidden")) return;
+  const pending = topbarMenuCloseTimers.get(menu);
+  if (pending) window.clearTimeout(pending);
+  topbarMenuCloseTimers.delete(menu);
+  const finish = () => {
+    menu.classList.add("hidden");
+    menu.classList.remove("is-closing");
+    topbarMenuCloseTimers.delete(menu);
+  };
+  if (instant || prefersReducedMotion()) {
+    finish();
+    return;
+  }
+  menu.classList.add("is-closing");
+  const timer = window.setTimeout(finish, 110);
+  topbarMenuCloseTimers.set(menu, timer);
+}
+
+function showTopbarMenu(menu, trigger) {
+  if (!menu) return;
+  const pending = topbarMenuCloseTimers.get(menu);
+  if (pending) window.clearTimeout(pending);
+  topbarMenuCloseTimers.delete(menu);
+  menu.classList.remove("hidden", "is-closing");
+  trigger?.setAttribute("aria-expanded", "true");
+  requestAnimationFrame(() => {
+    if (!isTopbarMenuOpen(menu)) return;
+    menuFocusableItems(menu)[0]?.focus({ preventScroll: true });
+  });
+}
+
+function closeAllTopbarMenus({ restoreFocus = false, instant = false } = {}) {
+  const focusTarget =
+    workspaceMenu?.contains(document.activeElement)
+      ? workspacePill
+      : topbarOpenMenu?.contains(document.activeElement)
+        ? topbarOpenBtn
+        : null;
   for (const menu of [workspaceMenu, topbarOpenMenu]) {
-    menu?.classList.add("hidden");
+    hideTopbarMenu(menu, { instant });
   }
   workspacePill?.setAttribute("aria-expanded", "false");
   topbarOpenBtn?.setAttribute("aria-expanded", "false");
+  if (restoreFocus) focusTarget?.focus({ preventScroll: true });
 }
 
 function toggleWorkspaceMenu() {
   if (!workspaceMenu) return;
-  const willOpen = workspaceMenu.classList.contains("hidden");
+  const willOpen = !isTopbarMenuOpen(workspaceMenu);
   closeAllTopbarMenus();
   if (!willOpen) return;
 
@@ -2874,6 +3186,7 @@ function toggleWorkspaceMenu() {
     const item = document.createElement("button");
     item.type = "button";
     item.className = `codex-popover-item${active ? " is-active" : ""}`;
+    item.setAttribute("role", "menuitem");
     item.title = dir;
     item.innerHTML = `
       ${iconSvg(active ? "folderOpen" : "folder", { size: 13 })}
@@ -2895,6 +3208,7 @@ function toggleWorkspaceMenu() {
   const pickItem = document.createElement("button");
   pickItem.type = "button";
   pickItem.className = "codex-popover-item";
+  pickItem.setAttribute("role", "menuitem");
   pickItem.innerHTML = `${iconSvg("folderPlus", { size: 13 })}<span class="codex-popover-item-text">选择其他目录…</span>`;
   pickItem.addEventListener("click", () => {
     closeAllTopbarMenus();
@@ -2902,8 +3216,7 @@ function toggleWorkspaceMenu() {
   });
   workspaceMenu.appendChild(pickItem);
 
-  workspaceMenu.classList.remove("hidden");
-  workspacePill?.setAttribute("aria-expanded", "true");
+  showTopbarMenu(workspaceMenu, workspacePill);
 }
 
 async function openExternalTarget(target, customDir = null) {
@@ -2921,7 +3234,7 @@ async function openExternalTarget(target, customDir = null) {
 
 function toggleTopbarOpenMenu() {
   if (!topbarOpenMenu) return;
-  const willOpen = topbarOpenMenu.classList.contains("hidden");
+  const willOpen = !isTopbarMenuOpen(topbarOpenMenu);
   closeAllTopbarMenus();
   if (!willOpen) return;
 
@@ -2937,6 +3250,7 @@ function toggleTopbarOpenMenu() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "codex-popover-item";
+    btn.setAttribute("role", "menuitem");
     btn.innerHTML = `${iconSvg(entry.icon, { size: 13 })}<span class="codex-popover-item-text">${entry.label}</span>`;
     btn.addEventListener("click", () => {
       closeAllTopbarMenus();
@@ -2952,6 +3266,7 @@ function toggleTopbarOpenMenu() {
   const copyItem = document.createElement("button");
   copyItem.type = "button";
   copyItem.className = "codex-popover-item";
+  copyItem.setAttribute("role", "menuitem");
   copyItem.innerHTML = `${iconSvg("copy", { size: 13 })}<span class="codex-popover-item-text">复制工作目录路径</span>`;
   copyItem.addEventListener("click", async () => {
     closeAllTopbarMenus();
@@ -2962,9 +3277,15 @@ function toggleTopbarOpenMenu() {
   });
   topbarOpenMenu.appendChild(copyItem);
 
-  topbarOpenMenu.classList.remove("hidden");
-  topbarOpenBtn?.setAttribute("aria-expanded", "true");
+  showTopbarMenu(topbarOpenMenu, topbarOpenBtn);
 }
+
+workspaceMenu?.addEventListener("keydown", (event) =>
+  handleTopbarMenuKeydown(event, workspaceMenu, workspacePill)
+);
+topbarOpenMenu?.addEventListener("keydown", (event) =>
+  handleTopbarMenuKeydown(event, topbarOpenMenu, topbarOpenBtn)
+);
 
 function startTopbarThreadRename() {
   if (threadTitleInput || !chatTitleEl) return;
@@ -3100,12 +3421,30 @@ function renderHistoryList() {
 // ---------------------------------------------------------------------------
 let activeConfirmResolve = null;
 
+const confirmModalController = confirmModalEl
+  ? createModalController({
+      rootEl: confirmModalEl,
+      panelEl: confirmModalEl.querySelector(".confirm-card"),
+      scrimEl: confirmScrimEl,
+      onEscape: () => closeConfirmModal(false),
+      trapFocus: true,
+      restoreFocus: true,
+    })
+  : null;
+
 function closeConfirmModal(result = false) {
-  if (!confirmModalEl || confirmModalEl.classList.contains("hidden")) return;
-  confirmModalEl.classList.add("hidden");
+  if (!confirmModalController) return;
+  if (
+    !activeConfirmResolve &&
+    !confirmModalController.isOpen() &&
+    !confirmModalController.isClosing()
+  ) {
+    return;
+  }
   const resolve = activeConfirmResolve;
   activeConfirmResolve = null;
   resolve?.(Boolean(result));
+  confirmModalController.close();
 }
 
 function openConfirmModal({
@@ -3130,12 +3469,14 @@ function openConfirmModal({
     confirmOkBtn.classList.toggle("btn-danger-solid", Boolean(danger));
   }
   if (confirmCancelBtn) confirmCancelBtn.textContent = cancelLabel;
-
-  confirmModalEl.classList.remove("hidden");
-  requestAnimationFrame(() => confirmOkBtn?.focus());
+  confirmModalEl.dataset.danger = danger ? "true" : "false";
 
   return new Promise((resolve) => {
     activeConfirmResolve = resolve;
+    confirmModalController.open({
+      initialFocus: () =>
+        danger ? confirmCancelBtn : confirmOkBtn || confirmCancelBtn,
+    });
   });
 }
 
@@ -3462,7 +3803,7 @@ async function deleteProjectWorkspace(cwd, countHint = 0) {
 // ---------------------------------------------------------------------------
 function currentModelId() {
   const m = currentPiModel();
-  return m ? piModelKey(m) : piSettings.model || "";
+  return m ? piModelKey(m) : "";
 }
 
 function currentModelDisplayName() {
@@ -3508,11 +3849,28 @@ function buildModelPickerItems() {
   }));
 }
 
-function openModelPicker() {
+let modelPickerOpening = false;
+
+async function openModelPicker() {
+  if (modelPickerOpening) return;
+  // A fresh tab has no running Pi process yet, so the model list is empty
+  // until we connect once. Load it before opening instead of showing "0 个模型".
+  if (!pi.models.length) {
+    modelPickerOpening = true;
+    try {
+      await refreshPi();
+    } catch (_) {
+    } finally {
+      modelPickerOpening = false;
+    }
+  }
   modelPickerModal.open({
     models: buildModelPickerItems(),
     selectedId: currentModelId(),
     mode: "Pi Agent",
+    emptyHint: effectiveTabCwd(activeTab())
+      ? ""
+      : "先选择一个工作区，Pi 会在该项目目录启动并读取可用模型；也可以先去模型设置配置提供方。",
   });
 }
 
@@ -3544,6 +3902,7 @@ function updateComposerBannerVisibility() {
 }
 
 let securityModeMenuOpen = false;
+let securityModeCloseTimer = 0;
 
 function renderSecurityModeMenu() {
   if (!securityModeMenu) return;
@@ -3563,6 +3922,7 @@ function renderSecurityModeMenu() {
       <span class="composer-mode-item-title">${mode.label}</span>
       ${active ? `<span class="composer-mode-item-check">${iconSvg("check", { size: 12.5 })}</span>` : ""}
     `;
+    item.addEventListener("mouseenter", () => item.focus({ preventScroll: true }));
     securityModeMenu.appendChild(item);
   }
 }
@@ -3581,16 +3941,47 @@ function updateSecurityModeControl() {
   }
   if (securityModeLabelEl) securityModeLabelEl.textContent = current.label;
   if (securityModeMenu) {
-    securityModeMenu.classList.toggle("hidden", !securityModeMenuOpen);
+    if (securityModeMenuOpen) {
+      if (securityModeCloseTimer) window.clearTimeout(securityModeCloseTimer);
+      securityModeCloseTimer = 0;
+      securityModeMenu.classList.remove("hidden", "is-closing");
+    } else if (securityModeMenu.classList.contains("is-closing")) {
+      renderSecurityModeMenu();
+      return;
+    } else if (!securityModeMenu.classList.contains("hidden") && !prefersReducedMotion()) {
+      if (securityModeCloseTimer) window.clearTimeout(securityModeCloseTimer);
+      securityModeMenu.classList.add("is-closing");
+      securityModeCloseTimer = window.setTimeout(() => {
+        securityModeCloseTimer = 0;
+        if (!securityModeMenuOpen) {
+          securityModeMenu.classList.add("hidden");
+          securityModeMenu.classList.remove("is-closing");
+        }
+      }, 110);
+    } else {
+      securityModeMenu.classList.add("hidden");
+      securityModeMenu.classList.remove("is-closing");
+    }
     renderSecurityModeMenu();
   }
 }
 
-function setSecurityModeMenuOpen(open) {
+function setSecurityModeMenuOpen(open, { focusItem = false, restoreFocus = false } = {}) {
   const next = Boolean(open);
   if (next === securityModeMenuOpen) return;
   securityModeMenuOpen = next;
   updateSecurityModeControl();
+  if (next && focusItem) {
+    requestAnimationFrame(() => {
+      const items = securityModeMenu
+        ? [...securityModeMenu.querySelectorAll("[data-security-mode]")]
+        : [];
+      const active = items.find((item) => item.getAttribute("aria-checked") === "true");
+      (active || items[0])?.focus({ preventScroll: true });
+    });
+  } else if (!next && restoreFocus) {
+    securityModeBtn?.focus({ preventScroll: true });
+  }
 }
 
 async function setTabSecurityMode(mode) {
@@ -3623,7 +4014,7 @@ function updateComposerControls() {
       pi.state?.thinkingLevel || piSettings.thinking || "off",
       levels
     );
-    thinkingSlider.setLevel(level, levels);
+    thinkingSlider.setLevel(level, levels, currentModelDisplayName());
   }
 
   queueModeBtn?.classList.toggle("hidden", !streaming);
@@ -5732,6 +6123,15 @@ function handlePiUiRequest(request) {
   }
 }
 
+const piUiModalController = createModalController({
+  rootEl: piUiModal,
+  panelEl: piUiModal.querySelector(".pi-ui-card"),
+  scrimEl: piUiScrim,
+  onEscape: () => cancelPiUi(),
+  trapFocus: true,
+  restoreFocus: true,
+});
+
 function showNextPiUi() {
   const request = piUiQueue.shift();
   if (!request) {
@@ -5774,12 +6174,15 @@ function showNextPiUi() {
     piUiEditor.value = request.prefill || "";
   }
 
-  piUiModal.classList.remove("hidden");
-  requestAnimationFrame(() => {
-    if (request.method === "select") piUiOptions.querySelector("button")?.focus();
-    else if (request.method === "input") piUiInput.focus();
-    else if (request.method === "editor") piUiEditor.focus();
-    else piUiConfirm.focus();
+  piUiModalController.open({
+    initialFocus: () => {
+      if (request.method === "select") {
+        return piUiOptions.querySelector("button");
+      }
+      if (request.method === "input") return piUiInput;
+      if (request.method === "editor") return piUiEditor;
+      return piUiConfirm;
+    },
   });
 }
 
@@ -5787,7 +6190,7 @@ function respondPiUi(payload) {
   const request = piUiActive;
   if (!request) return;
   piUiActive = null;
-  piUiModal.classList.add("hidden");
+  piUiModalController.close();
   const tab = activeTab();
   if (tab && tab.status === "busy" && tab.subtitle === "等待输入") {
     tab.status = piRun.active ? "streaming" : "idle";
@@ -6431,13 +6834,37 @@ chatHistoryBtn?.addEventListener("click", () => {
 });
 securityModeBtn?.addEventListener("click", (e) => {
   e.stopPropagation();
-  setSecurityModeMenuOpen(!securityModeMenuOpen);
+  setSecurityModeMenuOpen(!securityModeMenuOpen, {
+    focusItem: !securityModeMenuOpen,
+    restoreFocus: securityModeMenuOpen,
+  });
 });
 securityModeMenu?.addEventListener("click", (e) => {
   const item = e.target.closest("[data-security-mode]");
   if (!item) return;
   setSecurityModeMenuOpen(false);
   setTabSecurityMode(item.dataset.securityMode);
+  securityModeBtn?.focus({ preventScroll: true });
+});
+securityModeMenu?.addEventListener("keydown", (e) => {
+  if (!securityModeMenuOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+  const items = [...securityModeMenu.querySelectorAll("[data-security-mode]")];
+  if (!items.length) return;
+  const activeIndex = Math.max(0, items.indexOf(document.activeElement));
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const delta = e.key === "ArrowDown" ? 1 : -1;
+    items[(activeIndex + delta + items.length) % items.length].focus();
+  } else if (e.key === "Home" || e.key === "End") {
+    e.preventDefault();
+    items[e.key === "Home" ? 0 : items.length - 1].focus();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    setSecurityModeMenuOpen(false, { restoreFocus: true });
+  } else if (e.key === "Tab") {
+    setSecurityModeMenuOpen(false);
+  }
 });
 document.addEventListener("pointerdown", (e) => {
   if (!securityModeMenuOpen) return;
@@ -6721,14 +7148,16 @@ document.addEventListener("keydown", (e) => {
    if (e.key === "Escape") {
     if (securityModeMenuOpen) {
       e.preventDefault();
-      setSecurityModeMenuOpen(false);
-      securityModeBtn?.focus();
+      setSecurityModeMenuOpen(false, { restoreFocus: true });
       return;
     }
-    closeAllTopbarMenus();
+    const restoreTopbarFocus =
+      Boolean(workspaceMenu?.contains(document.activeElement)) ||
+      Boolean(topbarOpenMenu?.contains(document.activeElement));
+    closeAllTopbarMenus({ restoreFocus: restoreTopbarFocus });
     if (isAppContextMenuOpen()) {
       e.preventDefault();
-      closeAppContextMenu();
+      closeAppContextMenu({ restoreFocus: true });
       return;
     }
     if (activeConfirmResolve) {
@@ -6759,6 +7188,16 @@ document.addEventListener("keydown", (e) => {
     if (commandPalette.isOpen()) {
       e.preventDefault();
       commandPalette.close();
+      return;
+    }
+    if (sidebarOpen && isSidebarDrawerMode()) {
+      e.preventDefault();
+      closeSidebar();
+      return;
+    }
+    if (inspectorOpen && isInspectorDrawerMode()) {
+      e.preventDefault();
+      closeInspector();
       return;
     }
     if (currentPage !== "chat") {
@@ -6899,6 +7338,10 @@ async function bootstrap() {
     sidebarOpen = true;
     inspectorOpen = false;
     inspectorTab = "diff";
+  }
+  if (window.matchMedia?.("(max-width: 720px)").matches) {
+    sidebarOpen = false;
+    inspectorOpen = false;
   }
 
   securityCenter = createSecurityCenter({

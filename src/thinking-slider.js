@@ -1,25 +1,28 @@
-// MIMI ThinkingSlider: neutral track, accent fill and a round handle.
-// The offered stops always come from the live Pi level list (or model
-// metadata), never from a fixed five-stop assumption.
+// MIMI ThinkingSlider: centered level title, model subtitle and a gradient
+// starfield track with a round handle. The offered stops always come from the
+// live Pi level list (or model metadata), never from a fixed five-stop
+// assumption.
 
 import { iconSvg } from "./icons.js";
 import { pickThinkingLevel, sortThinkingLevels, thinkingMeta } from "./model-catalog.js";
 
-const EDGE_PAD = 7;
+const EDGE_PAD = 13;
 
-function stopLabel(level) {
-  if (String(level || "").toLowerCase() === "off") return "关";
-  const meta = thinkingMeta(level);
-  return meta.short || meta.label;
-}
-
-export function createThinkingSlider({ container, onChange }) {
+export function createThinkingSlider({ container, onChange, onOpenModel }) {
   let open = false;
   let currentLevel = "off";
   let levels = ["off"];
+  let modelName = "";
   let dragPos = null;
   let activePointerId = null;
-  let stopButtons = [];
+  let closeTimer = 0;
+
+  function prefersReducedMotion() {
+    return (
+      document.documentElement.classList.contains("reduce-motion") ||
+      Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
+    );
+  }
 
   const root = document.createElement("div");
   root.className = "thinking-anchor";
@@ -37,15 +40,15 @@ export function createThinkingSlider({ container, onChange }) {
   popover.setAttribute("aria-label", "思考等级");
 
   popover.innerHTML = `
-    <div class="thinking-pop-head">
-      <span class="thinking-pop-title">思考等级</span>
-      <span class="thinking-pop-name"></span>
-    </div>
+    <div class="thinking-pop-name"></div>
+    <button class="thinking-pop-model" type="button">
+      <span class="thinking-pop-model-label"></span>
+      ${iconSvg("chevronRight", { size: 12, className: "thinking-pop-model-chevron" })}
+    </button>
     <div class="thinking-track" role="slider" tabindex="0" aria-label="思考等级" aria-valuemin="0" aria-valuemax="0">
-      <div class="thinking-fill" aria-hidden="true"></div>
+      <span class="thinking-stars" aria-hidden="true"></span>
       <span class="thinking-handle" aria-hidden="true"></span>
     </div>
-    <div class="thinking-stops" role="group" aria-label="思考档位"></div>
   `;
 
   root.append(trigger, popover);
@@ -53,33 +56,23 @@ export function createThinkingSlider({ container, onChange }) {
 
   const triggerLabel = trigger.querySelector(".thinking-trigger-label");
   const nameEl = popover.querySelector(".thinking-pop-name");
+  const modelBtn = popover.querySelector(".thinking-pop-model");
+  const modelLabelEl = popover.querySelector(".thinking-pop-model-label");
   const trackEl = popover.querySelector(".thinking-track");
-  const fillEl = popover.querySelector(".thinking-fill");
   const handleEl = popover.querySelector(".thinking-handle");
-  const stopsEl = popover.querySelector(".thinking-stops");
+
+  if (typeof onOpenModel !== "function") modelBtn.classList.add("hidden");
+
+  modelBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (typeof onOpenModel !== "function") return;
+    setOpen(false);
+    onOpenModel();
+  });
 
   function levelIndex(level) {
     const index = levels.indexOf(String(level || "").toLowerCase());
     return index < 0 ? 0 : index;
-  }
-
-  function renderStops() {
-    stopsEl.innerHTML = "";
-    stopsEl.style.setProperty("--stop-count", String(Math.max(1, levels.length)));
-    trackEl.setAttribute("aria-valuemax", String(Math.max(0, levels.length - 1)));
-    stopButtons = levels.map((level, idx) => {
-      const meta = thinkingMeta(level);
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "thinking-stop-btn";
-      btn.dataset.level = level;
-      btn.textContent = stopLabel(level);
-      btn.title = `${meta.label} · ${meta.detail}`;
-      btn.setAttribute("aria-label", `${meta.label}：${meta.detail}`);
-      btn.addEventListener("click", () => commitIndex(idx));
-      stopsEl.appendChild(btn);
-      return btn;
-    });
   }
 
   function render() {
@@ -102,22 +95,16 @@ export function createThinkingSlider({ container, onChange }) {
       : committedMeta.short || committedMeta.label;
 
     nameEl.textContent =
-      (levels[displayIndex] || "off") === "off" ? "关" : displayMeta.label;
+      (levels[displayIndex] || "off") === "off" ? "关闭" : displayMeta.label;
+    modelLabelEl.textContent = modelName;
+    modelBtn.setAttribute("aria-label", modelName ? `切换模型：${modelName}` : "切换模型");
+    modelBtn.title = modelName ? `${modelName} — 点击切换模型` : "切换模型";
 
     trackEl.classList.toggle("is-dragging", dragPos !== null);
     trackEl.setAttribute("aria-valuenow", String(displayIndex));
     trackEl.setAttribute("aria-valuetext", displayMeta.label);
 
-    fillEl.style.width = `${pct}%`;
     handleEl.style.left = `clamp(${EDGE_PAD}px, ${pct}%, calc(100% - ${EDGE_PAD}px))`;
-
-    stopButtons.forEach((btn, idx) => {
-      const active = idx === displayIndex;
-      const committed = idx === committedIndex;
-      btn.classList.toggle("is-active", active);
-      btn.classList.toggle("is-current", committed);
-      btn.setAttribute("aria-pressed", committed ? "true" : "false");
-    });
   }
 
   function posFromClientX(clientX) {
@@ -143,16 +130,32 @@ export function createThinkingSlider({ container, onChange }) {
   function setOpen(next, { focusTrack = false } = {}) {
     const target = Boolean(next) && levels.length > 1;
     if (target === open) return;
+    if (closeTimer) {
+      window.clearTimeout(closeTimer);
+      closeTimer = 0;
+    }
     open = target;
     if (open) {
-      popover.classList.remove("hidden");
+      popover.classList.remove("hidden", "is-closing");
       render();
       if (focusTrack) requestAnimationFrame(() => trackEl.focus({ preventScroll: true }));
     } else {
       activePointerId = null;
       dragPos = null;
-      popover.classList.add("hidden");
       render();
+      if (prefersReducedMotion()) {
+        popover.classList.add("hidden");
+        popover.classList.remove("is-closing");
+      } else {
+        popover.classList.add("is-closing");
+        closeTimer = window.setTimeout(() => {
+          closeTimer = 0;
+          if (!open) {
+            popover.classList.add("hidden");
+            popover.classList.remove("is-closing");
+          }
+        }, 110);
+      }
     }
   }
 
@@ -236,18 +239,17 @@ export function createThinkingSlider({ container, onChange }) {
     setOpen(false);
   });
 
-  renderStops();
   render();
 
   return {
-    setLevel(level, nextLevels) {
+    setLevel(level, nextLevels, nextModelName) {
       if (Array.isArray(nextLevels)) {
         const next = sortThinkingLevels(nextLevels);
         levels = next.length ? next : ["off"];
       }
+      if (typeof nextModelName === "string") modelName = nextModelName;
       currentLevel = pickThinkingLevel(level, levels);
       if (levels.length <= 1 && open) setOpen(false);
-      if (stopButtons.length !== levels.length) renderStops();
       render();
     },
     isOpen() {

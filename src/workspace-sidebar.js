@@ -4,6 +4,7 @@ import { openAppContextMenu } from "./context-menu.js";
 const SHOW_HIDDEN_KEY = "mina.wsShowHidden";
 const RECENT_DIRS_KEY = "mina.recentWorkspaces";
 const MAX_RECENT = 8;
+const TREE_MOTION_MS = 200;
 
 function loadBool(key, fallback = false) {
   try {
@@ -83,6 +84,7 @@ export function createWorkspaceSidebar({
   const expandedPaths = new Set();
   const childrenCache = new Map(); // path -> WorkspaceEntry[]
   const loadingPaths = new Set();
+  const dirMotions = new Map();
 
   rootEl.innerHTML = `
     <div class="ws-header">
@@ -125,7 +127,7 @@ export function createWorkspaceSidebar({
         ${iconSvg("close", { size: 10.5 })}
       </button>
     </div>
-    <div class="ws-tree sidebar-scroll-mask" data-ws-tree role="tree" aria-label="工作目录文件树"></div>
+    <div class="ws-tree sidebar-scroll-mask" data-ws-tree role="tree" aria-label="工作目录文件树" tabindex="-1"></div>
     <div class="ws-foot" data-ws-foot></div>
   `;
 
@@ -146,6 +148,66 @@ export function createWorkspaceSidebar({
     if (!dir) return;
     recentDirs = [dir, ...recentDirs.filter((d) => d !== dir)].slice(0, MAX_RECENT);
     saveRecentDirs(recentDirs);
+  }
+
+  function findTreeRow(path) {
+    if (!path) return null;
+    return (
+      [...treeEl.querySelectorAll(".ws-row")].find(
+        (row) => row.dataset.wsPath === path
+      ) || null
+    );
+  }
+
+  function visibleTreeRows() {
+    return [...treeEl.querySelectorAll(".ws-row[role='treeitem']")].filter(
+      (row) => !row.closest("[inert], [aria-hidden='true']")
+    );
+  }
+
+  function focusTreeRow(row) {
+    if (!row) return;
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function clearDirMotion(path) {
+    const motion = dirMotions.get(path);
+    if (!motion) return;
+    window.clearTimeout(motion.timer);
+    dirMotions.delete(path);
+  }
+
+  function clearAllDirMotions() {
+    for (const motion of dirMotions.values()) {
+      window.clearTimeout(motion.timer);
+    }
+    dirMotions.clear();
+  }
+
+  function startDirMotion(path, type, { height = 0 } = {}) {
+    const previous = dirMotions.get(path);
+    if (previous?.timer) window.clearTimeout(previous.timer);
+    const entry = { type, height: Math.max(0, Number(height) || 0), timer: 0 };
+    entry.timer = window.setTimeout(() => {
+      if (dirMotions.get(path) !== entry) return;
+      dirMotions.delete(path);
+      if (type === "collapse") {
+        renderTree();
+        return;
+      }
+      const childrenHost = [...treeEl.querySelectorAll("[data-ws-children]")].find(
+        (el) => el.dataset.wsChildren === path
+      );
+      const rowWrap = [...treeEl.querySelectorAll(".ws-row-wrap[data-ws-path]")].find(
+        (el) => el.dataset.wsPath === path
+      );
+      childrenHost?.classList.remove("is-expanding", "is-collapsing");
+      childrenHost?.removeAttribute("data-motion");
+      rowWrap?.classList.remove("is-expanding", "is-collapsing");
+      rowWrap?.removeAttribute("data-motion");
+    }, TREE_MOTION_MS);
+    dirMotions.set(path, entry);
   }
 
   function renderHeader() {
@@ -200,15 +262,31 @@ export function createWorkspaceSidebar({
     for (const entry of entries) {
       if (!matchesFilter(entry, query)) continue;
 
+      const motionType = entry.isDir ? dirMotions.get(entry.path)?.type || "" : "";
+      const motionClass =
+        motionType === "collapse"
+          ? " is-collapsing"
+          : motionType === "expand"
+            ? " is-expanding"
+            : "";
+      const isExpanded = entry.isDir && expandedPaths.has(entry.path);
+      const showChildren =
+        entry.isDir && (isExpanded || motionType === "collapse");
+
       const rowWrap = document.createElement("div");
-      rowWrap.className = "ws-row-wrap";
+      rowWrap.className = `ws-row-wrap${motionClass}`;
+      rowWrap.dataset.wsPath = entry.path;
+      if (motionType) rowWrap.dataset.motion = motionType;
 
       const row = document.createElement("button");
       row.type = "button";
       row.className = `ws-row${entry.isDir ? " is-dir" : " is-file"}`;
       row.style.setProperty("--ws-depth", String(depth));
       row.setAttribute("role", "treeitem");
-      const isExpanded = entry.isDir && expandedPaths.has(entry.path);
+      row.setAttribute("aria-level", String(depth + 1));
+      row.dataset.wsPath = entry.path;
+      row.dataset.wsDepth = String(depth);
+      row.dataset.wsType = entry.isDir ? "dir" : "file";
       if (entry.isDir) {
         row.setAttribute("aria-expanded", isExpanded ? "true" : "false");
       }
@@ -304,7 +382,7 @@ export function createWorkspaceSidebar({
               {
                 icon: isExpanded ? "chevronDown" : "chevronRight",
                 label: isExpanded ? "收起文件夹" : "展开文件夹",
-                run: () => toggleDir(entry.path),
+                run: () => toggleDir(entry.path, { focusPath: entry.path }),
               },
               {
                 icon: "folderOpen",
@@ -356,13 +434,31 @@ export function createWorkspaceSidebar({
       rowWrap.append(row, actions);
       fragment.appendChild(rowWrap);
 
-      if (isExpanded) {
+      if (showChildren) {
+        const childrenHost = document.createElement("div");
+        childrenHost.className = `ws-children${motionClass}`;
+        childrenHost.dataset.wsChildren = entry.path;
+        if (motionType) {
+          childrenHost.dataset.motion = motionType;
+          if (motionType === "collapse") {
+            childrenHost.inert = true;
+            childrenHost.setAttribute("aria-hidden", "true");
+            const motionHeight = dirMotions.get(entry.path)?.height || 0;
+            if (motionHeight > 0) {
+              childrenHost.style.setProperty(
+                "--ws-motion-height",
+                `${motionHeight}px`
+              );
+            }
+          }
+        }
+
         if (loadingPaths.has(entry.path)) {
           const loadingRow = document.createElement("div");
           loadingRow.className = "ws-sub-status";
           loadingRow.style.setProperty("--ws-depth", String(depth + 1));
           loadingRow.textContent = "加载中…";
-          fragment.appendChild(loadingRow);
+          childrenHost.appendChild(loadingRow);
         } else {
           const children = childrenCache.get(entry.path);
           if (children && children.length === 0) {
@@ -370,16 +466,48 @@ export function createWorkspaceSidebar({
             emptyRow.className = "ws-sub-status";
             emptyRow.style.setProperty("--ws-depth", String(depth + 1));
             emptyRow.textContent = "空目录";
-            fragment.appendChild(emptyRow);
+            childrenHost.appendChild(emptyRow);
           } else if (children) {
-            appendTreeEntries(fragment, entry.path, depth + 1, query);
+            appendTreeEntries(childrenHost, entry.path, depth + 1, query);
           }
         }
+        if (motionType === "expand") {
+          const naturalHeight = Math.ceil(childrenHost.scrollHeight || 0);
+          if (naturalHeight > 0) {
+            childrenHost.style.setProperty(
+              "--ws-motion-height",
+              `${naturalHeight}px`
+            );
+          }
+        }
+        fragment.appendChild(childrenHost);
       }
     }
   }
 
-  function renderTree() {
+  function renderTree({ focusPath: preferredFocusPath = "" } = {}) {
+    const activeBefore = document.activeElement;
+    const hadTreeFocus = Boolean(activeBefore && treeEl.contains(activeBefore));
+    const focusedPath =
+      preferredFocusPath ||
+      (hadTreeFocus && activeBefore instanceof HTMLElement
+        ? activeBefore.dataset.wsPath || ""
+        : "");
+    const previousScrollTop = treeEl.scrollTop;
+    const finishRender = () => {
+      treeEl.scrollTop = previousScrollTop;
+      if (focusedPath) {
+        const target = findTreeRow(focusedPath);
+        if (target) {
+          focusTreeRow(target);
+          return;
+        }
+      }
+      if (hadTreeFocus || preferredFocusPath) {
+        treeEl.focus({ preventScroll: true });
+      }
+    };
+
     const query = filterText.trim().toLowerCase();
     filterClear.classList.toggle("hidden", !filterText);
 
@@ -387,12 +515,14 @@ export function createWorkspaceSidebar({
       treeEl.innerHTML = `<div class="ws-empty"><div class="ws-empty-title">未选择工作目录</div><div class="ws-empty-detail">选择项目后，Agent 读写的文件会显示在这里</div></div>`;
       footEl.textContent = "未选择工作目录";
       footEl.title = "";
+      finishRender();
       return;
     }
 
     if (loading && !childrenCache.has(rootDir)) {
       treeEl.innerHTML = `<div class="ws-empty"><div class="ws-empty-title">正在读取目录…</div></div>`;
       footEl.textContent = rootDir || "";
+      finishRender();
       return;
     }
 
@@ -407,6 +537,7 @@ export function createWorkspaceSidebar({
       treeEl.querySelector(".ws-empty-detail").textContent = loadError;
       treeEl.querySelector("[data-ws-retry]")?.addEventListener("click", () => refresh());
       footEl.textContent = rootDir || "";
+      finishRender();
       return;
     }
 
@@ -424,11 +555,13 @@ export function createWorkspaceSidebar({
         filterText = "";
         filterInput.value = "";
         renderTree();
+        filterInput.focus({ preventScroll: true });
       });
       treeEl.replaceChildren(empty);
     } else {
       treeEl.replaceChildren(fragment);
     }
+    finishRender();
 
     const countText = rootEntries.length ? `${rootEntries.length} 项` : "空目录";
     footEl.textContent = rootDir ? `${countText} · 点击文件插入 @路径` : "未选择工作目录";
@@ -443,27 +576,108 @@ export function createWorkspaceSidebar({
     return listing;
   }
 
-  async function toggleDir(dirPath) {
+  async function toggleDir(dirPath, { motion = "", focusPath = "" } = {}) {
     if (expandedPaths.has(dirPath)) {
+      const currentChildren = [
+        ...treeEl.querySelectorAll("[data-ws-children]"),
+      ].find((el) => el.dataset.wsChildren === dirPath);
+      const currentHeight = Math.ceil(
+        currentChildren?.getBoundingClientRect().height || 0
+      );
       expandedPaths.delete(dirPath);
-      renderTree();
+      startDirMotion(dirPath, motion || "collapse", { height: currentHeight });
+      renderTree({ focusPath });
       return;
     }
+
     expandedPaths.add(dirPath);
+    startDirMotion(dirPath, motion || "expand");
     if (!childrenCache.has(dirPath)) {
       loadingPaths.add(dirPath);
-      renderTree();
+      renderTree({ focusPath });
       try {
         const listing = await loadDir(dirPath);
         childrenCache.set(dirPath, listing.entries || []);
+        if (expandedPaths.has(dirPath)) startDirMotion(dirPath, "expand");
       } catch (err) {
         expandedPaths.delete(dirPath);
+        clearDirMotion(dirPath);
         onToast?.(`读取目录失败：${err?.message || err}`, "error");
       } finally {
         loadingPaths.delete(dirPath);
       }
+      renderTree();
+      return;
     }
-    renderTree();
+    renderTree({ focusPath });
+  }
+
+  function handleTreeKeydown(event) {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const row = target.closest(".ws-row");
+    if (!row || row !== target || !treeEl.contains(row)) return;
+
+    const rows = visibleTreeRows();
+    const index = rows.indexOf(row);
+    if (index < 0) return;
+    const path = row.dataset.wsPath || "";
+    const depth = Number(row.dataset.wsDepth) || 0;
+    const isDir = row.dataset.wsType === "dir";
+    const isExpanded =
+      isDir && row.getAttribute("aria-expanded") === "true";
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      focusTreeRow(rows[Math.min(rows.length - 1, index + 1)]);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      focusTreeRow(rows[Math.max(0, index - 1)]);
+      return;
+    }
+    if (event.key === "Home") {
+      event.preventDefault();
+      focusTreeRow(rows[0]);
+      return;
+    }
+    if (event.key === "End") {
+      event.preventDefault();
+      focusTreeRow(rows[rows.length - 1]);
+      return;
+    }
+    if (event.key === "ArrowRight" && isDir) {
+      event.preventDefault();
+      if (!isExpanded) {
+        void toggleDir(path, { motion: "expand", focusPath: path });
+        return;
+      }
+      const firstChild = rows
+        .slice(index + 1)
+        .find((candidate) => Number(candidate.dataset.wsDepth) > depth);
+      if (firstChild) focusTreeRow(firstChild);
+      return;
+    }
+    if (event.key === "ArrowLeft") {
+      if (isDir && isExpanded) {
+        event.preventDefault();
+        void toggleDir(path, { motion: "collapse", focusPath: path });
+        return;
+      }
+      let parentRow = null;
+      for (let i = index - 1; i >= 0; i -= 1) {
+        if ((Number(rows[i].dataset.wsDepth) || 0) < depth) {
+          parentRow = rows[i];
+          break;
+        }
+      }
+      if (parentRow) {
+        event.preventDefault();
+        focusTreeRow(parentRow);
+      }
+    }
   }
 
   async function refresh() {
@@ -516,6 +730,7 @@ export function createWorkspaceSidebar({
       parentDir = null;
       loading = false;
       loadError = "";
+      clearAllDirMotions();
       expandedPaths.clear();
       childrenCache.clear();
       renderHeader();
@@ -523,6 +738,7 @@ export function createWorkspaceSidebar({
       return;
     }
     if (target !== rootDir) {
+      clearAllDirMotions();
       expandedPaths.clear();
       childrenCache.clear();
     }
@@ -572,6 +788,7 @@ export function createWorkspaceSidebar({
     renderTree();
     filterInput.focus();
   });
+  treeEl.addEventListener("keydown", handleTreeKeydown);
 
   function forgetRecentDir(dir) {
     if (!dir) return;

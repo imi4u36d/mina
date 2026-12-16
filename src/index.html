@@ -17,12 +17,36 @@
     <div class="app is-empty">
       <!-- Full-Height Codex Left Sidebar -->
       <aside class="codex-sidebar" id="codex-sidebar" aria-label="项目与会话"></aside>
-      <div class="pane-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度"></div>
+      <div
+        class="pane-resizer"
+        id="sidebar-resizer"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        aria-label="调整侧边栏宽度"
+        aria-valuemin="216"
+        aria-valuemax="380"
+        aria-valuenow="264"
+        title="拖动调整侧边栏宽度，双击恢复默认"
+      ></div>
 
       <!-- Main Column (Topbar + Stage + Collapsible Right Inspector) -->
       <div class="main-shell">
         <header class="main-topbar" id="topbar" data-tauri-drag-region="deep">
           <div class="main-topbar-left">
+            <button
+              class="sidebar-reveal-btn topbar-icon-btn tactile"
+              id="sidebar-reveal-btn"
+              type="button"
+              title="展开侧边栏 (⌘B)"
+              aria-label="展开侧边栏"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+                <path d="M9.5 4.5v15" />
+              </svg>
+            </button>
+
             <!-- Subpage Header (visible on Skills or Settings page) -->
             <div class="topbar-subpage-bar hidden" id="topbar-subpage-bar">
               <button class="topbar-back-btn tactile" id="topbar-back-btn" type="button" title="返回对话 (Esc)">
@@ -206,7 +230,7 @@
                               type="button"
                               title="当前会话运行模式"
                               aria-label="切换当前会话运行模式"
-                              aria-haspopup="dialog"
+                              aria-haspopup="menu"
                               aria-expanded="false"
                               data-mode="standard"
                             >
@@ -431,7 +455,7 @@
                           <div class="setting-accent-head">
                             <div class="setting-row-main">
                               <span class="setting-row-title">主题色</span>
-                              <span class="setting-row-hint">默认图标橙；只影响强调色，状态色不跟随</span>
+                              <span class="setting-row-hint">默认星芒紫；只影响强调色，状态色不跟随</span>
                             </div>
                             <button class="btn btn-xs btn-pill" id="accent-reset-btn" type="button">恢复默认</button>
                           </div>
@@ -461,7 +485,7 @@
                         <div class="setting-row">
                           <div class="setting-row-main">
                             <span class="setting-row-title">减少动态效果</span>
-                            <span class="setting-row-hint">关闭淡入、呼吸与打字晕开动画</span>
+                            <span class="setting-row-hint">关闭淡入、转场、呼吸与打字晕开动画</span>
                           </div>
                           <label class="switch">
                             <input type="checkbox" id="reduce-motion" />
@@ -833,10 +857,22 @@
             </section>
           </div>
 
-          <div class="pane-resizer hidden" id="inspector-resizer" role="separator" aria-orientation="vertical" aria-label="调整检查器宽度"></div>
+          <div
+            class="pane-resizer hidden"
+            id="inspector-resizer"
+            role="separator"
+            tabindex="0"
+            aria-orientation="vertical"
+            aria-label="调整检查器宽度"
+            aria-valuemin="260"
+            aria-valuemax="540"
+            aria-valuenow="340"
+            title="拖动调整检查器宽度，双击恢复默认"
+          ></div>
           <aside class="codex-inspector" id="codex-inspector" aria-label="代码变更、文件与会话检查器"></aside>
         </div>
       </div>
+      <div class="drawer-scrim hidden" id="drawer-scrim" aria-hidden="true"></div>
     </div>
 
     <!-- Live Pi Session Inspector DOM (mounted into Right Inspector 会话 tab) -->
