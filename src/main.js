@@ -1626,28 +1626,38 @@ async function suspendBackgroundTabs() {
   toast(count ? `已休眠 ${count} 个后台会话` : "没有可休眠的后台会话", "info", 2200);
 }
 
+let threadCreationPromise = null;
+
 async function createThreadInProject(dir) {
-  setPage("chat");
-  const targetDir = normalizeDirPath(dir || "");
-  if (targetDir) rememberPinnedProject(targetDir);
+  if (threadCreationPromise) return threadCreationPromise;
+  threadCreationPromise = (async () => {
+    setPage("chat");
+    const targetDir = normalizeDirPath(dir || "");
+    if (targetDir) rememberPinnedProject(targetDir);
 
-  const cur = activeTab();
-  const curDir = effectiveTabCwd(cur);
-  const curIsEmpty =
-    cur &&
-    !streaming &&
-    !piRun.active &&
-    !cur.activeRun &&
-    !chatInner?.querySelector(".msg, .tool-calls") &&
-    curDir === targetDir;
+    const cur = activeTab();
+    const curDir = effectiveTabCwd(cur);
+    const curIsEmpty =
+      cur &&
+      !streaming &&
+      !piRun.active &&
+      !cur.activeRun &&
+      !chatInner?.querySelector(".msg, .tool-calls") &&
+      curDir === targetDir;
 
-  if (curIsEmpty) {
-    typedInput.focus();
-    renderSidebar();
-    return;
+    if (curIsEmpty) {
+      typedInput.focus();
+      renderSidebar();
+      return;
+    }
+
+    await createAgentTab({ cwd: targetDir });
+  })();
+  try {
+    await threadCreationPromise;
+  } finally {
+    threadCreationPromise = null;
   }
-
-  await createAgentTab({ cwd: targetDir });
 }
 
 async function createWorktreeThread() {
@@ -5502,7 +5512,7 @@ function send() {
 }
 
 async function startNewChat() {
-  await createThreadInProject("");
+  await createThreadInProject(effectiveTabCwd(activeTab()));
 }
 
 async function newPiSession() {

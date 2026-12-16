@@ -249,7 +249,17 @@ export function createCodexSidebar({
     const liveSessionFiles = new Set();
     for (const tab of tabs) {
       if (tab.sessionFile) liveSessionFiles.add(tab.sessionFile);
-      const tabCwd = normalizePath(tab.cwd) || activeCwd;
+      const rawTabCwd = normalizePath(tab.cwd);
+      const isBlankTab =
+        !rawTabCwd &&
+        !tab.sessionFile &&
+        !tab.customTitle &&
+        !tab.sessionName &&
+        !tab.titleFallback &&
+        !tab.activeRun &&
+        (!tab.status || tab.status === "idle");
+      if (isBlankTab) continue;
+      const tabCwd = rawTabCwd || activeCwd;
       if (archivedProjectSet.has(tabCwd)) continue;
       const group = ensureGroup(tabCwd);
       group.liveTabs.push(tab);
