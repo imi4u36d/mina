@@ -3443,22 +3443,20 @@ let securityModeMenuOpen = false;
 function renderSecurityModeMenu() {
   if (!securityModeMenu) return;
   const current = normalizeSecurityMode(activeTab()?.securityMode);
-  securityModeMenu.innerHTML = `<div class="composer-mode-head">运行模式 · 仅对当前会话生效</div>`;
+  securityModeMenu.innerHTML = `<div class="composer-mode-head">运行模式</div>`;
   for (const mode of SECURITY_MODES) {
     const active = mode.id === current;
     const item = document.createElement("button");
     item.type = "button";
     item.className = `composer-mode-item${active ? " is-active" : ""}`;
     item.dataset.securityMode = mode.id;
+    item.title = mode.hint;
     item.setAttribute("role", "menuitemradio");
     item.setAttribute("aria-checked", active ? "true" : "false");
     item.innerHTML = `
-      <span class="composer-mode-item-icon">${iconSvg(mode.icon, { size: 13.5 })}</span>
-      <span class="composer-mode-item-main">
-        <span class="composer-mode-item-title">${mode.label}</span>
-        <span class="composer-mode-item-hint">${mode.hint}</span>
-      </span>
-      ${active ? `<span class="composer-mode-item-check">${iconSvg("check", { size: 13 })}</span>` : ""}
+      <span class="composer-mode-item-icon">${iconSvg(mode.icon, { size: 13 })}</span>
+      <span class="composer-mode-item-title">${mode.label}</span>
+      ${active ? `<span class="composer-mode-item-check">${iconSvg("check", { size: 12.5 })}</span>` : ""}
     `;
     securityModeMenu.appendChild(item);
   }
