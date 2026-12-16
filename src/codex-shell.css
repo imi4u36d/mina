@@ -85,8 +85,19 @@
 }
 
 .codex-sidebar-head {
-  height: 44px;
+  display: flex;
+  align-items: flex-end;
+  height: 56px;
   flex: none;
+  padding: 0 14px 8px;
+}
+
+.codex-sidebar-brand {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  user-select: none;
 }
 
 /* Threads Section Header */
@@ -94,15 +105,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 28px;
-  padding: 4px 10px 0 14px;
+  height: 30px;
+  padding: 6px 10px 2px 14px;
   flex: none;
 }
 
 .codex-section-title {
   font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.03em;
   color: var(--ink3);
 }
 
@@ -201,11 +212,11 @@
   flex: 1 1 0%;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px 8px 12px;
+  padding: 4px 10px 12px;
 }
 
 .codex-project-group {
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 
 .codex-project-head-wrap {
@@ -217,38 +228,42 @@
 .codex-project-head {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   width: 100%;
-  height: 28px;
-  padding: 0 38px 0 6px;
-  border: 0;
-  border-radius: 7px;
+  height: 32px;
+  padding: 0 46px 0 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   background: transparent;
   color: var(--ink2);
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .codex-project-head:hover {
-  background: color-mix(in oklab, var(--ink) 4.5%, transparent);
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
   color: var(--ink);
 }
 
 .codex-project-group.is-current > .codex-project-head-wrap .codex-project-head {
+  background: var(--surface);
+  border-color: color-mix(in oklab, var(--accent) 62%, transparent);
+  box-shadow: 0 1px 2px color-mix(in oklab, var(--ink) 6%, transparent);
   color: var(--ink);
 }
 
 .codex-project-chev {
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
   color: var(--ink3);
+  opacity: 0.75;
   transition: transform 150ms var(--ease-spring);
 }
 
@@ -262,6 +277,11 @@
   justify-content: center;
   flex: none;
   color: var(--ink3);
+}
+
+.codex-project-head:hover .codex-project-icon,
+.codex-project-group.is-current .codex-project-icon {
+  color: var(--ink2);
 }
 
 .codex-project-name {
@@ -285,7 +305,8 @@
 }
 
 .codex-project-head-wrap:hover .codex-project-actions,
-.codex-project-head-wrap:focus-within .codex-project-actions {
+.codex-project-head-wrap:focus-within .codex-project-actions,
+.codex-project-group.is-current .codex-project-actions {
   opacity: 1;
 }
 
@@ -327,7 +348,7 @@
   align-items: center;
   gap: 7px;
   width: 100%;
-  height: 29px;
+  height: 30px;
   padding: 0 8px;
   border: 0;
   border-radius: 7px;
@@ -347,7 +368,7 @@
 }
 
 .codex-thread-row.is-active {
-  background: color-mix(in oklab, var(--ink) 8%, transparent);
+  background: color-mix(in oklab, var(--ink) 7%, transparent);
   color: var(--ink);
   font-weight: 500;
 }
@@ -529,17 +550,17 @@
 
 .codex-sidebar-foot {
   flex: none;
-  padding: 8px;
+  padding: 8px 10px;
   border-top: 1px solid var(--line);
 }
 
 .codex-sidebar-settings-btn {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   width: 100%;
-  height: 31px;
-  padding: 0 9px;
+  height: 33px;
+  padding: 0 8px;
   border: 0;
   border-radius: 8px;
   background: transparent;

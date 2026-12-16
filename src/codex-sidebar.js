@@ -95,10 +95,12 @@ export function createCodexSidebar({
 
   rootEl.innerHTML = `
     <div class="codex-sidebar-inner">
-      <header class="codex-sidebar-head" data-tauri-drag-region></header>
+      <header class="codex-sidebar-head" data-tauri-drag-region>
+        <span class="codex-sidebar-brand" data-tauri-drag-region>mina</span>
+      </header>
 
       <div class="codex-section-head">
-        <span class="codex-section-title" data-sb-section-title>会话</span>
+        <span class="codex-section-title" data-sb-section-title>项目</span>
         <div class="codex-section-actions">
           <button
             type="button"
@@ -794,7 +796,7 @@ export function createCodexSidebar({
     if (sectionTitleEl) {
       sectionTitleEl.textContent = showArchived
         ? `已归档${totalArchived ? ` (${totalArchived})` : ""}`
-        : "会话";
+        : "项目";
     }
     archivedToggleBtn.classList.toggle("is-active", showArchived);
     archivedToggleBtn.setAttribute("aria-pressed", showArchived ? "true" : "false");
