@@ -1,4 +1,5 @@
 import { iconSvg } from "./icons.js";
+import { createModalController } from "./ui-motion.js";
 import {
   buildSelectedPatch,
   hunkStats,
@@ -55,6 +56,13 @@ export function createHunkReview({
   let files = [];
   let context = { root: "", id: "" };
   let busy = false;
+
+  const modalMotion = createModalController({
+    rootEl,
+    panelEl: rootEl.querySelector(".hunk-review-card"),
+    scrimEl: scrim,
+    onEscape: () => close(),
+  });
 
   function updateCount() {
     const count = selectedHunkCount(files);
@@ -153,31 +161,43 @@ export function createHunkReview({
     context = { root: root || getRoot?.() || "", id: id || "" };
     files = parseUnifiedDiff(diff);
     busy = false;
-    rootEl.classList.remove("hidden");
     render();
-    requestAnimationFrame(() => applyBtn.focus());
+    modalMotion.open({
+      initialFocus: () => {
+        if (!applyBtn.disabled) return applyBtn;
+        return listEl.querySelector("input:not([disabled])") || cancelBtn;
+      },
+    });
   }
 
   function close() {
-    rootEl.classList.add("hidden");
+    modalMotion.close();
     files = [];
   }
 
   async function applySelected() {
-    if (busy) return;
+    if (!modalMotion.isOpen() || busy) return;
     const patch = buildSelectedPatch(files);
     const count = selectedHunkCount(files);
     if (!patch || !count) {
       toast?.("请选择要回退的变更块", "warning");
       return;
     }
-    const ok = await requestConfirm?.({
-      title: "回退选中变更",
-      message: `将撤销 ${count} 个变更块，工作区会立即改变。`,
-      note: "回退前会为当前状态创建一个检查点，仍可再次恢复。",
-      confirmLabel: "回退",
-      danger: true,
-    });
+    let ok = false;
+    if (typeof requestConfirm === "function") {
+      modalMotion.suspend();
+      try {
+        ok = await requestConfirm({
+          title: "回退选中变更",
+          message: `将撤销 ${count} 个变更块，工作区会立即改变。`,
+          note: "回退前会为当前状态创建一个检查点，仍可再次恢复。",
+          confirmLabel: "回退",
+          danger: true,
+        });
+      } finally {
+        if (modalMotion.isOpen()) modalMotion.resume();
+      }
+    }
     if (!ok) return;
     busy = true;
     updateCount();
@@ -207,12 +227,6 @@ export function createHunkReview({
   cancelBtn.addEventListener("click", close);
   scrim.addEventListener("click", close);
   applyBtn.addEventListener("click", applySelected);
-  rootEl.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      close();
-    }
-  });
 
-  return { openFromCheckpoint, close, isOpen: () => !rootEl.classList.contains("hidden") };
+  return { openFromCheckpoint, close, isOpen: () => modalMotion.isOpen() };
 }

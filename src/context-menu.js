@@ -2,15 +2,85 @@ import { iconSvg } from "./icons.js";
 
 let activeMenuEl = null;
 let cleanupListeners = null;
+let closingMenuEl = null;
+let closeTimer = 0;
+let returnFocusEl = null;
 
-export function closeAppContextMenu() {
+function motionReduced() {
+  return (
+    document.documentElement.classList.contains("reduce-motion") ||
+    Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
+  );
+}
+
+export function closeAppContextMenu({ restoreFocus = false, instant = false } = {}) {
   if (cleanupListeners) {
     cleanupListeners();
     cleanupListeners = null;
   }
-  if (activeMenuEl) {
-    activeMenuEl.remove();
-    activeMenuEl = null;
+  if (closingMenuEl) {
+    if (closeTimer) window.clearTimeout(closeTimer);
+    closeTimer = 0;
+    closingMenuEl.remove();
+    closingMenuEl = null;
+  }
+  const menu = activeMenuEl;
+  if (!menu) return;
+  activeMenuEl = null;
+  const focusTarget = returnFocusEl;
+  returnFocusEl = null;
+  if (restoreFocus && focusTarget?.isConnected) {
+    focusTarget.focus({ preventScroll: true });
+  }
+  if (instant || motionReduced()) {
+    menu.remove();
+    return;
+  }
+  closingMenuEl = menu;
+  menu.classList.add("is-closing");
+  menu.style.pointerEvents = "none";
+  closeTimer = window.setTimeout(() => {
+    closeTimer = 0;
+    if (closingMenuEl === menu) closingMenuEl = null;
+    menu.remove();
+  }, 120);
+}
+
+function menuItems(menu) {
+  return [...menu.querySelectorAll('[role="menuitem"]:not(:disabled)')];
+}
+
+function focusMenuItem(menu, index) {
+  const items = menuItems(menu);
+  if (!items.length) return;
+  items[((index % items.length) + items.length) % items.length].focus({
+    preventScroll: true,
+  });
+}
+
+function handleMenuKeydown(event, menu) {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const items = menuItems(menu);
+  if (!items.length) return;
+  const current = items.indexOf(document.activeElement);
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    focusMenuItem(menu, current + 1);
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    focusMenuItem(menu, current < 0 ? items.length - 1 : current - 1);
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    focusMenuItem(menu, 0);
+  } else if (event.key === "End") {
+    event.preventDefault();
+    focusMenuItem(menu, items.length - 1);
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeAppContextMenu({ restoreFocus: true });
+  } else if (event.key === "Tab") {
+    closeAppContextMenu({ restoreFocus: true });
   }
 }
 
@@ -28,8 +98,11 @@ export function isAppContextMenuOpen() {
  * @param {Array<object>} opts.items
  */
 export function openAppContextMenu({ x, y, anchorEl, items = [] } = {}) {
-  closeAppContextMenu();
+  closeAppContextMenu({ instant: true });
   if (!Array.isArray(items) || !items.length) return;
+  returnFocusEl =
+    anchorEl ||
+    (document.activeElement instanceof HTMLElement ? document.activeElement : null);
 
   const menu = document.createElement("div");
   menu.className = "codex-ctx-menu";
@@ -60,9 +133,14 @@ export function openAppContextMenu({ x, y, anchorEl, items = [] } = {}) {
     label.textContent = item.label || "";
 
     btn.append(icon, label);
+    btn.addEventListener("mouseenter", () => {
+      if (menu.contains(document.activeElement)) {
+        btn.focus({ preventScroll: true });
+      }
+    });
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      closeAppContextMenu();
+      closeAppContextMenu({ instant: true });
       item.run?.();
     });
     menu.appendChild(btn);
@@ -75,6 +153,7 @@ export function openAppContextMenu({ x, y, anchorEl, items = [] } = {}) {
 
   document.body.appendChild(menu);
   activeMenuEl = menu;
+  menu.addEventListener("keydown", (event) => handleMenuKeydown(event, menu));
 
   // Position and clamp to viewport
   const rect = menu.getBoundingClientRect();
@@ -121,4 +200,8 @@ export function openAppContextMenu({ x, y, anchorEl, items = [] } = {}) {
     window.removeEventListener("blur", onBlur);
     window.removeEventListener("resize", onScroll);
   };
+
+  requestAnimationFrame(() => {
+    if (activeMenuEl === menu) focusMenuItem(menu, 0);
+  });
 }

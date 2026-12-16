@@ -1,4 +1,5 @@
 import { iconSvg } from "./icons.js";
+import { createModalController } from "./ui-motion.js";
 
 function statusLabel(status) {
   if (status === "A") return "新增";
@@ -56,6 +57,13 @@ export function createGitCommitDialog({ rootEl, invoke, getRoot, onCommitted, on
   let open = false;
   let busy = false;
 
+  const modalMotion = createModalController({
+    rootEl,
+    panelEl: rootEl.querySelector(".git-commit-card"),
+    scrimEl: scrim,
+    onEscape: () => close(),
+  });
+
   function selectedPaths() {
     return [...filesEl.querySelectorAll("input[data-path]:checked")].map(
       (input) => input.dataset.path
@@ -98,7 +106,7 @@ export function createGitCommitDialog({ rootEl, invoke, getRoot, onCommitted, on
   }
 
   async function submit() {
-    if (busy) return;
+    if (!open || busy) return;
     const paths = selectedPaths();
     const message = messageEl.value.trim();
     if (!paths.length) {
@@ -138,10 +146,10 @@ export function createGitCommitDialog({ rootEl, invoke, getRoot, onCommitted, on
 
   function close() {
     open = false;
-    rootEl.classList.add("hidden");
     busy = false;
     submitBtn.textContent = "提交所选文件";
     updateCount();
+    modalMotion.close();
   }
 
   function show(summary) {
@@ -154,8 +162,7 @@ export function createGitCommitDialog({ rootEl, invoke, getRoot, onCommitted, on
     messageEl.value = "";
     render();
     open = true;
-    rootEl.classList.remove("hidden");
-    requestAnimationFrame(() => messageEl.focus());
+    modalMotion.open({ initialFocus: () => messageEl });
   }
 
   submitBtn.addEventListener("click", submit);
@@ -163,10 +170,7 @@ export function createGitCommitDialog({ rootEl, invoke, getRoot, onCommitted, on
   cancelBtn.addEventListener("click", close);
   scrim.addEventListener("click", close);
   rootEl.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      close();
-    } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       submit();
     }

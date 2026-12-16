@@ -5,6 +5,7 @@
 
 import { createFamilyMark } from "./family-mark.js";
 import { iconSvg } from "./icons.js";
+import { createModalController } from "./ui-motion.js";
 import {
   formatContextWindow,
   hostOfUrl,
@@ -44,7 +45,7 @@ export function createModelPickerModal({
   let modeLabel = "Pi Agent";
   let refreshing = false;
   let footnote = "";
-  let lastFocus = null;
+  let emptyContext = "";
 
   modalEl.innerHTML = `
     <div class="modal-scrim glass-scrim" data-modal-scrim></div>
@@ -92,6 +93,24 @@ export function createModelPickerModal({
   const refreshBtn = modalEl.querySelector("[data-picker-refresh]");
   const settingsBtn = modalEl.querySelector("[data-picker-settings]");
   let lastCount = { shown: 0, total: 0, groups: 0 };
+
+  const modalMotion = createModalController({
+    rootEl: modalEl,
+    panelEl: panel,
+    scrimEl: scrim,
+    onEscape: () => close(),
+    getFocusables: () =>
+      [
+        searchInput,
+        ...(query && !clearBtn.classList.contains("hidden") ? [clearBtn] : []),
+        ...(listEl.classList.contains("hidden") ? [] : [listEl]),
+        refreshBtn,
+        settingsBtn,
+        closeBtn,
+      ].filter(
+        (el) => el && !el.classList.contains("hidden") && !el.disabled
+      ),
+  });
 
   function filteredItems() {
     return items.filter((item) => modelMatchesQuery(buildSearchable(item), query));
@@ -235,7 +254,8 @@ export function createModelPickerModal({
     detail.className = "mp-empty-detail";
     detail.textContent = query
       ? `没有模型匹配“${query.trim()}”。试试模型名称、提供方，或 图片 / 思考 等能力词。`
-      : "确认模型服务正在运行，或在模型设置中配置提供方与 API Key。";
+      : emptyContext ||
+        "确认模型服务正在运行，或在模型设置中配置提供方与 API Key。";
     emptyEl.append(title, detail);
     const actions = document.createElement("div");
     actions.className = "mp-empty-actions";
@@ -333,52 +353,42 @@ export function createModelPickerModal({
   }
 
   function choose(item) {
+    if (!open) return;
     close();
     if (item.id !== currentId) onSelect?.(item.id);
   }
 
-  function openModal({ models = [], selectedId = "", mode = "Pi Agent" } = {}) {
+  function openModal({
+    models = [],
+    selectedId = "",
+    mode = "Pi Agent",
+    emptyHint = "",
+  } = {}) {
     items = models;
     currentId = selectedId;
     modeLabel = mode;
     query = "";
     footnote = "";
+    emptyContext = String(emptyHint || "");
     refreshing = false;
     searchInput.value = "";
     searchInput.placeholder = `搜索模型、提供方或能力，如 图片、思考`;
     activeIndex = Math.max(0, items.findIndex((m) => m.id === selectedId));
-    lastFocus = document.activeElement;
     open = true;
-    modalEl.classList.remove("hidden");
-    scrim.classList.remove("animate-backdrop-out");
-    scrim.classList.add("animate-backdrop-in");
-    panel.classList.remove("animate-modal-out");
-    panel.classList.add("animate-modal-in");
     renderList();
-    requestAnimationFrame(() => {
-      searchInput.focus({ preventScroll: true });
-      const current = listEl.querySelector(".is-current");
-      current?.scrollIntoView({ block: "nearest" });
+    modalMotion.open({
+      initialFocus: () => searchInput,
+      onOpened: () => {
+        const current = listEl.querySelector(".is-current");
+        current?.scrollIntoView({ block: "nearest" });
+      },
     });
   }
 
   function close() {
     if (!open) return;
     open = false;
-    scrim.classList.remove("animate-backdrop-in");
-    scrim.classList.add("animate-backdrop-out");
-    panel.classList.remove("animate-modal-in");
-    panel.classList.add("animate-modal-out");
-    window.setTimeout(() => {
-      if (!open) modalEl.classList.add("hidden");
-    }, 160);
-    if (lastFocus && typeof lastFocus.focus === "function") {
-      try {
-        lastFocus.focus({ preventScroll: true });
-      } catch {
-        // The trigger may have been removed from the DOM; ignore.
-      }
-    }
+    modalMotion.close();
   }
 
   scrim.addEventListener("click", close);
@@ -414,10 +424,6 @@ export function createModelPickerModal({
     } else if (event.key === "Enter") {
       event.preventDefault();
       selectIndex(activeIndex);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
     }
   });
 
@@ -433,45 +439,11 @@ export function createModelPickerModal({
     } else if (event.key === "Enter") {
       event.preventDefault();
       selectIndex(activeIndex);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-    }
-  });
-
-  // Simple focus trap while open (search ↔ list ↔ footer).
-  modalEl.addEventListener("keydown", (event) => {
-    if (!open || event.key !== "Tab") return;
-    const focusables = [
-      searchInput,
-      ...(query ? [clearBtn] : []),
-      listEl,
-      refreshBtn,
-      settingsBtn,
-      closeBtn,
-    ].filter((el) => el && !el.classList.contains("hidden") && !el.disabled);
-    if (!focusables.length) return;
-    const current = document.activeElement;
-    const index = focusables.indexOf(current);
-    let next = index;
-    if (event.shiftKey) next = index <= 0 ? focusables.length - 1 : index - 1;
-    else next = index < 0 || index >= focusables.length - 1 ? 0 : index + 1;
-    event.preventDefault();
-    focusables[next].focus({ preventScroll: true });
-  });
-
-  document.addEventListener("keydown", (event) => {
-    if (!open) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      close();
     }
   });
 
   refreshBtn.addEventListener("click", async () => {
-    if (refreshing) return;
+    if (!open || refreshing) return;
     refreshing = true;
     refreshBtn.disabled = true;
     refreshBtn.classList.add("is-busy");
@@ -508,6 +480,7 @@ export function createModelPickerModal({
   }
 
   settingsBtn.addEventListener("click", () => {
+    if (!open) return;
     close();
     onOpenSettings?.();
   });

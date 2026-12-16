@@ -1,4 +1,5 @@
 import { iconSvg } from "./icons.js";
+import { createModalController } from "./ui-motion.js";
 
 export function scoreFile(path, query) {
   const haystack = path.toLowerCase();
@@ -71,10 +72,18 @@ export function createQuickOpen({ rootEl, invoke, getRoot, onInsertPath, onOpenF
   let searchTimer = 0;
   let isOpen = false;
 
+  const modalMotion = createModalController({
+    rootEl,
+    panelEl: rootEl.querySelector(".quick-open-card"),
+    scrimEl: scrim,
+    onEscape: () => close(),
+    allowTab: (event) => event.target === input,
+  });
+
   function close() {
     isOpen = false;
-    rootEl.classList.add("hidden");
     clearTimeout(searchTimer);
+    modalMotion.close();
   }
 
   function render() {
@@ -141,6 +150,7 @@ export function createQuickOpen({ rootEl, invoke, getRoot, onInsertPath, onOpenF
   }
 
   function choose(index = activeIndex, { insert = false } = {}) {
+    if (!isOpen) return;
     const item = results[index];
     if (!item) return;
     close();
@@ -232,14 +242,17 @@ export function createQuickOpen({ rootEl, invoke, getRoot, onInsertPath, onOpenF
     isOpen = true;
     results = [];
     input.value = "";
-    rootEl.classList.remove("hidden");
     render();
-    requestAnimationFrame(() => input.focus());
+    modalMotion.open({
+      initialFocus: () => input,
+      onOpened: () => input.focus({ preventScroll: true }),
+    });
     await applyMode(nextMode);
   }
 
   input.addEventListener("input", scheduleSearch);
   input.addEventListener("keydown", (event) => {
+    if (!isOpen || event.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
       close();

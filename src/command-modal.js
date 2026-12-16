@@ -2,6 +2,7 @@
 
 import { createFamilyMark } from "./family-mark.js";
 import { iconSvg } from "./icons.js";
+import { createModalController } from "./ui-motion.js";
 
 export function createGlobalCommandModal({ modalEl, getItems }) {
   let open = false;
@@ -30,6 +31,13 @@ export function createGlobalCommandModal({ modalEl, getItems }) {
   const input = modalEl.querySelector(".cmd-search-input");
   const listEl = modalEl.querySelector(".cmd-list");
   const countEl = modalEl.querySelector(".cmd-count");
+
+  const modalMotion = createModalController({
+    rootEl: modalEl,
+    panelEl: panel,
+    scrimEl: scrim,
+    onEscape: () => close(),
+  });
 
   function filteredItems() {
     const needle = query.trim().toLowerCase();
@@ -127,6 +135,7 @@ export function createGlobalCommandModal({ modalEl, getItems }) {
           }
         });
         row.addEventListener("click", () => {
+          if (!open) return;
           close();
           item.run?.();
         });
@@ -144,35 +153,25 @@ export function createGlobalCommandModal({ modalEl, getItems }) {
     activeIndex = 0;
     input.value = "";
     open = true;
-    modalEl.classList.remove("hidden");
-    scrim.classList.remove("animate-backdrop-out");
-    scrim.classList.add("animate-backdrop-in");
-    panel.classList.remove("animate-modal-out");
-    panel.classList.add("animate-modal-in");
     render();
-    requestAnimationFrame(() => input.focus());
+    modalMotion.open({ initialFocus: () => input });
   }
 
   function close() {
     if (!open) return;
     open = false;
-    scrim.classList.remove("animate-backdrop-in");
-    scrim.classList.add("animate-backdrop-out");
-    panel.classList.remove("animate-modal-in");
-    panel.classList.add("animate-modal-out");
-    window.setTimeout(() => {
-      if (!open) modalEl.classList.add("hidden");
-    }, 160);
+    modalMotion.close();
   }
 
   scrim.addEventListener("click", close);
   input.addEventListener("input", () => {
+    if (!open) return;
     query = input.value;
     activeIndex = 0;
     render();
   });
   input.addEventListener("keydown", (event) => {
-    if (event.isComposing) return;
+    if (!open || event.isComposing) return;
     const filtered = filteredItems();
     if (!filtered.length) return;
     if (event.key === "ArrowDown") {
