@@ -1,0 +1,502 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT — 概览页预填充/解码指标展示提案（仅设计稿，不参与构建） -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MINA · 概览指标展示提案</title>
+<style>
+  :root {
+    --canvas: #ffffff; --well: #f4f4f4;
+    --line: rgba(0, 0, 0, 0.08); --line-strong: rgba(0, 0, 0, 0.15);
+    --ink: #171717; --ink2: #525252; --ink3: #8a8a8a;
+    --accent: #c2410c; --accent-soft: rgba(217, 78, 15, 0.13);
+    --good: #16a34a; --info: #2563eb; --warn: #d97706; --bad: #dc2626;
+    --page-bg: #ececea;
+    --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  :root.dark {
+    --canvas: #181818; --well: #222222;
+    --line: rgba(255, 255, 255, 0.08); --line-strong: rgba(255, 255, 255, 0.15);
+    --ink: #f2f2f2; --ink2: #b3b3b3; --ink3: #7c7c7c;
+    --accent: #fb923c; --accent-soft: rgba(249, 115, 22, 0.20);
+    --good: #4ade80; --info: #60a5fa; --warn: #fbbf24; --bad: #f87171;
+    --page-bg: #0c0c0c;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { background: var(--page-bg); }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    color: var(--ink); padding: 34px 40px 64px; -webkit-font-smoothing: antialiased;
+  }
+  .sheet { max-width: 1080px; margin: 0 auto; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  .topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .page-title { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+  .page-sub { margin-top: 5px; font-size: 12.5px; color: var(--ink3); line-height: 1.6; }
+  .theme-switch { display: flex; gap: 4px; }
+  .theme-switch button {
+    font: inherit; font-size: 11px; color: var(--ink2); background: var(--canvas);
+    border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; cursor: pointer;
+  }
+  .theme-switch button.on { color: var(--ink); border-color: var(--line-strong); font-weight: 500; }
+
+  h2 {
+    display: flex; align-items: baseline; gap: 10px;
+    margin: 30px 0 4px; font-size: 13px; font-weight: 600; letter-spacing: -0.01em;
+  }
+  h2 small { font-size: 11.5px; font-weight: 400; color: var(--ink3); }
+  .frame { margin-top: 14px; }
+  .frame-label {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px;
+    margin: 0 2px 8px; font-size: 12px; font-weight: 600; color: var(--ink2);
+  }
+  .frame-label small { font-weight: 400; color: var(--ink3); }
+  .frame-label .tag {
+    font-size: 9.5px; font-weight: 500; color: var(--ink3);
+    border: 1px solid var(--line); border-radius: 999px; padding: 1px 6px;
+  }
+  .panel {
+    background: var(--canvas); border: 1px solid var(--line); border-radius: 13px;
+    padding: 0 24px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 12px 32px -24px rgba(0, 0, 0, 0.25);
+  }
+
+  /* ——— 四格 KPI ——— */
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .kpi { min-width: 0; padding: 15px 22px 16px; border-left: 1px solid var(--line); }
+  .kpi:first-child { border-left: 0; padding-left: 0; }
+  .kpi:last-child { padding-right: 0; }
+  .kpi-label {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 500; color: var(--ink3); white-space: nowrap;
+  }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 9.5px; font-weight: 500; line-height: 1;
+    padding: 2px 6px; border-radius: 999px; color: var(--ink3);
+    background: color-mix(in oklab, var(--ink3) 9%, transparent);
+  }
+  .badge.live { color: var(--good); background: color-mix(in oklab, var(--good) 11%, transparent); }
+  .badge.prefill-live { color: var(--info); background: color-mix(in oklab, var(--info) 11%, transparent); }
+  .badge .d { width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+  .kpi-value { display: flex; align-items: baseline; gap: 6px; margin-top: 7px; min-height: 29px; }
+  .kpi-value .n {
+    font-size: 28px; font-weight: 600; letter-spacing: -0.03em; line-height: 1;
+    color: var(--ink); font-variant-numeric: tabular-nums;
+  }
+  .kpi-value .n.dim { color: var(--ink3); }
+  .kpi-value .u { font-size: 12px; font-weight: 500; color: var(--ink3); }
+  .chip {
+    margin-left: auto; align-self: center;
+    font-size: 10.5px; font-weight: 500; line-height: 1;
+    padding: 4px 7px; border-radius: 6px; white-space: nowrap;
+  }
+  .chip.wait { color: var(--info); background: color-mix(in oklab, var(--info) 11%, transparent); }
+  .chip.delta { color: var(--ink3); background: color-mix(in oklab, var(--ink3) 8%, transparent); font-variant-numeric: tabular-nums; }
+  .chip.quiet { color: var(--ink3); background: transparent; padding-right: 0; }
+  .pulse {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--good);
+    align-self: center; animation: breathe 2.4s var(--ease-spring) infinite;
+  }
+  @keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .spark { position: relative; height: 23px; margin-top: 8px; }
+  .spark svg { display: block; width: 100%; height: 100%; }
+  .kpi-sub {
+    display: flex; align-items: center; gap: 6px;
+    margin-top: 7px; font-size: 11px; color: var(--ink3);
+    white-space: nowrap; overflow: hidden;
+  }
+  .kpi-sub .tail { margin-left: auto; flex-shrink: 0; font-size: 10.5px; font-weight: 500; }
+  .kpi-sub .num { color: var(--ink2); }
+  .kpi-sub .sep { color: color-mix(in oklab, var(--ink3) 45%, transparent); margin: 0 4px; }
+
+  .ring { position: relative; width: 34px; height: 34px; flex: 0 0 auto; align-self: center; }
+  .ring svg { display: block; }
+  .ring .pct { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600; }
+  .kpi-value .ring { margin-left: auto; }
+
+  /* ——— 活跃会话 ——— */
+  .rows { padding: 2px 0 12px; }
+  .row {
+    display: grid; grid-template-columns: 56px 62px minmax(0, 1fr) 128px 78px 82px;
+    align-items: center; gap: 10px; padding: 7px 8px; margin: 0 -8px; border-radius: 9px;
+  }
+  .row + .row { border-top: 1px solid color-mix(in oklab, var(--line) 65%, transparent); }
+  .row.head { padding-top: 9px; padding-bottom: 7px; border-top: 1px solid var(--line); border-radius: 0; }
+  .row.head span { font-size: 11px; font-weight: 500; color: var(--ink3); }
+  .row.head .right { text-align: right; }
+  .phase { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+  .phase .dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
+  .proto {
+    display: inline-flex; height: 18px; align-items: center; border-radius: 5px;
+    padding: 0 5px; font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 9.5px; font-weight: 500;
+  }
+  .thread { min-width: 0; }
+  .thread .title { display: block; font-size: 12.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .thread .model { display: block; margin-top: 1px; font-size: 10.5px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prog { min-width: 0; }
+  .prog .line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 10.5px; color: var(--ink3); }
+  .prog .line .right { color: var(--ink2); font-variant-numeric: tabular-nums; }
+  .bar { position: relative; height: 3px; margin-top: 5px; border-radius: 999px; background: var(--well); overflow: hidden; }
+  .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 999px; }
+  .bar.indet i {
+    width: 28%; background: color-mix(in oklab, var(--good) 42%, transparent);
+    animation: drift 2.4s var(--ease-spring) infinite;
+  }
+  @keyframes drift { from { transform: translateX(-120%); } to { transform: translateX(420%); } }
+  .rate { text-align: right; font-size: 11.5px; font-weight: 600; color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .rate.dim { color: var(--ink3); font-weight: 400; }
+  .wait { text-align: right; font-size: 11px; color: var(--ink3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .wait em { font-style: normal; color: var(--ink2); }
+
+  .notes {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 28px;
+    margin-top: 12px; padding: 16px 2px 0;
+  }
+  .note { display: flex; gap: 9px; font-size: 11.5px; line-height: 1.65; color: var(--ink3); }
+  .note b { color: var(--ink2); font-weight: 600; }
+  .note .idx {
+    flex: 0 0 auto; width: 17px; height: 17px; margin-top: 1px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 9.5px; font-weight: 600; color: var(--ink2);
+    border: 1px solid var(--line); font-variant-numeric: tabular-nums;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse, .bar.indet i { animation: none; }
+  }
+  @media (max-width: 860px) {
+    body { padding: 24px 16px 48px; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi { border-left: 0; padding-left: 0; padding-right: 16px; }
+    .kpi:nth-child(odd) { border-right: 1px solid var(--line); }
+    .kpi:nth-child(n + 3) { border-top: 1px solid var(--line); }
+    .row { grid-template-columns: 48px 56px minmax(0, 1fr) 108px 68px 62px; gap: 7px; }
+    .notes { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="topbar">
+    <div>
+      <div class="page-title">MINA · 概览指标展示提案</div>
+      <div class="page-sub">预填充与解码两格的排版实验。仅设计稿，不参与构建；数值为示意。</div>
+    </div>
+    <div class="theme-switch">
+      <button data-theme="light">浅色</button>
+      <button data-theme="dark">深色</button>
+    </div>
+  </div>
+
+  <!-- ——— ① 四格 KPI ——— -->
+  <h2>① 四格 KPI <small>同一组数据，三种呈现</small></h2>
+
+  <div class="frame">
+    <div class="frame-label">现状 <small>速度是主数字；等待与均值挤在 11px 副行，长句在窄格会被截断</small></div>
+    <div class="panel">
+      <div class="kpis">
+        <div class="kpi">
+          <div class="kpi-label">预填充速度</div>
+          <div class="kpi-value">
+            <span class="n num">2.9K</span><span class="u">tok/s</span>
+            <span class="pulse"></span>
+          </div>
+          <div class="kpi-sub"><span class="num">待处理 26.8K tok</span><span class="sep">·</span><span class="num">1 个排队</span><span class="sep">·</span><span class="num">预计等待 9.2 s</span></div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">解码速度</div>
+          <div class="kpi-value">
+            <span class="n num">91.8</span><span class="u">tok/s</span>
+            <span class="pulse"></span>
+          </div>
+          <div class="kpi-sub"><span class="num">均值 84.6 tok/s · 全部</span><span class="sep">·</span>正在解码</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">上下文占用</div>
+          <div class="kpi-value">
+            <span class="n num">42%</span><span class="u">· 55.0K / 131K</span>
+            <span class="ring">
+              <svg width="34" height="34" viewBox="0 0 34 34" style="transform: rotate(-90deg)">
+                <circle cx="17" cy="17" r="15" fill="none" stroke="var(--well)" stroke-width="3.5"/>
+                <circle cx="17" cy="17" r="15" fill="none" stroke="var(--accent)" stroke-width="3.5" stroke-linecap="round"
+                  stroke-dasharray="39.6 94.2"/>
+              </svg>
+              <span class="pct num">42</span>
+            </span>
+          </div>
+          <div class="kpi-sub">上限 <span class="num">131K</span> tokens</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">请求队列</div>
+          <div class="kpi-value">
+            <span class="n num">2</span><span class="u">个进行中</span>
+            <span class="pulse"></span>
+          </div>
+          <div class="kpi-sub"><span class="num">1 个排队</span><span class="sep">·</span><span class="num">首字 420 ms</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-label">提案 · 有请求在飞 <span class="tag">推荐</span>
+      <small>主数字保留实时速度；等待变成可读的 chip；60 秒火花线 + 均值参考线让「现在 vs 平均」一眼可比</small>
+    </div>
+    <div class="panel">
+      <div class="kpis">
+        <div class="kpi">
+          <div class="kpi-label">预填充 <span class="badge prefill-live"><span class="d"></span>实时</span></div>
+          <div class="kpi-value">
+            <span class="n num">2.9K</span><span class="u">tok/s</span>
+            <span class="chip wait num">首字 ~9.2 s</span>
+          </div>
+          <div class="spark" data-spark="prefill"></div>
+          <div class="kpi-sub"><span class="num">待处理 26.8K tok</span></div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">解码 <span class="badge live"><span class="d"></span>实时</span></div>
+          <div class="kpi-value">
+            <span class="n num">91.8</span><span class="u">tok/s</span>
+            <span class="chip delta num">↑ 8.5%</span>
+          </div>
+          <div class="spark" data-spark="decode"></div>
+          <div class="kpi-sub"><span>均值 <span class="num">84.6 tok/s</span></span><span class="tail">全部 ▾</span></div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">上下文占用</div>
+          <div class="kpi-value">
+            <span class="n num">42%</span><span class="u">· 55.0K / 131K</span>
+            <span class="ring">
+              <svg width="34" height="34" viewBox="0 0 34 34" style="transform: rotate(-90deg)">
+                <circle cx="17" cy="17" r="15" fill="none" stroke="var(--well)" stroke-width="3.5"/>
+                <circle cx="17" cy="17" r="15" fill="none" stroke="var(--accent)" stroke-width="3.5" stroke-linecap="round"
+                  stroke-dasharray="39.6 94.2"/>
+              </svg>
+              <span class="pct num">42</span>
+            </span>
+          </div>
+          <div class="spark"></div>
+          <div class="kpi-sub">上限 <span class="num">131K</span> tokens</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">请求队列</div>
+          <div class="kpi-value">
+            <span class="n num">2</span><span class="u">个进行中</span>
+            <span class="pulse"></span>
+          </div>
+          <div class="spark"></div>
+          <div class="kpi-sub"><span class="num">1 个排队</span><span class="sep">·</span>最久运行 <span class="num">12.4 s</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-label">提案 · 空闲 <small>主数字换成均值/上次，口径用徽标说明；不再让「—」占着最大的位置</small></div>
+    <div class="panel">
+      <div class="kpis">
+        <div class="kpi">
+          <div class="kpi-label">预填充 <span class="badge">引擎均值</span></div>
+          <div class="kpi-value"><span class="n num">1.8K</span><span class="u">tok/s</span></div>
+          <div class="spark" data-spark="empty"></div>
+          <div class="kpi-sub"><span>上次 <span class="num">2.1K tok/s</span><span class="sep">·</span>首字 <span class="num">420 ms</span></span></div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">解码 <span class="badge">本机均值</span></div>
+          <div class="kpi-value"><span class="n num">84.6</span><span class="u">tok/s</span></div>
+          <div class="spark" data-spark="empty"></div>
+          <div class="kpi-sub"><span><span class="num">34</span> 次回复</span><span class="tail">全部 ▾</span></div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">上下文占用</div>
+          <div class="kpi-value"><span class="n num dim">—</span><span class="u">未占用</span></div>
+          <div class="spark"></div>
+          <div class="kpi-sub">启动引擎后显示上限</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">请求队列</div>
+          <div class="kpi-value"><span class="n num dim">0</span><span class="u">个进行中</span></div>
+          <div class="spark"></div>
+          <div class="kpi-sub">空闲</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ——— ② 活跃会话 ——— -->
+  <h2>② 活跃会话 <small>每行只保留当前阶段真正有值的读数</small></h2>
+
+  <div class="frame">
+    <div class="frame-label">现状 <small>解码行的「预填充」列永远是 100% 的满条；「解码」列在预填行永远是「—」</small></div>
+    <div class="panel">
+      <div class="rows">
+        <div class="row head">
+          <span>阶段</span><span>协议</span><span>会话</span><span>预填充</span><span class="right">解码</span><span class="right">剩余</span>
+        </div>
+        <div class="row">
+          <span class="phase"><span class="dot" style="background: var(--info)"></span>预填</span>
+          <span><span class="proto" style="color: var(--accent); background: color-mix(in oklab, var(--accent) 10%, transparent)">openai</span></span>
+          <span class="thread"><span class="title">重构 gateway 的重试逻辑</span><span class="model">Qwen3.5-27B-4bit</span></span>
+          <span class="prog">
+            <span class="line"><span class="num">12.3K / 26.8K tok</span><span class="right">46%</span></span>
+            <span class="bar"><i style="width: 46%; background: var(--info)"></i></span>
+          </span>
+          <span class="rate dim">—</span>
+          <span class="wait">首字约 <em>4.2 s</em></span>
+        </div>
+        <div class="row">
+          <span class="phase"><span class="dot" style="background: var(--good)"></span>解码</span>
+          <span><span class="proto" style="color: var(--accent); background: color-mix(in oklab, var(--accent) 10%, transparent)">openai</span></span>
+          <span class="thread"><span class="title">把这段 Python 改成 Rust</span><span class="model">Qwen3.5-27B-4bit</span></span>
+          <span class="prog">
+            <span class="line"><span class="num">26.8K tok</span><span class="right">100%</span></span>
+            <span class="bar"><i style="width: 100%; background: var(--good)"></i></span>
+          </span>
+          <span class="rate">91.8 tok/s</span>
+          <span class="wait">剩余约 <em>12 s</em></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-label">提案 <span class="tag">推荐</span>
+      <small>「进度」随阶段改变：预填看提示处理，解码看输出上限；没有输出上限时只报已生成，不编百分比</small>
+    </div>
+    <div class="panel">
+      <div class="rows">
+        <div class="row head">
+          <span>阶段</span><span>协议</span><span>会话</span><span>进度</span><span class="right">速率</span><span class="right">剩余</span>
+        </div>
+        <div class="row">
+          <span class="phase"><span class="dot" style="background: var(--info)"></span>预填</span>
+          <span><span class="proto" style="color: var(--accent); background: color-mix(in oklab, var(--accent) 10%, transparent)">openai</span></span>
+          <span class="thread"><span class="title">重构 gateway 的重试逻辑</span><span class="model">Qwen3.5-27B-4bit</span></span>
+          <span class="prog">
+            <span class="line"><span class="num">12.3K / 26.8K tok</span><span class="right">≈46%</span></span>
+            <span class="bar"><i style="width: 46%; background: var(--info)"></i></span>
+          </span>
+          <span class="rate">2.9K tok/s</span>
+          <span class="wait">首字约 <em>9.2 s</em></span>
+        </div>
+        <div class="row">
+          <span class="phase"><span class="dot" style="background: var(--good)"></span>解码</span>
+          <span><span class="proto" style="color: var(--accent); background: color-mix(in oklab, var(--accent) 10%, transparent)">openai</span></span>
+          <span class="thread"><span class="title">把这段 Python 改成 Rust</span><span class="model">Qwen3.5-27B-4bit</span></span>
+          <span class="prog">
+            <span class="line"><span class="num">820 / 1.0K tok</span><span class="right">82%</span></span>
+            <span class="bar"><i style="width: 82%; background: var(--good)"></i></span>
+          </span>
+          <span class="rate">91.8 tok/s</span>
+          <span class="wait">余约 <em>2.1 s</em></span>
+        </div>
+        <div class="row">
+          <span class="phase"><span class="dot" style="background: var(--good)"></span>解码</span>
+          <span><span class="proto" style="color: var(--warn); background: color-mix(in oklab, var(--warn) 10%, transparent)">claude</span></span>
+          <span class="thread"><span class="title">总结这份会议记录</span><span class="model">Qwen3.5-27B-4bit</span></span>
+          <span class="prog">
+            <span class="line"><span class="num">已生成 820 tok</span><span class="right">—</span></span>
+            <span class="bar indet"><i></i></span>
+          </span>
+          <span class="rate">42.1 tok/s</span>
+          <span class="wait">—</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ——— ③ 要点 ——— -->
+  <h2>③ 改动要点</h2>
+  <div class="notes">
+    <div class="note"><span class="idx">1</span><span><b>60 秒火花线。</b>计量器本来就按 200ms 采样、只留 60 秒（`metrics.rs` 里写着 "for the overview's 60-second curve"），页面只取了最后一个点。把曲线画出来，实时与均值的差别就不必靠猜。</span></div>
+    <div class="note"><span class="idx">2</span><span><b>等待与速度同级。</b>有积压时「首字 ~9.2 s」放进 chip，副行只留待处理 Token；这一页回答的是「现在多快、还要等多久」，等待不该是第三顺位的 11px 文本。</span></div>
+    <div class="note"><span class="idx">3</span><span><b>空闲时主数字换人。</b>没有实时读数就把均值或上次请求提到主位，用「实时 / 引擎均值 / 本机均值 / 上次」徽标说明口径；「—」只留给真的没有记录的状态。</span></div>
+    <div class="note"><span class="idx">4</span><span><b>活跃行按阶段取数。</b>预填只显示提示进度与预填速率，解码只显示输出进度与解码速率；不再有一列恒为 100% 的满条或恒为「—」的占位。</span></div>
+    <div class="note"><span class="idx">5</span><span><b>去重。</b>排队数原本同时出现在预填充、请求队列与右侧「运行状态」三处；现在预填充只说还欠多少 Token，排队数留在请求队列格（并补上「最久运行」），右侧保留引擎自己的那份。范围选择器也从页头收进了解码格。</span></div>
+    <div class="note"><span class="idx">6</span><span><b>不吃掉宽度。</b>估算进度用 <span class="num">≈46%</span> 代替「46%（估算）」，长句不再被 <span class="num">truncate</span> 截掉最重要的后半段。</span></div>
+  </div>
+</div>
+
+<script>
+  const M = 3;
+  const prefill = [2380, 2420, 2510, 2470, 2600, 2580, 2480, 2440, 2390, 2510, 2660, 2720, 2690, 2580, 2510, 2470, 2530, 2640, 2700, 2660, 2590, 2540, 2620, 2760, 2810, 2720, 2650, 2590, 2640, 2730, 2850, 2920, 2880, 2790, 2730, 2680, 2740, 2810, 2900, 2870, 2760, 2700, 2760, 2840, 2910, 2860, 2790, 2840, 2900, 2860];
+  const decode = [61, 66, 71, 68, 72, 70, 75, 73, 78, 76, 74, 79, 81, 78, 82, 80, 77, 83, 86, 84, 88, 85, 82, 86, 89, 87, 84, 88, 91, 89, 86, 90, 93, 91, 88, 92, 94, 91, 89, 92, 95, 92, 90, 93, 91, 89, 92, 91];
+
+  /// Catmull-Rom → cubic Bézier, so the line reads like the app's other curves
+  /// without overshooting the series.
+  function smoothPath(points) {
+    if (points.length < 2) return "";
+    let d = `M ${points[0][0].toFixed(2)} ${points[0][1].toFixed(2)}`;
+    for (let i = 0; i < points.length - 1; i++) {
+      const p0 = points[Math.max(0, i - 1)];
+      const p1 = points[i];
+      const p2 = points[i + 1];
+      const p3 = points[Math.min(points.length - 1, i + 2)];
+      const c1x = p1[0] + (p2[0] - p0[0]) / 6;
+      const c1y = p1[1] + (p2[1] - p0[1]) / 6;
+      const c2x = p2[0] - (p3[0] - p1[0]) / 6;
+      const c2y = p2[1] - (p3[1] - p1[1]) / 6;
+      d += ` C ${c1x.toFixed(2)} ${c1y.toFixed(2)}, ${c2x.toFixed(2)} ${c2y.toFixed(2)}, ${p2[0].toFixed(2)} ${p2[1].toFixed(2)}`;
+    }
+    return d;
+  }
+
+  function drawSpark(host, values, color, average) {
+    const w = Math.max(40, host.clientWidth);
+    const h = host.clientHeight;
+    const padY = 3;
+    const max = Math.max(...values, average ?? 0) * 1.12 || 1;
+    const min = 0;
+    const x = (i) => (i / (values.length - 1)) * w;
+    const y = (v) => h - padY - ((v - min) / (max - min)) * (h - padY * 2);
+    const pts = values.map((v, i) => [x(i), y(v)]);
+    const line = smoothPath(pts);
+    const area = `${line} L ${w} ${h} L 0 ${h} Z`;
+    const avgY = y(average);
+    const end = pts[pts.length - 1];
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.style.color = color;
+    svg.innerHTML = `
+      <path d="${area}" fill="color-mix(in oklab, currentColor 9%, transparent)" stroke="none"></path>
+      <line x1="0" y1="${avgY.toFixed(2)}" x2="${w}" y2="${avgY.toFixed(2)}"
+        stroke="color-mix(in oklab, var(--ink3) 42%, transparent)" stroke-width="1"
+        vector-effect="non-scaling-stroke"></line>
+      <path d="${line}" fill="none" stroke="currentColor" stroke-width="1.8"
+        stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"></path>
+      <circle cx="${end[0].toFixed(2)}" cy="${end[1].toFixed(2)}" r="4"
+        fill="currentColor" stroke="var(--canvas)" stroke-width="2"></circle>`;
+    host.appendChild(svg);
+  }
+
+  function render() {
+    document.querySelectorAll("[data-spark]").forEach((host) => {
+      host.innerHTML = "";
+      if (host.dataset.spark === "prefill") {
+        drawSpark(host, prefill, "var(--info)", 1800);
+      } else if (host.dataset.spark === "decode") {
+        drawSpark(host, decode, "var(--good)", 84.6);
+      } else {
+        const line = document.createElement("div");
+        line.style.cssText = "position:absolute;left:0;right:0;bottom:2px;height:1px;background:color-mix(in oklab, var(--line) 90%, transparent)";
+        host.appendChild(line);
+      }
+    });
+  }
+
+  const buttons = document.querySelectorAll(".theme-switch button");
+  function setTheme(theme) {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    buttons.forEach((b) => b.classList.toggle("on", b.dataset.theme === theme));
+    render();
+  }
+  buttons.forEach((b) => b.addEventListener("click", () => setTheme(b.dataset.theme)));
+  const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+  setTheme(systemDark ? "dark" : "light");
+  window.addEventListener("resize", render);
+</script>
+</body>
+</html>

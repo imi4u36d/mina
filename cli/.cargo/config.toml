@@ -1,0 +1,7 @@
+# crates.io is not reachable from this network; the rsproxy mirror serves the
+# identical sparse index. Delete this file when crates.io is reachable.
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"

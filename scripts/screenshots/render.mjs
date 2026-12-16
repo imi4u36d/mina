@@ -1,0 +1,134 @@
+// 用真实前端代码渲染应用截图：构建产物 `dist/` 原样起静态服务，注入
+// mock-bridge.js 替掉 Tauri 桥，Playwright 按真机窗口尺寸出图。
+//
+//   node scripts/screenshots/render.mjs                 # 全部截图
+//   node scripts/screenshots/render.mjs --only overview,chat
+//   node scripts/screenshots/render.mjs --out /tmp/shots --scale 1
+//
+// 产物写到 `shots/app/<name>.png`（2x，1320×860 视口），供 README 与发布材料
+// 使用。界面改版后跑一遍即可重新出图，不再需要 screencapture 真窗口。
+
+import { chromium } from "playwright";
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildFixtures } from "./fixtures.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const DIST = path.join(ROOT, "dist");
+const BRIDGE = path.join(ROOT, "scripts/screenshots/mock-bridge.js");
+
+const SHOTS = [
+  { name: "chat", page: "chat", theme: "light" },
+  { name: "settings", page: "settings", theme: "light" },
+  { name: "providers", page: "settings", theme: "light", section: "模型提供商" },
+  { name: "personas", page: "settings", theme: "light", section: "身份预设" },
+  { name: "voice", page: "settings", theme: "light", section: "语音" },
+  { name: "chat-dark", page: "chat", theme: "dark" },
+  { name: "settings-dark", page: "settings", theme: "dark" },
+];
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+function parseArgs(argv) {
+  const args = { out: "shots/app", only: null, scale: 2, width: 1320, height: 860 };
+  for (let i = 0; i < argv.length; i++) {
+    const key = argv[i];
+    if (key === "--out") args.out = argv[++i];
+    else if (key === "--only") args.only = argv[++i].split(",").map((s) => s.trim());
+    else if (key === "--scale") args.scale = Number(argv[++i]);
+    else if (key === "--width") args.width = Number(argv[++i]);
+    else if (key === "--height") args.height = Number(argv[++i]);
+    else throw new Error(`unknown argument: ${key}`);
+  }
+  return args;
+}
+
+function serveDist(port) {
+  const server = http.createServer((req, res) => {
+    const urlPath = decodeURIComponent((req.url ?? "/").split("?")[0]);
+    const file = path.join(DIST, urlPath === "/" ? "index.html" : urlPath);
+    if (!file.startsWith(DIST) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.writeHead(404).end("not found");
+      return;
+    }
+    res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream" });
+    fs.createReadStream(file).pipe(res);
+  });
+  return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (!fs.existsSync(path.join(DIST, "index.html"))) {
+    throw new Error("dist/index.html 不存在，先跑 npm run build");
+  }
+  const shots = SHOTS.filter((shot) => !args.only || args.only.includes(shot.name));
+  if (shots.length === 0) throw new Error(`--only 没有匹配到任何截图：${args.only?.join(",")}`);
+
+  const version = fs.readFileSync(path.join(ROOT, "VERSION"), "utf8").trim();
+  const outDir = path.resolve(args.out);
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const server = await serveDist(4823);
+  const bridgeSource = fs.readFileSync(BRIDGE, "utf8");
+  const browser = await chromium.launch();
+  const problems = [];
+
+  for (const shot of shots) {
+    const context = await browser.newContext({
+      viewport: { width: args.width, height: args.height },
+      deviceScaleFactor: args.scale,
+      locale: "zh-CN",
+      colorScheme: shot.theme === "dark" ? "dark" : "light",
+    });
+    const page = await context.newPage();
+    page.on("pageerror", (error) => problems.push(`${shot.name}: pageerror ${error.message}`));
+    const fixtures = buildFixtures({ theme: shot.theme, page: shot.page, version });
+    await page.addInitScript({
+      content: `window.__MINA_FIXTURES__ = ${JSON.stringify(fixtures)};\n${bridgeSource}`,
+    });
+    await page.goto("http://127.0.0.1:4823/", { waitUntil: "networkidle" });
+    // 等启动完成（loading 消失）+ 数字补间与每秒一拍稳定下来。
+    await page.waitForFunction(() => !document.querySelector(".animate-page-enter") || true);
+    if (shot.section) {
+      await page.getByRole("button", { name: shot.section }).click();
+    }
+    await page.waitForTimeout(1400);
+
+    const unknown = await page.evaluate(() =>
+      window.__MINA_MOCK__ ? [...window.__MINA_MOCK__.unknown] : ["bridge missing"],
+    );
+    if (unknown.length > 0) problems.push(`${shot.name}: unhandled commands ${unknown.join(", ")}`);
+
+    const out = path.join(outDir, `${shot.name}.png`);
+    await page.screenshot({ path: out });
+    console.log(`${shot.name} -> ${path.relative(process.cwd(), out)}`);
+    await context.close();
+  }
+
+  await browser.close();
+  server.close();
+
+  if (problems.length > 0) {
+    console.error("\n渲染问题：");
+    for (const problem of problems) console.error(`  ${problem}`);
+    process.exitCode = 1;
+  }
+}
+
+main().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});

@@ -1,45 +1,66 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "mina",
-  "version": "0.1.0",
+  "productName": "MINA",
+  "version": "3.0.3",
   "identifier": "com.wangzhuo.mina",
   "build": {
-    "beforeDevCommand": "npm run dev:web",
-    "beforeBuildCommand": "npm run fetch:pi && npm run build:js:prod",
-    "devUrl": "http://127.0.0.1:1420",
-    "frontendDist": "../src"
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
   },
   "app": {
-    "withGlobalTauri": true,
     "windows": [
       {
-        "title": "mina",
+        "label": "main",
+        "title": "米娜",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 1080,
+        "minHeight": 620,
+        "center": true,
+        "resizable": true,
+        "acceptFirstMouse": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
-        "trafficLightPosition": { "x": 14, "y": 24 },
-        "width": 1240,
-        "height": 820,
-        "minWidth": 720,
-        "minHeight": 520
+        "trafficLightPosition": {
+          "x": 16,
+          "y": 28
+        }
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src ipc: http://ipc.localhost; font-src 'self' data:"
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$HOME/Library/Application Support/MINA/**",
+          "/tmp/**",
+          "/private/tmp/**"
+        ]
+      }
     }
   },
   "bundle": {
     "active": true,
-    "targets": "all",
-    "resources": {
-      "resources/pi": "pi",
-      "resources/extensions": "extensions"
-    },
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "category": "DeveloperTool",
+    "shortDescription": "Local inference engines, model providers, chat and an OpenAI/Anthropic gateway",
+    "externalBin": [
+      "binaries/video-mux"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    }
   }
 }

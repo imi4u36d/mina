@@ -1,6 +1,6 @@
 #!/bin/bash
 # VERSION at the repository root is the single source of truth. The Tauri app
-# needs the same number in its manifests, so fail here instead of shipping a
+# needs the same number in three manifests, so fail here instead of shipping a
 # bundle whose version disagrees with the tag.
 set -euo pipefail
 

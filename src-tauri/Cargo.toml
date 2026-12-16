@@ -1,16 +1,11 @@
 [package]
 name = "mina"
-version = "0.1.0"
-description = "A desktop AI agent app powered by built-in Pi Agent"
-authors = ["wangzhuo"]
-edition = "2024"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+version = "3.0.3"
+description = "MINA — local inference engines, model providers, chat and a dual-dialect gateway"
+edition = "2021"
+rust-version = "1.85"
 
 [lib]
-# The `_lib` suffix may seem redundant but it is necessary
-# to make the lib name unique and wouldn't conflict with the bin name.
-# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "mina_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
@@ -18,20 +13,33 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-opener = "2"
+tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
-ignore = "0.4"
-tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
-
-
-# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
-[profile.release]
-codegen-units = 1
-lto = true
-opt-level = 3
-panic = "abort"
-strip = true
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+parking_lot = "0.12"
+anyhow = "1"
+thiserror = "2"
+sysinfo = "0.37"
+flate2 = "1"
+base64 = "0.22"
+sha2 = "0.10"
+sha1 = "0.10"
+hex = "0.4"
+tar = "0.4"
+percent-encoding = "2"
+url = "2"
+regex = "1"
+libc = "0.2"
+rfd = "0.15"
+# ⌘V 的截图兜底：WebKit 只按纯文本校验粘贴时不会派发 paste 事件，
+# 由命令直接读系统剪贴板里的位图再落盘。
+arboard = "3"
+png = "0.18"
