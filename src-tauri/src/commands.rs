@@ -1604,21 +1604,27 @@ pub fn reveal_path(path: String) -> Result<(), String> {
 
 /// Generated media only ever lands under support/images and support/videos.
 /// Deleting resolves the path and refuses anything outside that scope, so a
-/// crafted command cannot remove arbitrary files from the disk.
+/// crafted command cannot remove arbitrary files from the disk. ensure() does
+/// not pre-create either directory — they appear on the first generation of
+/// their kind — so a missing one is skipped instead of failing the delete.
+fn in_generated_media_dirs(support: &std::path::Path, resolved: &std::path::Path) -> bool {
+    for directory in [support.join("images"), support.join("videos")] {
+        let Ok(base) = directory.canonicalize() else {
+            continue;
+        };
+        if resolved.starts_with(&base) {
+            return true;
+        }
+    }
+    false
+}
+
 fn resolve_generated_media(state: &Shared<'_>, path: &str) -> Result<std::path::PathBuf, String> {
     let resolved = std::path::PathBuf::from(path)
         .canonicalize()
         .map_err(|_| "资源文件不存在".to_string())?;
-    for directory in [
-        state.paths.support.join("images"),
-        state.paths.support.join("videos"),
-    ] {
-        let base = directory
-            .canonicalize()
-            .map_err(|_| "资源目录不可用".to_string())?;
-        if resolved.starts_with(&base) {
-            return Ok(resolved);
-        }
+    if in_generated_media_dirs(&state.paths.support, &resolved) {
+        return Ok(resolved);
     }
     Err("资源文件不在受管目录内".to_string())
 }
@@ -1629,7 +1635,7 @@ fn resolve_generated_media(state: &Shared<'_>, path: &str) -> Result<std::path::
 pub fn delete_media(state: Shared<'_>, path: String) -> Result<ChatSnapshot, String> {
     let resolved = resolve_generated_media(&state, &path)?;
     std::fs::remove_file(&resolved).map_err(|error| error.to_string())?;
-    state.chat.strip_media_path(&path);
+    state.chat.strip_media_path(&path, &resolved);
     let snapshot = state.chat.snapshot();
     state.emit("chat://threads", &snapshot);
     Ok(snapshot)
@@ -2159,5 +2165,27 @@ mod tests {
             xml_escape("/Applications/A&B <x> \"q\" 's'.app"),
             "/Applications/A&amp;B &lt;x&gt; &quot;q&quot; &apos;s&apos;.app"
         );
+    }
+
+    #[test]
+    fn generated_media_scope_skips_missing_dirs_and_rejects_outside() {
+        let root = std::env::temp_dir().join(format!("mina-media-scope-{}", uuid::Uuid::new_v4()));
+        // 只生成过视频：images/ 还没被 ensure() 预建，视频仍应可删。
+        std::fs::create_dir_all(root.join("videos")).unwrap();
+        let video = root.join("videos/v.mp4");
+        std::fs::write(&video, b"mp4").unwrap();
+        assert!(in_generated_media_dirs(
+            &root,
+            &video.canonicalize().unwrap()
+        ));
+        // 支持目录里但未受管的子目录一律拒绝。
+        let outside = root.join("pasted-images/e.png");
+        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        std::fs::write(&outside, b"png").unwrap();
+        assert!(!in_generated_media_dirs(
+            &root,
+            &outside.canonicalize().unwrap()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
