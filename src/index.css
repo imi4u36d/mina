@@ -586,8 +586,7 @@ textarea {
 
 /* ——— 页面切换：常驻页层 + 独立遮罩淡出 ——— */
 /* 非当前页保留在 DOM 中但隐藏且暂停动画：切回对话页无需重建消息。
-   不用 display/visibility 彻底藏掉：渲染器会丢弃已栅格化的空态水彩
-   滤镜，切回来时再算一遍（实测单帧 33ms）；保留一层几乎为零的
+   不用 display/visibility 彻底藏掉：保留一层几乎为零的
    opacity（0.001 合成后低于 1/255）并停掉动画，既看不见也能复用已画
    好的内容。隐藏层仍参与布局，切回来不用重新排版。 */
 .page-layer {
@@ -817,9 +816,6 @@ textarea {
   .shimmer-label,
   .progress-drift,
   .overview-aura-live,
-  .welcome-aura,
-  .welcome-aura::before,
-  .welcome-aura::after,
   .welcome-char {
     animation: none !important;
   }
@@ -942,132 +938,23 @@ button.btn-primary:active {
   background-image: none;
 }
 
-/* ——— 空态问候：轻量极光呼吸 + 逐字入场 ——— */
-.welcome-aura {
-  --aura-core: var(--accent);
-  --aura-light: color-mix(in oklab, var(--accent) 62%, #ffffff);
-  --aura-deep: color-mix(in oklab, var(--accent) 82%, #000000);
+/* ——— 空态问候：纯色光晕 + 逐字入场 ——— */
+.welcome-glow {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: min(1180px, 94%);
-  height: min(780px, 92%);
+  width: min(1400px, 96%);
+  height: min(900px, 88%);
   z-index: 0;
   transform: translate(-50%, -50%);
   pointer-events: none;
-  will-change: transform;
-  animation: welcome-aura-breathe 7.5s ease-in-out infinite;
-}
-
-@supports (color: oklch(from red l c h)) {
-  .welcome-aura {
-    --aura-light: oklch(from var(--accent) calc(l + 0.08) calc(c * 0.85) calc(h + 24));
-    --aura-deep: oklch(from var(--accent) calc(l - 0.04) calc(c * 1.05) calc(h - 22));
-  }
-}
-
-.welcome-aura::before,
-.welcome-aura::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  will-change: transform;
-}
-
-.welcome-aura::before {
-  background:
-    radial-gradient(
-      ellipse 40% 38% at 50% 50%,
-      color-mix(in oklab, var(--aura-core) 40%, transparent) 0%,
-      color-mix(in oklab, var(--aura-core) 20%, transparent) 36%,
-      transparent 72%
-    ),
-    radial-gradient(
-      ellipse 30% 34% at 37% 55%,
-      color-mix(in oklab, var(--aura-light) 26%, transparent) 0%,
-      transparent 70%
-    ),
-    radial-gradient(
-      ellipse 28% 32% at 63% 43%,
-      color-mix(in oklab, var(--aura-deep) 26%, transparent) 0%,
-      transparent 72%
-    );
-  animation: welcome-aura-drift-a 11s ease-in-out infinite;
-}
-
-.welcome-aura::after {
-  background:
-    radial-gradient(
-      ellipse 34% 32% at 55% 47%,
-      color-mix(in oklab, var(--aura-deep) 24%, transparent) 0%,
-      transparent 72%
-    ),
-    radial-gradient(
-      ellipse 24% 28% at 42% 42%,
-      color-mix(in oklab, var(--aura-light) 18%, transparent) 0%,
-      transparent 74%
-    );
-  animation: welcome-aura-drift-b 15s ease-in-out -4s infinite;
-}
-
-.welcome-grain {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: min(1180px, 94%);
-  height: min(780px, 92%);
-  z-index: 0;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-  background-image: url("./assets/wash-noise-light.png");
-  background-size: 64px 64px;
-  -webkit-mask-image: radial-gradient(
+  background: radial-gradient(
     ellipse 50% 50% at 50% 50%,
-    #000 25%,
-    rgba(0, 0, 0, 0.7) 58%,
-    transparent 88%
+    color-mix(in oklab, var(--accent) 20%, transparent) 0%,
+    color-mix(in oklab, var(--accent) 8%, transparent) 48%,
+    transparent 75%
   );
-  mask-image: radial-gradient(
-    ellipse 50% 50% at 50% 50%,
-    #000 25%,
-    rgba(0, 0, 0, 0.7) 58%,
-    transparent 88%
-  );
-}
-
-.dark .welcome-grain {
-  background-image: url("./assets/wash-noise-dark.png");
-}
-
-@keyframes welcome-aura-breathe {
-  0%,
-  100% {
-    transform: translate(-50%, -50%) scale(0.96);
-  }
-  50% {
-    transform: translate(-50%, -50%) scale(1.05);
-  }
-}
-
-@keyframes welcome-aura-drift-a {
-  0%,
-  100% {
-    transform: translate3d(-2%, 1%, 0) rotate(-4deg) scale(1.02, 0.96);
-  }
-  50% {
-    transform: translate3d(2%, -2%, 0) rotate(4deg) scale(0.96, 1.06);
-  }
-}
-
-@keyframes welcome-aura-drift-b {
-  0%,
-  100% {
-    transform: translate3d(1.5%, -1%, 0) rotate(3deg) scale(1.04, 0.98);
-  }
-  50% {
-    transform: translate3d(-1.5%, 2%, 0) rotate(-3deg) scale(0.97, 1.03);
-  }
+  filter: blur(44px);
 }
 
 .welcome-phrase-wrap {

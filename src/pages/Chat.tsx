@@ -642,12 +642,7 @@ export function ChatPage() {
             <Icon name="clock" size={14} />
           </button>
         </div>
-        {isEmpty ? (
-          <>
-            <div className="welcome-aura" aria-hidden="true" />
-            <div className="welcome-grain" aria-hidden="true" />
-          </>
-        ) : null}
+        {isEmpty ? <div className="welcome-glow" aria-hidden="true" /> : null}
       <div
         ref={scrollRef}
         onScroll={onScroll}
