@@ -11,6 +11,7 @@ import {
   useState,
   type ClipboardEvent,
   type CSSProperties,
+  type DragEvent,
   type KeyboardEvent,
   type RefObject,
 } from "react";
@@ -79,6 +80,17 @@ function readAsDataUrl(file: File): Promise<string> {
   });
 }
 
+/// WKWebView 给文件拖放产生的 File 对象挂一个非标准的 `path` 属性；
+/// 剪贴板位图和合成拖放没有它，需要落盘兜底。
+type FileWithPath = File & { path?: string };
+
+/// 只高亮并接收真正能处理的拖放：文件与纯文本。纯 <img> 拖放（uri-list /
+/// html）直接忽略，避免把无意义的 asset 地址写进正文。
+function hasDroppablePayload(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer) return false;
+  return dataTransfer.types.includes("Files") || dataTransfer.types.includes("text/plain");
+}
+
 export function ChatPage() {
   const { t } = useTranslation();
   // 分开订阅热字段：日志、下载进度和引擎状态不再带动整段对话重渲染。
@@ -128,6 +140,10 @@ export function ChatPage() {
   // 历史面板是页内状态：切走页面不保留，回到对话页从收起开始。
   const [historyOpen, setHistoryOpen] = useState(false);
   const [images, setImages] = useState<string[]>([]);
+  // 拖放高亮：dragenter/dragleave 会按子元素逐个触发，用深度计数判断拖拽
+  // 是否真的离开了输入框。
+  const [dropActive, setDropActive] = useState(false);
+  const dropDepthRef = useRef(0);
   const [jumpVisible, setJumpVisible] = useState(false);
   const selectedRow = engine?.models.find((row) => row.id === model);
   // Drawing is an app-level capability: the text model decides when a picture
@@ -411,6 +427,38 @@ export function ChatPage() {
     }
   };
 
+  /// 给输入框附加图片：Finder 拖来的文件带路径，直接引用（与「添加图片」
+  /// 一致）；剪贴板位图没有路径，先落盘。按路径去重，重复拖放不产生重复键。
+  const attachImageFiles = async (files: File[]) => {
+    const slots = MAX_ATTACHMENTS - images.length;
+    if (slots <= 0) {
+      toast("warning", t("chat.maxImages", { count: MAX_ATTACHMENTS }));
+      return;
+    }
+    try {
+      const saved: string[] = [];
+      for (const file of files.slice(0, slots)) {
+        const path = (file as FileWithPath).path;
+        if (path) {
+          saved.push(path);
+        } else {
+          const dataUrl = await readAsDataUrl(file);
+          saved.push(await api.savePastedImage(dataUrl));
+        }
+      }
+      if (!saved.length) return;
+      setImages((current) => {
+        const next = [...current];
+        for (const path of saved) {
+          if (!next.includes(path)) next.push(path);
+        }
+        return next.slice(0, MAX_ATTACHMENTS);
+      });
+    } catch (error) {
+      toast("error", errorMessage(error));
+    }
+  };
+
   /// 微信 / QQ 截图只把位图放在剪贴板里，没有文件路径。webview 能拿到
   /// File，落盘到支持目录后再走和「添加图片」相同的附件路径。
   const pasteImages = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -427,23 +475,7 @@ export function ChatPage() {
     // 正常粘贴，避免抢走用户真正想贴的内容。
     if (text && !looksLikeImageReference(text)) return;
     event.preventDefault();
-    const slots = MAX_ATTACHMENTS - images.length;
-    if (slots <= 0) {
-      toast("warning", t("chat.maxImages", { count: MAX_ATTACHMENTS }));
-      return;
-    }
-    try {
-      const saved: string[] = [];
-      for (const file of files.slice(0, slots)) {
-        const dataUrl = await readAsDataUrl(file);
-        saved.push(await api.savePastedImage(dataUrl));
-      }
-      if (saved.length) {
-        setImages((current) => [...current, ...saved].slice(0, MAX_ATTACHMENTS));
-      }
-    } catch (error) {
-      toast("error", errorMessage(error));
-    }
+    await attachImageFiles(files);
   };
 
   /// WebKit 对「只有位图」的剪贴板不派发 paste 事件，⌘V 看起来完全没反应。
@@ -462,6 +494,70 @@ export function ChatPage() {
     } catch (error) {
       toast("error", errorMessage(error));
     }
+  };
+
+  /// 把文字插进输入框的光标 / 选区处，光标移到插入文本之后。
+  const insertDraftText = (text: string) => {
+    const area = textareaRef.current;
+    const start = area?.selectionStart ?? draft.length;
+    const end = area?.selectionEnd ?? start;
+    setDraft(draft.slice(0, start) + text + draft.slice(end));
+    area?.focus();
+    const caret = start + text.length;
+    // 等 React 把新值写回 textarea 之后再移光标，否则选区会被受控更新重置。
+    window.setTimeout(() => {
+      const current = textareaRef.current;
+      if (current) current.setSelectionRange(caret, caret);
+    }, 0);
+  };
+
+  const handleComposerDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDroppablePayload(event.dataTransfer)) return;
+    event.preventDefault();
+    dropDepthRef.current += 1;
+    setDropActive(true);
+  };
+
+  const handleComposerDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDroppablePayload(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleComposerDragLeave = () => {
+    dropDepthRef.current = Math.max(0, dropDepthRef.current - 1);
+    if (dropDepthRef.current === 0) setDropActive(false);
+  };
+
+  /// 落点优先级：图片 → 附件；其余文件 → 路径进正文；纯文本 → 插入光标处。
+  const handleComposerDrop = async (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    dropDepthRef.current = 0;
+    setDropActive(false);
+    const dataTransfer = event.dataTransfer;
+    if (!dataTransfer) return;
+    const files = Array.from(dataTransfer.files) as FileWithPath[];
+    const imageFiles = files.filter((file) => file.type.startsWith("image/"));
+    const otherPaths = files
+      .filter((file) => !file.type.startsWith("image/"))
+      .map((file) => file.path)
+      .filter((path): path is string => Boolean(path));
+    if (imageFiles.length || otherPaths.length) {
+      if (imageFiles.length) await attachImageFiles(imageFiles);
+      if (otherPaths.length) insertDraftText(otherPaths.join("\n"));
+      return;
+    }
+    if (files.length) {
+      // 非图片文件又拿不到路径，无从引用，按无法识别处理。
+      toast("warning", t("chat.dropUnsupported"));
+      return;
+    }
+    const text = dataTransfer.getData("text/plain");
+    if (text) {
+      insertDraftText(text);
+      return;
+    }
+    toast("warning", t("chat.dropUnsupported"));
   };
 
   const isEmpty = visibleMessages.length === 0;
@@ -640,6 +736,11 @@ export function ChatPage() {
               onSend={() => void submit()}
               onStop={() => activeTurnId && void stop(activeTurnId)}
               onPaste={pasteImages}
+              dropActive={dropActive}
+              onDragEnter={handleComposerDragEnter}
+              onDragOver={handleComposerDragOver}
+              onDragLeave={handleComposerDragLeave}
+              onDrop={handleComposerDrop}
               streaming={streaming}
               sending={sending}
               engine={engine}
@@ -1697,6 +1798,11 @@ function Composer({
   onSend,
   onStop,
   onPaste,
+  dropActive,
+  onDragEnter,
+  onDragOver,
+  onDragLeave,
+  onDrop,
   streaming,
   sending,
   engine,
@@ -1738,6 +1844,11 @@ function Composer({
   onSend: () => void;
   onStop: () => void;
   onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
+  dropActive: boolean;
+  onDragEnter: (event: DragEvent<HTMLDivElement>) => void;
+  onDragOver: (event: DragEvent<HTMLDivElement>) => void;
+  onDragLeave: () => void;
+  onDrop: (event: DragEvent<HTMLDivElement>) => void;
   streaming: boolean;
   sending: boolean;
   engine: EngineView | null;
@@ -1803,8 +1914,22 @@ function Composer({
         if (target.closest("button, input, textarea, [role='slider'], [role='dialog']")) return;
         textareaRef.current?.focus();
       }}
-      className="composer-shell overflow-visible rounded-[16px]"
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      className={cx(
+        "composer-shell relative overflow-visible rounded-[16px]",
+        dropActive && "drop-active",
+      )}
     >
+      {dropActive ? (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <span className="animate-pop-in rounded-full border border-accent-line bg-accent-soft px-3 py-1 text-[12px] font-medium text-accent shadow-sm">
+            {t("chat.dropHint")}
+          </span>
+        </div>
+      ) : null}
       <Collapsible open={Boolean(showBanner)}>
         <div className="flex items-center gap-2 rounded-t-[16px] border-b border-line/60 bg-[color-mix(in_oklab,var(--ink)_2.8%,transparent)] px-4 py-1.5 text-[11.5px] text-ink2">
           {videoMode ? (

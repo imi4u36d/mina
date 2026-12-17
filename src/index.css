@@ -1228,6 +1228,13 @@ button.btn-primary:active {
   border-color: color-mix(in oklab, var(--accent) 58%, transparent);
 }
 
+/* 拖着文件 / 文字悬在输入框上：边框点亮主题色、底色染一层淡 accent，
+   配合居中的提示 pill 标明落点。规则排在 focus-within 之后，同权重时压过它。 */
+.composer-shell.drop-active {
+  border-color: color-mix(in oklab, var(--accent) 58%, transparent);
+  background: color-mix(in oklab, var(--accent-soft) 55%, transparent);
+}
+
 .tactile-trough {
   background: var(--well);
   border: none;

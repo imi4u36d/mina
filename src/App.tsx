@@ -105,6 +105,19 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // tauri.conf.json 关掉了 Tauri 原生拖放拦截（dragDropEnabled: false），HTML5
+  // 拖放改由输入框自己处理；WebKit 的默认行为会把拖入的文件当页面导航打开，
+  // 所以全窗口吞掉 dragover/drop，只留输入框一处接收真实落点。
+  useEffect(() => {
+    const swallow = (event: Event) => event.preventDefault();
+    window.addEventListener("dragover", swallow);
+    window.addEventListener("drop", swallow);
+    return () => {
+      window.removeEventListener("dragover", swallow);
+      window.removeEventListener("drop", swallow);
+    };
+  }, []);
+
   if (loading || !hasSnapshot) {
     return (
       <>

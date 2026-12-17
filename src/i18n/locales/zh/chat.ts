@@ -60,6 +60,8 @@ export default {
   videoPlaceholder: "描述想生成的视频…",
   voicePlaceholder: "想让她用语音回答什么？",
   addImages: "添加图片",
+  dropHint: "松开，添加图片或文字",
+  dropUnsupported: "无法识别拖入的内容",
   toChatMode: "切换到对话模式",
   toVideoMode: "切换到视频模式（只生成下一段）",
   video: "视频",
