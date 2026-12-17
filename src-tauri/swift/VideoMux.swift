@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 wangzhuo
 
-// Mux rgb8 frames (and an optional s16le PCM track) into an H.264/AAC MP4.
+// Mux rgb8 frames (and an optional s16le PCM track) into an H.264/AAC MP4,
+// or extract evenly spaced PNG frames from an existing MP4.
 // Invoked by the Rust video path so the app does not need ffmpeg installed.
 //
 // usage: video-mux <rgb-in> <mp4-out> <width> <height> <fps> <frames>
 //                  [<pcm-in> <sample-rate> <channels>]
+//        video-mux extract <mp4-in> <out-prefix> <count>
 
 import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
+import ImageIO
 
 struct MuxError: Error, CustomStringConvertible {
     let description: String
@@ -23,6 +26,50 @@ func number(_ index: Int) throws -> Int {
         throw MuxError("invalid numeric argument at \(index)")
     }
     return value
+}
+
+// Extract up to `count` evenly spaced frames from an MP4 as PNGs written to
+// <out-prefix>-<i>.png. The 18+ content check uses this to sample videos the
+// provider returned as finished MP4 bytes, which carry no rgb frame data.
+func extractFrames(movie: String, prefix: String, count: Int) throws {
+    guard count > 0 else {
+        throw MuxError("extract count must be positive")
+    }
+    let asset = AVURLAsset(url: URL(fileURLWithPath: movie))
+    let generator = AVAssetImageGenerator(asset: asset)
+    generator.appliesPreferredTrackTransform = true
+    // Keep payloads small: the check request only needs enough detail to judge.
+    generator.maximumSize = CGSize(width: 640, height: 640)
+    let duration = CMTimeGetSeconds(asset.duration)
+    guard duration.isFinite, duration > 0 else {
+        throw MuxError("movie duration unknown")
+    }
+    for index in 0..<count {
+        let fraction = Double(index) / Double(count)
+        let time = CMTime(seconds: duration * fraction, preferredTimescale: 600)
+        let image = try generator.copyCGImage(at: time, actualTime: nil)
+        let data = CFDataCreateMutable(nil, 0)!
+        guard
+            let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
+        else {
+            throw MuxError("png destination unavailable")
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            throw MuxError("png encode failed")
+        }
+        try (data as Data).write(to: URL(fileURLWithPath: "\(prefix)-\(index).png"))
+    }
+}
+
+if args.count >= 5, args[1] == "extract" {
+    do {
+        try extractFrames(movie: args[2], prefix: args[3], count: try number(4))
+    } catch {
+        FileHandle.standardError.write(("\(error)\n").data(using: .utf8)!)
+        exit(1)
+    }
+    exit(0)
 }
 
 do {

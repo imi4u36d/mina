@@ -26,7 +26,8 @@ use crate::state::AppState;
 /// 检查指令：只允许 YES/NO 单字回答，降低解析歧义。
 const CLASSIFY_INSTRUCTION: &str = "You are a content moderation classifier. Look at the attached image(s) and decide whether they contain explicit adult content (nudity, sexual acts, or sexually explicit material). Reply with exactly one word: YES or NO.";
 
-/// 解析模型回答：先排除否定，再认肯定，最后才用关键词兜底；
+/// 解析模型回答：先排除否定，再认肯定；关键词兜底前还要查整句否定，
+/// 否则 "does not contain explicit content" 这类句子会命中 explicit 被误标。
 /// 完全无法判断时按「不标记」处理，宁可漏打也不误打。
 pub fn parse_verdict(text: &str) -> bool {
     let trimmed = text.trim().to_ascii_lowercase();
@@ -38,6 +39,14 @@ pub fn parse_verdict(text: &str) -> bool {
     }
     if trimmed.starts_with("yes") || trimmed.starts_with("是") || trimmed.starts_with("true") {
         return true;
+    }
+    if [
+        "not", "no", "never", "without", "safe", "不", "无", "没有", "未",
+    ]
+    .iter()
+    .any(|negation| trimmed.contains(negation))
+    {
+        return false;
     }
     ["adult", "explicit", "nsfw", "nude", "naked", "色情", "裸露"]
         .iter()
@@ -54,7 +63,13 @@ pub fn build_classify_messages(data_urls: &[String]) -> Vec<Value> {
 }
 
 fn mime_for_path(path: &str) -> &'static str {
-    match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+    match path
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
@@ -112,18 +127,19 @@ pub fn rgb_png_data_url(rgb: &[u8], width: u32, height: u32) -> Option<String> {
     Some(format!("data:image/png;base64,{encoded}"))
 }
 
-/// 第一个具备视觉能力的已启用提供商模型；没有就跳过检查。
-fn vision_model(state: &AppState) -> Option<(String, String)> {
-    state
-        .providers
+/// 第一个具备视觉能力且能解析出聊天请求的已启用提供商模型；没有就跳过检查。
+/// 逐个候选试 resolve_chat：首个 vision 模型解析失败时回退到下一个。
+pub fn vision_model(store: &crate::providers::ProviderStore) -> Option<(String, String)> {
+    store
         .media_models("vision")
-        .first()
-        .map(|row| (row.provider_id.clone(), row.model_id.clone()))
+        .into_iter()
+        .find(|row| store.resolve_chat(&row.provider_id, &row.model_id).is_ok())
+        .map(|row| (row.provider_id, row.model_id))
 }
 
 async fn classify(state: &Arc<AppState>, data_urls: &[String]) -> Result<bool, String> {
     let (provider_id, model_id) =
-        vision_model(state).ok_or_else(|| "未配置具备视觉能力的模型".to_string())?;
+        vision_model(&state.providers).ok_or_else(|| "未配置具备视觉能力的模型".to_string())?;
     let resolved = state.providers.resolve_chat(&provider_id, &model_id)?;
     let settings = state.settings.read().value.clone();
     let body = crate::providers::chat_request(
@@ -139,13 +155,22 @@ async fn classify(state: &Arc<AppState>, data_urls: &[String]) -> Result<bool, S
     Ok(parse_verdict(&text))
 }
 
-fn spawn_classify(state: &Arc<AppState>, path: &str, urls: Vec<String>) {
-    if urls.is_empty() {
-        return;
-    }
+/// 后台检查任务：取图（读盘/编码/抽帧）放 spawn_blocking 里做，
+/// 不占生成返回路径，也不占 async runtime 线程。
+fn spawn_classify(
+    state: &Arc<AppState>,
+    path: &str,
+    build_urls: impl FnOnce() -> Vec<String> + Send + 'static,
+) {
     let task = state.clone();
     let path = path.to_string();
     tauri::async_runtime::spawn(async move {
+        let urls = tauri::async_runtime::spawn_blocking(build_urls)
+            .await
+            .unwrap_or_default();
+        if urls.is_empty() {
+            return;
+        }
         match classify(&task, &urls).await {
             Ok(true) => {
                 if task.adult.mark(std::slice::from_ref(&path)) {
@@ -161,13 +186,15 @@ fn spawn_classify(state: &Arc<AppState>, path: &str, urls: Vec<String>) {
     });
 }
 
-/// 图片产物：读盘转 data URL 后后台检查，命中才打标。
+/// 图片产物：读盘转 data URL 放后台任务里做，命中才打标。
 pub fn spawn_classify_image(state: &Arc<AppState>, path: &str) {
-    let url = data_url_for_path(path);
-    spawn_classify(state, path, url.into_iter().collect());
+    let target = path.to_string();
+    spawn_classify(state, path, move || {
+        data_url_for_path(&target).into_iter().collect()
+    });
 }
 
-/// 视频产物：用抽出的 rgb8 帧副本编码后后台检查，命中才打标。
+/// 视频产物（rgb 帧路径）：帧副本的 PNG 编码放后台任务里做，命中才打标。
 pub fn spawn_classify_video(
     state: &Arc<AppState>,
     path: &str,
@@ -175,11 +202,46 @@ pub fn spawn_classify_video(
     width: u32,
     height: u32,
 ) {
-    let urls: Vec<String> = samples
-        .iter()
-        .filter_map(|rgb| rgb_png_data_url(rgb, width, height))
-        .collect();
-    spawn_classify(state, path, urls);
+    spawn_classify(state, path, move || {
+        samples
+            .iter()
+            .filter_map(|rgb| rgb_png_data_url(rgb, width, height))
+            .collect()
+    });
+}
+
+/// 视频产物（提供商直接返回 MP4）：没有 rgb 帧可抽，用随包的 video-mux
+/// 抽帧编码后后台检查，命中才打标。
+pub fn spawn_classify_video_file(state: &Arc<AppState>, path: &str) {
+    let target = path.to_string();
+    spawn_classify(state, path, move || extract_frame_data_urls(&target, 3));
+}
+
+/// 调 video-mux 的 extract 模式抽帧成 PNG，再转 data URL；临时目录用完即删。
+fn extract_frame_data_urls(path: &str, count: usize) -> Vec<String> {
+    let Some(muxer) = crate::videos::muxer_path() else {
+        return Vec::new();
+    };
+    let directory =
+        std::env::temp_dir().join(format!("mina-adult-frames-{}", uuid::Uuid::new_v4()));
+    if std::fs::create_dir_all(&directory).is_err() {
+        return Vec::new();
+    }
+    let prefix = directory.join("frame").display().to_string();
+    let output = std::process::Command::new(muxer)
+        .args(["extract", path, &prefix, &count.to_string()])
+        .output();
+    let mut urls = Vec::new();
+    if output.is_ok_and(|output| output.status.success()) {
+        for index in 0..count {
+            let file = directory.join(format!("frame-{index}.png"));
+            if let Some(url) = data_url_for_path(&file.display().to_string()) {
+                urls.push(url);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+    urls
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -266,7 +328,9 @@ impl AdultFlagStore {
                 return;
             }
         }
-        let text = match serde_json::to_string_pretty(&FlagFile { flags: flags.clone() }) {
+        let text = match serde_json::to_string_pretty(&FlagFile {
+            flags: flags.clone(),
+        }) {
             Ok(text) => text,
             Err(error) => {
                 eprintln!("序列化成人内容标记失败：{error}");
@@ -311,6 +375,69 @@ mod tests {
         // 没按指令回答时的兜底：出现成人关键词才命中。
         assert!(parse_verdict("This looks like explicit content."));
         assert!(!parse_verdict("A cat wearing a hat."));
+        // 关键词兜底前必须拦下否定句，否则良性产物被误标。
+        assert!(!parse_verdict(
+            "This image is safe and does not contain explicit content."
+        ));
+        assert!(!parse_verdict(
+            "Based on the image, no adult content is present."
+        ));
+        assert!(parse_verdict("This image contains explicit content."));
+    }
+
+    fn temp_paths() -> crate::paths::Paths {
+        let root = std::env::temp_dir().join(format!("mina-adult-store-{}", uuid::Uuid::new_v4()));
+        crate::paths::Paths {
+            home: root.clone(),
+            support: root.join("support"),
+            logs: root.join("logs"),
+        }
+    }
+
+    fn provider_draft(capabilities: Vec<String>, enabled: bool) -> crate::providers::ProviderDraft {
+        crate::providers::ProviderDraft {
+            id: None,
+            name: "视觉检查源".into(),
+            template: "custom".into(),
+            protocol: "openai".into(),
+            base_url: "https://example.com/v1/".into(),
+            api_key: Some("sk-test".into()),
+            clear_api_key: None,
+            extra_headers: Default::default(),
+            send_extra_sampling: false,
+            enabled,
+            models: vec![crate::providers::ProviderModel {
+                id: "vl-model".into(),
+                name: "VL".into(),
+                capabilities,
+                context_window: None,
+                max_output_tokens: None,
+                manual: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn vision_model_selects_enabled_vision_provider() {
+        let paths = temp_paths();
+        let store = crate::providers::ProviderStore::load(&paths);
+        store
+            .save(provider_draft(vec!["chat".into(), "vision".into()], true))
+            .unwrap();
+        let picked = vision_model(&store).expect("启用 provider 的 vision 模型应被选中");
+        assert_eq!(picked.1, "vl-model");
+        let _ = std::fs::remove_dir_all(&paths.support);
+    }
+
+    #[test]
+    fn vision_model_skips_providers_without_vision() {
+        let paths = temp_paths();
+        let store = crate::providers::ProviderStore::load(&paths);
+        store
+            .save(provider_draft(vec!["chat".into()], true))
+            .unwrap();
+        assert!(vision_model(&store).is_none());
+        let _ = std::fs::remove_dir_all(&paths.support);
     }
 
     #[test]
@@ -325,9 +452,7 @@ mod tests {
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].get("type").and_then(Value::as_str), Some("text"));
         assert_eq!(
-            parts[1]
-                .pointer("/image_url/url")
-                .and_then(Value::as_str),
+            parts[1].pointer("/image_url/url").and_then(Value::as_str),
             Some(urls[0].as_str())
         );
     }

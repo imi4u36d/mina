@@ -926,13 +926,15 @@ fn save_mp4(state: &Arc<AppState>, bytes: Vec<u8>, note: &str) -> Result<Generat
     let mut file = std::fs::File::create(&output).map_err(|error| error.to_string())?;
     file.write_all(&bytes).map_err(|error| error.to_string())?;
     state.log_line("app", "info", &format!("视频已保存：{}", output.display()));
+    // 提供商直接返回的 MP4 没有 rgb 帧：后台用 video-mux 抽帧送视觉模型检查。
+    crate::adult::spawn_classify_video_file(state, &output.display().to_string());
     Ok(GeneratedVideo {
         path: output.display().to_string(),
         note: note.to_string(),
     })
 }
 
-fn muxer_path() -> Option<PathBuf> {
+pub(crate) fn muxer_path() -> Option<PathBuf> {
     if let Some(value) = crate::paths::env_var("VIDEO_MUX") {
         let path = PathBuf::from(value);
         if path.exists() {

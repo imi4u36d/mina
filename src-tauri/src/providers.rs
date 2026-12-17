@@ -2088,6 +2088,7 @@ fn capability_aliases(capability: &str) -> &'static [&'static str] {
         "image" | "images" => &["image"],
         "video" | "videos" => &["video"],
         "chat" => &["chat"],
+        "vision" => &["vision"],
         _ => &[],
     }
 }
