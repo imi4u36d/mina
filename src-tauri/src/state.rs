@@ -87,6 +87,8 @@ pub struct AppState {
     pub logs: RwLock<LogStore>,
     pub meter: Arc<Meter>,
     pub chat: ChatStore,
+    /// 成人内容（18+）标记表：生成产物路径 → 打标时间，见 `adult.rs`。
+    pub adult: crate::adult::AdultFlagStore,
     /// Native voice-message playback. HTML audio needs a user gesture in
     /// WKWebView, so auto-playing a finished reply is owned by the backend.
     pub tts_player: Arc<crate::audio::Player>,
@@ -117,6 +119,7 @@ impl AppState {
         let logs = LogStore::new(&paths);
         let meter = Meter::new(&paths);
         let chat = ChatStore::load(&paths);
+        let adult = crate::adult::AdultFlagStore::load(&paths);
         let downloads = Arc::new(DownloadManager::load(&paths));
         let providers = crate::providers::ProviderStore::load(&paths);
         let personas = crate::personas::PersonaStore::load(&paths);
@@ -137,6 +140,7 @@ impl AppState {
             logs: RwLock::new(logs),
             meter: meter.clone(),
             chat,
+            adult,
             tts_player: crate::audio::Player::new(),
             http,
             gateway: RwLock::new(GatewayView {
@@ -156,6 +160,15 @@ impl AppState {
             tray: parking_lot::Mutex::new(None),
             started_at: now_seconds(),
         });
+        // 启动补扫：按提示词关键词给历史里的既有生成产物补打标（纯字符串匹配，幂等）。
+        let newly = state.adult.scan(&state.chat.snapshot().threads);
+        if newly > 0 {
+            state.log_line(
+                "app",
+                "info",
+                &format!("资源目录：自动标记了 {newly} 项 18+ 生成内容"),
+            );
+        }
         meter.spawn_sampler(state.app.clone());
         state
     }

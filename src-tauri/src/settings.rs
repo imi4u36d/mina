@@ -53,6 +53,9 @@ pub struct Settings {
     pub chat_column_width: f64,
     pub last_page: String,
     pub reduce_motion: bool,
+    /// 资源目录里被标为成人内容（18+）的生成产物是否打码显示。默认开启；
+    /// 打标本身与此开关无关，始终按提示词关键词自动进行。
+    pub mosaic_adult: bool,
     pub default_persona_id: Option<String>,
     pub active_voice_id: Option<String>,
     /// VoiceDesign instructions for the default spoken voice. Empty falls back
@@ -89,6 +92,7 @@ impl Default for Settings {
             chat_column_width: 780.0,
             last_page: "chat".into(),
             reduce_motion: false,
+            mosaic_adult: true,
             default_persona_id: Some(crate::personas::DEFAULT_PERSONA_ID.into()),
             active_voice_id: Some(crate::voices::DEFAULT_VOICE_ID.into()),
             speech_style: DEFAULT_SPEECH_STYLE.into(),
@@ -287,6 +291,12 @@ mod tests {
         assert_eq!(settings.thinking_mode, "on");
         assert_eq!(settings.reasoning_effort, "medium");
         assert_eq!(settings.effective_reasoning_effort(), Some("medium"));
+    }
+
+    #[test]
+    fn mosaic_adult_defaults_on() {
+        // 安全默认：18+ 标记产物默认打码，用户可在设置或资源目录关闭。
+        assert!(Settings::default().mosaic_adult);
     }
 
     #[test]

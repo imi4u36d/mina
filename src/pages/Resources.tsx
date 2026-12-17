@@ -14,11 +14,11 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 
 import { Icon } from "../components/Icon";
-import { LocalImage, Select } from "../components/ui";
+import { LocalImage, Select, Switch } from "../components/ui";
 import { api, errorMessage } from "../lib/api";
 import { cx, relativeTime } from "../lib/format";
 import { useApp } from "../store";
-import type { ChatSnapshot } from "../lib/types";
+import type { AdultFlag, ChatSnapshot } from "../lib/types";
 
 type ResourceKind = "image" | "video";
 type KindFilter = "all" | ResourceKind;
@@ -91,9 +91,28 @@ export function ResourcesPage() {
   const { t } = useTranslation();
   const chat = useApp((state) => state.snapshot?.chat ?? null);
   const toast = useApp((state) => state.toast);
+  const settings = useApp((state) => state.snapshot?.settings ?? null);
+  const updateSettings = useApp((state) => state.updateSettings);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<KindFilter>("all");
   const [sort, setSort] = useState<SortOrder>("newest");
+  // 标记表进页取一次：本页只在激活时挂载，生成都发生在对话页；页内删除会随
+  // 快照把卡片摘掉，本地这份表不会因此变脏。取失败按空表处理（不打码也不报错）。
+  const [flags, setFlags] = useState<Record<string, AdultFlag>>({});
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .adultFlags()
+      .then((map) => {
+        if (!cancelled) setFlags(map);
+      })
+      .catch(() => setFlags({}));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  // 开关缺失（旧快照）时跟随后端默认：开启。
+  const mosaic = settings?.mosaicAdult ?? true;
 
   const items = useMemo(() => collectResources(chat), [chat]);
   const imageCount = useMemo(
@@ -162,6 +181,17 @@ export function ResourcesPage() {
               </button>
             ) : null}
           </div>
+          <div
+            className="flex items-center gap-1.5 text-[11px] text-ink3"
+            title={t("resources.mosaicHint")}
+          >
+            <span>{t("resources.mosaic")}</span>
+            <Switch
+              checked={mosaic}
+              onChange={(value) => void updateSettings({ mosaicAdult: value })}
+              label={t("resources.mosaic")}
+            />
+          </div>
           <div className="flex items-center gap-0.5 rounded-full bg-well p-[3px]">
             {tabs.map((tab) => (
               <button
@@ -213,6 +243,8 @@ export function ResourcesPage() {
               <ResourceCard
                 key={item.path}
                 item={item}
+                adult={Boolean(flags[item.path])}
+                mosaic={mosaic}
                 onOpen={open}
                 onReveal={reveal}
               />
@@ -226,10 +258,14 @@ export function ResourcesPage() {
 
 function ResourceCard({
   item,
+  adult,
+  mosaic,
   onOpen,
   onReveal,
 }: {
   item: ResourceItem;
+  adult: boolean;
+  mosaic: boolean;
   onOpen: (path: string) => void;
   onReveal: (path: string) => void;
 }) {
@@ -293,9 +329,27 @@ function ResourceCard({
               <Icon name="film" size={18} />
             </span>
           )}
-          <span className="pointer-events-none absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-black/45 px-1.5 py-[2px] font-mono text-[9px] text-white backdrop-blur-sm">
-            <Icon name={item.kind === "image" ? "image" : "film"} size={9} />
-            {kindLabel}
+          {adult && mosaic ? (
+            // 打码遮罩：backdrop-blur 模糊其下内容，图片与视频卡片共用；
+            // 徽标在 DOM 里排在遮罩之后，压在遮罩上层保持可读。
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-0 backdrop-blur-xl"
+            />
+          ) : null}
+          <span className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/45 px-1.5 py-[2px] font-mono text-[9px] text-white backdrop-blur-sm">
+              <Icon name={item.kind === "image" ? "image" : "film"} size={9} />
+              {kindLabel}
+            </span>
+            {adult ? (
+              <span
+                title={t("resources.adultHint")}
+                className="rounded-full bg-bad px-1.5 py-[2px] font-mono text-[9px] font-semibold text-white"
+              >
+                18+
+              </span>
+            ) : null}
           </span>
         </div>
         <div className="px-2.5 py-2">

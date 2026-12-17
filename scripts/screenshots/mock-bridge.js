@@ -96,6 +96,9 @@
     },
     reveal_path: () => null,
     open_path: () => null,
+    // 资源目录页：18+ 标记全表；缩略图 asset 协议失败后回落到数据 URL。
+    adult_flags: () => fixtures.adultFlags ?? {},
+    image_data_url: (args) => fixtures.imageData?.[args.path] ?? null,
     // 事件订阅：返回自增 id 即可；mock 里事件永远不会来。
     "plugin:event|listen": () => eventId++,
     "plugin:event|unlisten": () => null,

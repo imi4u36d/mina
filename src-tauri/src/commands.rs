@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 wangzhuo
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -1237,6 +1238,10 @@ pub async fn generate_video(
         message.seconds = Some((crate::logs::now_seconds() - started).max(0.0));
         match result {
             Ok(video) => {
+                // 视频提示词就是用户那条输入；命中成人关键词则打标。
+                if crate::adult::prompt_is_adult(&prompt_task) {
+                    task_state.adult.mark(std::slice::from_ref(&video.path));
+                }
                 message.video_path = Some(video.path);
                 message.video_note = Some(video.note);
                 message.prompt_tokens = Some(0);
@@ -1706,9 +1711,19 @@ pub fn delete_media(state: Shared<'_>, path: String) -> Result<ChatSnapshot, Str
     let resolved = resolve_generated_media(&state, &path)?;
     std::fs::remove_file(&resolved).map_err(|error| error.to_string())?;
     state.chat.strip_media_path(&path, &resolved);
+    // 产物删了，标记跟着清；历史路径与解析后路径都试一次。
+    state.adult.remove(&path);
+    state.adult.remove(&resolved.display().to_string());
     let snapshot = state.chat.snapshot();
     state.emit("chat://threads", &snapshot);
     Ok(snapshot)
+}
+
+/// 资源目录用：成人内容标记全表（产物路径 → 打标时间）。进入页面时取一次即可，
+/// 生成与删除都会即时更新标记表。
+#[tauri::command]
+pub fn adult_flags(state: Shared<'_>) -> HashMap<String, crate::adult::AdultFlag> {
+    state.adult.flags()
 }
 
 #[tauri::command]

@@ -464,6 +464,10 @@ pub async fn run_tool(
     if paths.is_empty() {
         return Err(failure.unwrap_or_else(|| "没有画出图片".into()));
     }
+    // 提示词命中成人关键词：给产物打标，资源目录据此显示徽标并打码。
+    if prompts.iter().any(|prompt| crate::adult::prompt_is_adult(prompt)) {
+        state.adult.mark(&paths);
+    }
 
     let save_as_self_ref = args.get("saveAsSelfReference").and_then(Value::as_bool);
     let should_save_self =

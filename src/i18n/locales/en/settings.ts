@@ -58,6 +58,8 @@ export default {
   // general — toggles
   reduceMotion: "Reduce motion",
   reduceMotionDetail: "Turns off fade-in, breathing, and orbit animations",
+  mosaicAdult: "Mosaic 18+ content in Resources",
+  mosaicAdultDetail: "Automatically tags generated images and videos whose prompts contain adult keywords and blurs them in the resource directory; tagging and blurring can both be turned off",
   launchAtLogin: "Launch at login",
   launchAtLoginDetail: "Add to macOS login items",
   trayIcon: "Menu bar icon",

@@ -21,6 +21,7 @@ const BRIDGE = path.join(ROOT, "scripts/screenshots/mock-bridge.js");
 
 const SHOTS = [
   { name: "chat", page: "chat", theme: "light" },
+  { name: "resources", page: "resources", theme: "light" },
   { name: "settings", page: "settings", theme: "light" },
   { name: "providers", page: "settings", theme: "light", section: "模型提供商" },
   { name: "personas", page: "settings", theme: "light", section: "身份预设" },

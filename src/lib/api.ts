@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
+  AdultFlag,
   AppSnapshot,
   ChatSnapshot,
   DownloadTask,
@@ -318,6 +319,7 @@ export const api = {
   openPath: (path: string) => call<void>("open_path", { path }),
   revealPath: (path: string) => call<void>("reveal_path", { path }),
   deleteMedia: (path: string) => call<ChatSnapshot>("delete_media", { path }),
+  adultFlags: () => call<Record<string, AdultFlag>>("adult_flags"),
   fullscreenMode: () => call<FullscreenMode>("fullscreen_mode"),
 
   personas: () => call<Persona[]>("personas"),
