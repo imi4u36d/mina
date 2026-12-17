@@ -127,32 +127,47 @@ pub fn rgb_png_data_url(rgb: &[u8], width: u32, height: u32) -> Option<String> {
     Some(format!("data:image/png;base64,{encoded}"))
 }
 
-/// 第一个具备视觉能力且能解析出聊天请求的已启用提供商模型；没有就跳过检查。
-/// 逐个候选试 resolve_chat：首个 vision 模型解析失败时回退到下一个。
-pub fn vision_model(store: &crate::providers::ProviderStore) -> Option<(String, String)> {
-    store
-        .media_models("vision")
-        .into_iter()
-        .find(|row| store.resolve_chat(&row.provider_id, &row.model_id).is_ok())
-        .map(|row| (row.provider_id, row.model_id))
-}
-
+/// 逐个视觉候选试请求：解析失败或请求失败（key 无效、模型不支持图像）
+/// 都换下一个候选，全失败才报错。
 async fn classify(state: &Arc<AppState>, data_urls: &[String]) -> Result<bool, String> {
-    let (provider_id, model_id) =
-        vision_model(&state.providers).ok_or_else(|| "未配置具备视觉能力的模型".to_string())?;
-    let resolved = state.providers.resolve_chat(&provider_id, &model_id)?;
-    let settings = state.settings.read().value.clone();
-    let body = crate::providers::chat_request(
-        &resolved,
-        &settings,
-        "",
-        &build_classify_messages(data_urls),
-        &[],
-        false,
-    )?;
-    let cancel = CancellationToken::new();
-    let text = crate::providers::complete_text(&state.http, &resolved, &body, &cancel).await?;
-    Ok(parse_verdict(&text))
+    let candidates = state.providers.media_models("vision");
+    if candidates.is_empty() {
+        return Err("未配置具备视觉能力的模型".to_string());
+    }
+    let mut last_error = String::new();
+    for row in candidates {
+        let resolved = match state
+            .providers
+            .resolve_chat(&row.provider_id, &row.model_id)
+        {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                last_error = error;
+                continue;
+            }
+        };
+        let settings = state.settings.read().value.clone();
+        let body = match crate::providers::chat_request(
+            &resolved,
+            &settings,
+            "",
+            &build_classify_messages(data_urls),
+            &[],
+            false,
+        ) {
+            Ok(body) => body,
+            Err(error) => {
+                last_error = error;
+                continue;
+            }
+        };
+        let cancel = CancellationToken::new();
+        match crate::providers::complete_text(&state.http, &resolved, &body, &cancel).await {
+            Ok(text) => return Ok(parse_verdict(&text)),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
 }
 
 /// 后台检查任务：取图（读盘/编码/抽帧）放 spawn_blocking 里做，
@@ -169,6 +184,13 @@ fn spawn_classify(
             .await
             .unwrap_or_default();
         if urls.is_empty() {
+            // 取不到图/帧（video-mux 缺失、抽帧失败、文件读不了）时记一条 warn，
+            // 否则「这条产物没被检查」在日志里完全不可见。
+            task.log_line(
+                "app",
+                "warn",
+                &format!("跳过成人内容检查（取不到图或帧）：{path}"),
+            );
             return;
         }
         match classify(&task, &urls).await {
@@ -417,26 +439,32 @@ mod tests {
         }
     }
 
+    // 回归 capability_aliases 的 vision 分支：别名缺失时 media_models("vision")
+    // 恒空，检查链路会静默失效；这里断言候选存在且能解析出请求。
     #[test]
-    fn vision_model_selects_enabled_vision_provider() {
+    fn vision_candidates_resolve_for_enabled_provider() {
         let paths = temp_paths();
         let store = crate::providers::ProviderStore::load(&paths);
         store
             .save(provider_draft(vec!["chat".into(), "vision".into()], true))
             .unwrap();
-        let picked = vision_model(&store).expect("启用 provider 的 vision 模型应被选中");
-        assert_eq!(picked.1, "vl-model");
+        let rows = store.media_models("vision");
+        let row = rows
+            .iter()
+            .find(|row| row.model_id == "vl-model")
+            .expect("启用 provider 的 vision 模型应进入候选");
+        assert!(store.resolve_chat(&row.provider_id, &row.model_id).is_ok());
         let _ = std::fs::remove_dir_all(&paths.support);
     }
 
     #[test]
-    fn vision_model_skips_providers_without_vision() {
+    fn vision_candidates_empty_without_vision_provider() {
         let paths = temp_paths();
         let store = crate::providers::ProviderStore::load(&paths);
         store
             .save(provider_draft(vec!["chat".into()], true))
             .unwrap();
-        assert!(vision_model(&store).is_none());
+        assert!(store.media_models("vision").is_empty());
         let _ = std::fs::remove_dir_all(&paths.support);
     }
 

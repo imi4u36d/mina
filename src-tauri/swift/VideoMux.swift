@@ -11,6 +11,7 @@
 
 import AVFoundation
 import CoreMedia
+import CoreImage
 import CoreVideo
 import Foundation
 import ImageIO
@@ -28,26 +29,61 @@ func number(_ index: Int) throws -> Int {
     return value
 }
 
-// Extract up to `count` evenly spaced frames from an MP4 as PNGs written to
-// <out-prefix>-<i>.png. The 18+ content check uses this to sample videos the
-// provider returned as finished MP4 bytes, which carry no rgb frame data.
+// Extract three frames from an MP4 as PNGs written to <out-prefix>-{0,1,2}.png:
+// first frame, first frame at/after half the duration, and the last frame. The
+// 18+ content check uses this to sample videos the provider returned as finished
+// MP4 bytes, which carry no rgb frame data.
+//
+// 顺序解码而不是 AVAssetImageGenerator 定位抽帧：实测后者对 AVAssetWriter 产出的
+// H.264 一律返回首帧（actualTime 恒为 0），顺序 reader 的 pts 才是对的。
 func extractFrames(movie: String, prefix: String, count: Int) throws {
     guard count > 0 else {
         throw MuxError("extract count must be positive")
     }
     let asset = AVURLAsset(url: URL(fileURLWithPath: movie))
-    let generator = AVAssetImageGenerator(asset: asset)
-    generator.appliesPreferredTrackTransform = true
-    // Keep payloads small: the check request only needs enough detail to judge.
-    generator.maximumSize = CGSize(width: 640, height: 640)
+    guard let track = asset.tracks(withMediaType: .video).first else {
+        throw MuxError("movie has no video track")
+    }
     let duration = CMTimeGetSeconds(asset.duration)
     guard duration.isFinite, duration > 0 else {
         throw MuxError("movie duration unknown")
     }
-    for index in 0..<count {
-        let fraction = Double(index) / Double(count)
-        let time = CMTime(seconds: duration * fraction, preferredTimescale: 600)
-        let image = try generator.copyCGImage(at: time, actualTime: nil)
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(
+        track: track,
+        outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+    reader.add(output)
+    guard reader.startReading() else {
+        throw MuxError(reader.error?.localizedDescription ?? "reader failed to start")
+    }
+    let context = CIContext()
+    var first: CGImage?
+    var middle: CGImage?
+    var last: CGImage?
+    while let sample = output.copyNextSampleBuffer() {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+        let rect = CGRect(
+            x: 0,
+            y: 0,
+            width: CVPixelBufferGetWidth(pixelBuffer),
+            height: CVPixelBufferGetHeight(pixelBuffer))
+        if let image = context.createCGImage(CIImage(cvPixelBuffer: pixelBuffer), from: rect) {
+            if first == nil {
+                first = image
+            }
+            if middle == nil,
+               CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample)) >= duration * 0.5 {
+                middle = image
+            }
+            last = image
+        }
+    }
+    reader.cancelReading()
+    guard let first = first else {
+        throw MuxError("movie decoded no frames")
+    }
+    // 取样点不足时重复首帧占位，保持 <prefix>-{0,1,2} 的文件契约。
+    for (index, image) in [first, middle ?? first, last ?? first].enumerated() {
         let data = CFDataCreateMutable(nil, 0)!
         guard
             let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
