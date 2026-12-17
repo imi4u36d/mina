@@ -10,6 +10,15 @@ export default {
   chat: "Chat",
   pageSwitch: "Switch pages",
   decodeRate: "Live decode rate",
+  // Chrome.tsx — ResourceDirectory
+  resources: "Resources",
+  resourcesTitle: "Resource Directory",
+  resourcesTooltip: "Images and videos generated in conversations",
+  resourcesAll: "All",
+  resourcesImages: "Images",
+  resourcesVideos: "Videos",
+  resourcesEmpty: "No images or videos have been generated yet",
+  resourcesEmptyKind: "No {{kind}} generated yet",
   // Chrome.tsx — engine status glyph
   noEngineInstalled: "No engine installed",
   stateRunning: "Running",

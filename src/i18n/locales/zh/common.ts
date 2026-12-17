@@ -10,6 +10,15 @@ export default {
   chat: "对话",
   pageSwitch: "页面切换",
   decodeRate: "实时解码速度",
+  // Chrome.tsx — ResourceDirectory
+  resources: "资源",
+  resourcesTitle: "资源目录",
+  resourcesTooltip: "对话中生成的图片与视频",
+  resourcesAll: "全部",
+  resourcesImages: "图片",
+  resourcesVideos: "视频",
+  resourcesEmpty: "还没有生成过图片或视频",
+  resourcesEmptyKind: "还没有生成过{{kind}}",
   // Chrome.tsx — engine status glyph
   noEngineInstalled: "还没有安装引擎",
   stateRunning: "运行中",
