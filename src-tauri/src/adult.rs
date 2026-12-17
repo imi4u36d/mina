@@ -487,8 +487,11 @@ mod tests {
     fn mark_persists_and_remove_drops() {
         let (store, path) = store();
         let key = "/tmp/whatever.png".to_string();
-        assert!(store.mark(&[key.clone()]));
-        assert!(!store.mark(&[key.clone()]), "重复标记不产生新条目");
+        assert!(store.mark(std::slice::from_ref(&key)));
+        assert!(
+            !store.mark(std::slice::from_ref(&key)),
+            "重复标记不产生新条目"
+        );
         let text = std::fs::read_to_string(&path).unwrap();
         let file: FlagFile = serde_json::from_str(&text).unwrap();
         assert!(file.flags.contains_key(&key));
