@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 wangzhuo
 
-/// MINA 是一个只围绕模型提供商工作的对话 agent：顶层只有对话与设置。
-export type PageId = "chat" | "settings";
+/// MINA 是一个只围绕模型提供商工作的对话 agent：顶层为对话、资源目录与设置。
+export type PageId = "chat" | "resources" | "settings";
 
 /// Where the app shows an icon outside its window.
 export type TrayIconMode = "dock" | "dock+menubar";

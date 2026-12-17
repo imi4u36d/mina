@@ -8,6 +8,7 @@ export default {
   // Page / section navigation
   pageChat: "对话",
   pageOverview: "概览",
+  pageResources: "资源",
   pageSettings: "设置",
   sectionGallery: "画廊",
   sectionProviders: "模型提供商",

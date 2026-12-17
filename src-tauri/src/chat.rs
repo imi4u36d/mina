@@ -486,6 +486,49 @@ impl ChatStore {
         self.persist_active();
     }
 
+    /// Drop every reference to one generated media file from all threads and
+    /// from the open conversation, so the resource directory and the
+    /// transcript agree after a delete. `resolved` is the canonical path of
+    /// the file, so a reference stored under a different spelling (symlink,
+    /// dot segment) still matches. Returns false when nothing pointed at it.
+    pub fn strip_media_path(&self, path: &str, resolved: &Path) -> bool {
+        let matches = |candidate: &str| {
+            candidate == path
+                || Path::new(candidate).canonicalize().ok().as_deref() == Some(resolved)
+        };
+        let mut state = self.state.lock();
+        let mut changed = false;
+        let mut strip = |message: &mut ChatMessage| {
+            let before = message.image_paths.len();
+            message.image_paths.retain(|candidate| !matches(candidate));
+            changed |= message.image_paths.len() != before;
+            if message.image_path.as_deref().is_some_and(matches) {
+                message.image_path = None;
+                changed = true;
+            }
+            if message.video_path.as_deref().is_some_and(matches) {
+                message.video_path = None;
+                changed = true;
+            }
+        };
+        for thread in &mut state.threads {
+            for message in &mut thread.messages {
+                strip(message);
+            }
+        }
+        for message in &mut state.conversation {
+            strip(message);
+        }
+        let threads = state.threads.clone();
+        let conversation = state.conversation.clone();
+        drop(state);
+        if changed {
+            self.persist_threads(&threads);
+            self.persist_conversation(&conversation);
+        }
+        changed
+    }
+
     /// Store a title produced after the first turn. Only fills a blank title:
     /// a rename made while generation was in flight must never be overwritten.
     pub fn set_generated_title(&self, id: &str, title: &str) -> Option<String> {
@@ -2412,6 +2455,71 @@ mod tests {
         assert_eq!(first.id, second.id);
         assert_eq!(second.workspace_id.as_deref(), Some("/tmp/workspace"));
         assert_eq!(store.snapshot().threads.len(), 1);
+        let _ = std::fs::remove_dir_all(&paths.support);
+    }
+
+    #[test]
+    fn strip_media_path_clears_every_reference_and_persists() {
+        let paths = temp_paths();
+        let store = ChatStore::load(&paths);
+        let thread = store.new_thread(None);
+        std::fs::create_dir_all(paths.support.join("images")).unwrap();
+        std::fs::create_dir_all(paths.support.join("videos")).unwrap();
+        let image = paths.support.join("images/a.png");
+        let second = paths.support.join("images/b.png");
+        let video = paths.support.join("videos/c.mp4");
+        std::fs::write(&image, b"png").unwrap();
+        std::fs::write(&video, b"mp4").unwrap();
+        let image_str = image.display().to_string();
+        let second_str = second.display().to_string();
+        let video_str = video.display().to_string();
+        let mut message = ChatMessage::assistant("mlx-serve".into());
+        message.image_paths = vec![image_str.clone(), second_str.clone()];
+        message.image_path = Some(image_str.clone());
+        message.video_path = Some(video_str.clone());
+        store.append(&thread.id, message);
+        let resolved = image.canonicalize().unwrap();
+        assert!(store.strip_media_path(&image_str, &resolved));
+        let threads: Vec<ChatThread> =
+            serde_json::from_str(&std::fs::read_to_string(paths.history_file()).unwrap()).unwrap();
+        let stored = &threads[0].messages[0];
+        assert_eq!(stored.image_paths, vec![second_str]);
+        assert_eq!(stored.image_path, None);
+        // 视频引用属于另一个文件，剥离图片路径不该动它。
+        assert_eq!(stored.video_path.as_deref(), Some(video_str.as_str()));
+        let conversation: Vec<ChatMessage> =
+            serde_json::from_str(&std::fs::read_to_string(paths.conversation_file()).unwrap())
+                .unwrap();
+        assert_eq!(conversation[0].image_paths.len(), 1);
+        assert!(!store.strip_media_path(&image_str, &resolved));
+        // 同一消息里的 video_path 只有剥离视频路径时才清掉。
+        let resolved_video = video.canonicalize().unwrap();
+        assert!(store.strip_media_path(&video_str, &resolved_video));
+        let threads: Vec<ChatThread> =
+            serde_json::from_str(&std::fs::read_to_string(paths.history_file()).unwrap()).unwrap();
+        assert_eq!(threads[0].messages[0].video_path, None);
+        let _ = std::fs::remove_dir_all(&paths.support);
+    }
+
+    #[test]
+    fn strip_media_path_matches_a_symlinked_spelling() {
+        let paths = temp_paths();
+        let store = ChatStore::load(&paths);
+        let thread = store.new_thread(None);
+        std::fs::create_dir_all(paths.support.join("images")).unwrap();
+        let real = paths.support.join("images/real.png");
+        let link = paths.support.join("images/link.png");
+        std::fs::write(&real, b"png").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut message = ChatMessage::assistant("mlx-serve".into());
+        // 历史里存的是真实路径，删除请求给的是符号链接写法。
+        message.image_paths = vec![real.display().to_string()];
+        store.append(&thread.id, message);
+        let resolved = link.canonicalize().unwrap();
+        assert!(store.strip_media_path(&link.display().to_string(), &resolved));
+        let threads: Vec<ChatThread> =
+            serde_json::from_str(&std::fs::read_to_string(paths.history_file()).unwrap()).unwrap();
+        assert_eq!(threads[0].messages[0].image_paths.len(), 0);
         let _ = std::fs::remove_dir_all(&paths.support);
     }
 

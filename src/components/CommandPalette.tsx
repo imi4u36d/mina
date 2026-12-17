@@ -34,6 +34,7 @@ const pageShortcuts: Array<{
   keywords: string;
 }> = [
   { id: "chat", labelKey: "palette.pageChat", icon: "chat", shortcut: "⌘1", keywords: "chat 对话 聊天" },
+  { id: "resources", labelKey: "palette.pageResources", icon: "folder", shortcut: "⌘2", keywords: "resources 资源 图片 视频 目录" },
   { id: "settings", labelKey: "palette.pageSettings", icon: "settings", shortcut: "⌘,", keywords: "settings 设置 偏好 外观" },
 ];
 

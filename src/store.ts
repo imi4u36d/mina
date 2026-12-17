@@ -1795,5 +1795,5 @@ export const useApp = create<AppStore>((set, get) => ({
 }));
 
 function validPage(page: string): page is PageId {
-  return ["chat", "settings"].includes(page);
+  return ["chat", "resources", "settings"].includes(page);
 }

@@ -7,6 +7,7 @@ export default {
   groupLocalModels: "Local models",
   // Page / section navigation
   pageChat: "Chat",
+  pageResources: "Resources",
   pageOverview: "Overview",
   pageSettings: "Settings",
   sectionGallery: "Gallery",

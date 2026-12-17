@@ -315,6 +315,7 @@ export const api = {
   setTrayIcon: (mode: TrayIconMode) => call<void>("set_tray_icon", { mode }),
   openPath: (path: string) => call<void>("open_path", { path }),
   revealPath: (path: string) => call<void>("reveal_path", { path }),
+  deleteMedia: (path: string) => call<ChatSnapshot>("delete_media", { path }),
   fullscreenMode: () => call<FullscreenMode>("fullscreen_mode"),
 
   personas: () => call<Persona[]>("personas"),
