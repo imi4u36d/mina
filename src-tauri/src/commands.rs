@@ -1424,6 +1424,76 @@ pub fn save_pasted_image(state: Shared<'_>, data_url: String) -> Result<String, 
     Ok(path.display().to_string())
 }
 
+/// 拖放的非图片文件：WebKit 的 DOM `File` 只暴露 name/type/size，没有路径
+/// （wry 的路径收集只活在 Tauri 原生拖放 handler 里，`dragDropEnabled: false`
+/// 时不参与），字节只能按 data URL 回传落盘，返回的路径进正文当文件引用。
+#[tauri::command]
+pub fn save_dropped_file(
+    state: Shared<'_>,
+    name: String,
+    data_url: String,
+) -> Result<String, String> {
+    let (header, encoded) = data_url
+        .split_once(',')
+        .ok_or_else(|| "拖入数据不是 data URL".to_string())?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| format!("拖入文件解码失败：{error}"))?;
+    let extension = dropped_file_extension(&name, header);
+    write_dropped_bytes(&state.paths.dropped_files_dir(), &bytes, &extension)
+        .map(|path| path.display().to_string())
+}
+
+/// 扩展名取自拖入文件名（只留字母数字）；名字不带扩展名时回落到 data URL 的
+/// mime 映射，都没有就按二进制存。
+fn dropped_file_extension(name: &str, header: &str) -> String {
+    let from_name: String = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .unwrap_or("")
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .take(10)
+        .collect();
+    if !from_name.is_empty() {
+        return from_name.to_ascii_lowercase();
+    }
+    let mime = header
+        .strip_prefix("data:")
+        .and_then(|value| value.split(';').next())
+        .unwrap_or("");
+    match mime {
+        "text/plain" => "txt".into(),
+        "text/csv" => "csv".into(),
+        "text/html" => "html".into(),
+        "application/json" => "json".into(),
+        "application/pdf" => "pdf".into(),
+        "application/zip" => "zip".into(),
+        _ => "bin".into(),
+    }
+}
+
+fn write_dropped_bytes(
+    directory: &std::path::Path,
+    bytes: &[u8],
+    extension: &str,
+) -> Result<std::path::PathBuf, String> {
+    if bytes.is_empty() {
+        return Err("拖入的文件是空的".into());
+    }
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err("拖入的文件超过 32 MB".into());
+    }
+    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let path = directory.join(format!(
+        "drop-{}.{}",
+        uuid::Uuid::new_v4().simple(),
+        extension
+    ));
+    std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+    Ok(path)
+}
+
 /// WebKit 只按纯文本校验 ⌘V：剪贴板里只有位图时不会派发 paste 事件（微信 /
 /// QQ 截图正是这种形态）。前端在按键后短等，如果没有 paste 事件就直接读系统
 /// 剪贴板，把位图落成一张 PNG 再走同一条附件路径。

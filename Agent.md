@@ -21,7 +21,7 @@
 
 | 改动范围 | 必须跑 |
 | --- | --- |
-| 前端（`src/`） | `npm run build`（tsc --noEmit + vite build） |
+| 前端（`src/`） | `npm run build`（tsc --noEmit + vite build）；纯逻辑补 `npm run test:web`（node:test 单测） |
 | Rust（`src-tauri/`） | `cd src-tauri && cargo test`；只想先确认编译再 `cargo check` |
 | UI / 交互 | `make dev` 真窗口点一遍，或 `scripts/screenshots/render.mjs` 渲染后检查输出 |
 | 版本清单 | `./scripts/check-version.sh` |

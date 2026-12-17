@@ -50,6 +50,7 @@ import {
 import i18n from "../i18n";
 import { api, errorMessage } from "../lib/api";
 import { resolvePersonaId } from "../lib/defaults";
+import { classifyDrop, takeAttachmentQuota } from "../lib/drop";
 import { copyText, duration, maskToolMarkup, stateLabel } from "../lib/format";
 import type {
   ChatMessage,
@@ -80,9 +81,9 @@ function readAsDataUrl(file: File): Promise<string> {
   });
 }
 
-/// WKWebView 给文件拖放产生的 File 对象挂一个非标准的 `path` 属性；
-/// 剪贴板位图和合成拖放没有它，需要落盘兜底。
-type FileWithPath = File & { path?: string };
+/// WKWebView 的 DOM `File` 只暴露 name/type/size，没有路径（路径收集只活在
+/// Tauri 原生拖放 handler 里，`dragDropEnabled: false` 时不参与），拖入的文件
+/// 一律走 data URL 落盘后再引用。
 
 /// 只高亮并接收真正能处理的拖放：文件与纯文本。纯 <img> 拖放（uri-list /
 /// html）直接忽略，避免把无意义的 asset 地址写进正文。
@@ -140,6 +141,10 @@ export function ChatPage() {
   // 历史面板是页内状态：切走页面不保留，回到对话页从收起开始。
   const [historyOpen, setHistoryOpen] = useState(false);
   const [images, setImages] = useState<string[]>([]);
+  // 异步 handler（drop → 落盘）要读最新提交的 images 而不是事件闭包里的值，
+  // 否则并发粘贴 / 拖放会算错配额；状态镜像进 ref。
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
   // 拖放高亮：dragenter/dragleave 会按子元素逐个触发，用深度计数判断拖拽
   // 是否真的离开了输入框。
   const [dropActive, setDropActive] = useState(false);
@@ -427,32 +432,36 @@ export function ChatPage() {
     }
   };
 
-  /// 给输入框附加图片：Finder 拖来的文件带路径，直接引用（与「添加图片」
-  /// 一致）；剪贴板位图没有路径，先落盘。按路径去重，重复拖放不产生重复键。
+  /// 给输入框附加图片：WKWebView 的 DOM File 没有路径，一律 data URL 落盘
+  /// （与剪贴板粘贴同路）；每次落盘产生新路径，不需要去重。配额读 ref 的最新
+  /// 值，截断用 toast 提示，setImages 的函数式更新做最终上限。
   const attachImageFiles = async (files: File[]) => {
-    const slots = MAX_ATTACHMENTS - images.length;
-    if (slots <= 0) {
+    const { taken, truncated } = takeAttachmentQuota(
+      files,
+      imagesRef.current.length,
+      MAX_ATTACHMENTS,
+    );
+    if (!taken.length) {
       toast("warning", t("chat.maxImages", { count: MAX_ATTACHMENTS }));
       return;
     }
+    if (truncated > 0) {
+      toast("warning", t("chat.maxImages", { count: MAX_ATTACHMENTS }));
+    }
     try {
       const saved: string[] = [];
-      for (const file of files.slice(0, slots)) {
-        const path = (file as FileWithPath).path;
-        if (path) {
-          saved.push(path);
-        } else {
-          const dataUrl = await readAsDataUrl(file);
-          saved.push(await api.savePastedImage(dataUrl));
-        }
+      for (const file of taken) {
+        const dataUrl = await readAsDataUrl(file);
+        saved.push(await api.savePastedImage(dataUrl));
       }
       if (!saved.length) return;
       setImages((current) => {
         const next = [...current];
         for (const path of saved) {
-          if (!next.includes(path)) next.push(path);
+          if (next.length >= MAX_ATTACHMENTS) break;
+          next.push(path);
         }
-        return next.slice(0, MAX_ATTACHMENTS);
+        return next;
       });
     } catch (error) {
       toast("error", errorMessage(error));
@@ -497,11 +506,14 @@ export function ChatPage() {
   };
 
   /// 把文字插进输入框的光标 / 选区处，光标移到插入文本之后。
+  /// 草稿从 store 取调用时的最新值：drop handler 在 await 落盘之后才调这里，
+  /// 闭包值会覆盖 await 期间用户继续输入的内容。
   const insertDraftText = (text: string) => {
     const area = textareaRef.current;
-    const start = area?.selectionStart ?? draft.length;
+    const current = useApp.getState().composerDraft;
+    const start = area?.selectionStart ?? current.length;
     const end = area?.selectionEnd ?? start;
-    setDraft(draft.slice(0, start) + text + draft.slice(end));
+    setDraft(current.slice(0, start) + text + current.slice(end));
     area?.focus();
     const caret = start + text.length;
     // 等 React 把新值写回 textarea 之后再移光标，否则选区会被受控更新重置。
@@ -529,35 +541,37 @@ export function ChatPage() {
     if (dropDepthRef.current === 0) setDropActive(false);
   };
 
-  /// 落点优先级：图片 → 附件；其余文件 → 路径进正文；纯文本 → 插入光标处。
+  /// 落点优先级：图片 → 附件；其余文件 → 落盘后路径进正文；纯文本 → 插入光标处。
   const handleComposerDrop = async (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     dropDepthRef.current = 0;
     setDropActive(false);
     const dataTransfer = event.dataTransfer;
     if (!dataTransfer) return;
-    const files = Array.from(dataTransfer.files) as FileWithPath[];
-    const imageFiles = files.filter((file) => file.type.startsWith("image/"));
-    const otherPaths = files
-      .filter((file) => !file.type.startsWith("image/"))
-      .map((file) => file.path)
-      .filter((path): path is string => Boolean(path));
-    if (imageFiles.length || otherPaths.length) {
-      if (imageFiles.length) await attachImageFiles(imageFiles);
-      if (otherPaths.length) insertDraftText(otherPaths.join("\n"));
-      return;
+    const { images: imageFiles, others: otherFiles, text } = classifyDrop(
+      Array.from(dataTransfer.files),
+      dataTransfer.getData("text/plain"),
+    );
+    if (imageFiles.length) await attachImageFiles(imageFiles);
+    if (otherFiles.length) {
+      try {
+        const saved: string[] = [];
+        for (const file of otherFiles) {
+          const dataUrl = await readAsDataUrl(file);
+          saved.push(await api.saveDroppedFile(file.name, dataUrl));
+        }
+        if (saved.length) insertDraftText(saved.join("\n"));
+      } catch (error) {
+        toast("error", errorMessage(error));
+      }
     }
-    if (files.length) {
-      // 非图片文件又拿不到路径，无从引用，按无法识别处理。
-      toast("warning", t("chat.dropUnsupported"));
-      return;
-    }
-    const text = dataTransfer.getData("text/plain");
     if (text) {
       insertDraftText(text);
       return;
     }
-    toast("warning", t("chat.dropUnsupported"));
+    if (!imageFiles.length && !otherFiles.length) {
+      toast("warning", t("chat.dropUnsupported"));
+    }
   };
 
   const isEmpty = visibleMessages.length === 0;

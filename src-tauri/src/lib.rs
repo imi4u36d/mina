@@ -196,6 +196,7 @@ pub fn run() {
             commands::pick_images,
             commands::image_data_url,
             commands::save_pasted_image,
+            commands::save_dropped_file,
             commands::paste_image_from_clipboard,
             commands::set_launch_at_login,
             commands::set_tray_icon,

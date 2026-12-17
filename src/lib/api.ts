@@ -308,6 +308,8 @@ export const api = {
   imageDataUrl: (path: string) => call<string>("image_data_url", { path }),
   savePastedImage: (dataUrl: string) =>
     call<string>("save_pasted_image", { dataUrl }),
+  saveDroppedFile: (name: string, dataUrl: string) =>
+    call<string>("save_dropped_file", { name, dataUrl }),
   pasteImageFromClipboard: () =>
     call<string | null>("paste_image_from_clipboard"),
   setLaunchAtLogin: (enabled: boolean) =>
