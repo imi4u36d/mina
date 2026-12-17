@@ -1605,10 +1605,7 @@ pub fn reveal_path(path: String) -> Result<(), String> {
 /// Generated media only ever lands under support/images and support/videos.
 /// Deleting resolves the path and refuses anything outside that scope, so a
 /// crafted command cannot remove arbitrary files from the disk.
-fn resolve_generated_media(
-    state: &Shared<'_>,
-    path: &str,
-) -> Result<std::path::PathBuf, String> {
+fn resolve_generated_media(state: &Shared<'_>, path: &str) -> Result<std::path::PathBuf, String> {
     let resolved = std::path::PathBuf::from(path)
         .canonicalize()
         .map_err(|_| "资源文件不存在".to_string())?;
