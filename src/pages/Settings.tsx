@@ -500,6 +500,20 @@ export function SettingsPage() {
                   }
                 />
                 <SettingRow
+                  title={t("settings.mosaicAdult")}
+                  detail={t("settings.mosaicAdultDetail")}
+                  control={
+                    <Switch
+                      checked={draft.mosaicAdult}
+                      onChange={(value) => {
+                        setDraft({ ...draft, mosaicAdult: value });
+                        void save({ mosaicAdult: value });
+                      }}
+                      label={t("settings.mosaicAdult")}
+                    />
+                  }
+                />
+                <SettingRow
                   title={t("settings.launchAtLogin")}
                   detail={t("settings.launchAtLoginDetail")}
                   control={
@@ -1276,6 +1290,7 @@ export function SettingsPage() {
                   accentPreset: "violet",
                   accentSeed: null,
                   reduceMotion: false,
+                  mosaicAdult: true,
                   temperature: 1.0,
                   topP: 0.95,
                   topK: 20,

@@ -900,6 +900,16 @@ async fn finish(
         frames.width, frames.height, frames.frames, frames.fps
     );
     state.log_line("app", "info", &format!("视频已生成：{}", output.display()));
+    // 抽首/中/尾三帧送视觉模型检查成人内容；命中则给 mp4 打标。
+    let samples =
+        crate::adult::sample_video_frames(&frames.rgb, frames.width, frames.height, frames.frames);
+    crate::adult::spawn_classify_video(
+        state,
+        &output.display().to_string(),
+        samples,
+        frames.width,
+        frames.height,
+    );
     Ok(GeneratedVideo {
         path: output.display().to_string(),
         note,
@@ -916,13 +926,15 @@ fn save_mp4(state: &Arc<AppState>, bytes: Vec<u8>, note: &str) -> Result<Generat
     let mut file = std::fs::File::create(&output).map_err(|error| error.to_string())?;
     file.write_all(&bytes).map_err(|error| error.to_string())?;
     state.log_line("app", "info", &format!("视频已保存：{}", output.display()));
+    // 提供商直接返回的 MP4 没有 rgb 帧：后台用 video-mux 抽帧送视觉模型检查。
+    crate::adult::spawn_classify_video_file(state, &output.display().to_string());
     Ok(GeneratedVideo {
         path: output.display().to_string(),
         note: note.to_string(),
     })
 }
 
-fn muxer_path() -> Option<PathBuf> {
+pub(crate) fn muxer_path() -> Option<PathBuf> {
     if let Some(value) = crate::paths::env_var("VIDEO_MUX") {
         let path = PathBuf::from(value);
         if path.exists() {

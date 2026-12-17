@@ -12,6 +12,7 @@ import {
 import { copyText, shortModel } from "./lib/format";
 import i18n from "./i18n";
 import type {
+  AdultFlag,
   AppSnapshot,
   ChatMessage,
   ChatSnapshot,
@@ -115,6 +116,8 @@ interface Payloads {
   "chat://phase": { threadId: string; turnId: string; phase: string };
   "chat://thread-title": { threadId: string; title: string };
   "chat://threads": ChatSnapshot;
+  /// 后端标记表变更（视觉模型检查命中、删除产物）推送的全表。
+  "adult://flags": Record<string, AdultFlag>;
   "chat://speech": {
     threadId: string;
     turnId: string;
@@ -149,6 +152,9 @@ interface Payloads {
 
 interface AppStore {
   snapshot: AppSnapshot | null;
+  /// 成人内容（18+）标记表：产物路径 → 打标时间。启动取一次，
+  /// 之后由 adult://flags 事件保持更新；资源目录据此渲染徽标与遮罩。
+  adultFlags: Record<string, AdultFlag>;
   /// 实时日志单独存放：逐行替换 snapshot 会让所有订阅者跟着重渲染。
   logs: LogLine[];
   page: PageId;
@@ -715,6 +721,7 @@ function resolveWorkspaceForChat(
 
 export const useApp = create<AppStore>((set, get) => ({
   snapshot: null,
+  adultFlags: {},
   logs: [],
   page: "chat",
   loading: true,
@@ -1169,6 +1176,9 @@ export const useApp = create<AppStore>((set, get) => ({
           discoverEmptyProviderModels(nextSnapshot);
         },
       ),
+      on<Payloads["adult://flags"]>("adult://flags", (adultFlags) => {
+        set({ adultFlags });
+      }),
     ]);
     const eventFailure = listeners.find(
       (result): result is PromiseRejectedResult => result.status === "rejected",
@@ -1197,6 +1207,11 @@ export const useApp = create<AppStore>((set, get) => ({
     void api
       .fullscreenMode()
       .then((fullscreenMode) => set({ fullscreenMode }))
+      .catch(() => undefined);
+
+    void api
+      .adultFlags()
+      .then((adultFlags) => set({ adultFlags }))
       .catch(() => undefined);
 
     try {

@@ -2,6 +2,12 @@
 // 本地引擎；下面的本地引擎描述仅保留给未引用的历史 fixture 形状，不进入
 // snapshot.engines。
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
 const GB = 1024 ** 3;
 
 // 演示模型：通过 OpenAI 兼容模型提供商接入的 GPT-4.1 mini。
@@ -113,14 +119,14 @@ function message(fields) {
     toolResults: [],
     toolProtocol: null,
     attachmentNames: [],
-    userImagePaths: [],
-    imagePaths: [],
-    imagePath: null,
-    imageNote: null,
-    imageSeed: null,
-    imageModel: null,
-    videoPath: null,
-    videoNote: null,
+    userImagePaths: fields.userImagePaths ?? [],
+    imagePaths: fields.imagePaths ?? [],
+    imagePath: fields.imagePath ?? null,
+    imageNote: fields.imageNote ?? null,
+    imageSeed: fields.imageSeed ?? null,
+    imageModel: fields.imageModel ?? null,
+    videoPath: fields.videoPath ?? null,
+    videoNote: fields.videoNote ?? null,
     speechPaths: [],
     speechPath: null,
     speechNote: null,
@@ -298,7 +304,7 @@ function providerEngine(provider, now) {
 /**
  * @param {object} options
  * @param {"light"|"dark"} options.theme  深浅色（写进 settings.appearance）
- * @param {"chat"|"settings"} options.page  初始页（settings.lastPage）
+ * @param {"chat"|"settings"|"resources"} options.page  初始页（settings.lastPage）
  * @param {string} options.version  应用版本号（写进 snapshot.version）
  */
 export function buildFixtures({ theme = "light", page = "chat", version = "dev" } = {}) {
@@ -599,6 +605,56 @@ export function buildFixtures({ theme = "light", page = "chat", version = "dev" 
     },
   ];
 
+  // 资源目录页：一组生成图片与视频，其中两件按提示词命中成人关键词被标记。
+  // 浏览器里缩略图走 asset 协议会 404，回落到 image_data_url 拿同一张数据图，
+  // 让「18+ 徽标 + 打码遮罩」在截图里可视可核对。
+  const resourcesPage = page === "resources";
+  const adultImage =
+    "/Users/demo/Library/Application Support/MINA/images/8f3d0a2c9b7e4f1aa6d0c5e2b41f9a01.png";
+  const normalImage =
+    "/Users/demo/Library/Application Support/MINA/images/31c7e9d0b2a44f8fb0d6a1c8e5f20b73.png";
+  const adultVideo =
+    "/Users/demo/Library/Application Support/MINA/videos/6ab2f8c1d4e94a0fb3c7e8d1a0f5b924.mp4";
+  // 初始不在目录里、但已在标记表中的产物：渲染断言用它模拟「后台生成完成，
+  // 新卡片进目录时立刻带标记」。
+  const extraImage =
+    "/Users/demo/Library/Application Support/MINA/images/c4e1b7a9d2f84c6b9a3e5d8c1f7b2046.png";
+  if (resourcesPage) {
+    threads.push({
+      id: "thread-resources",
+      title: "生成的图片与视频",
+      updatedAt: now - 60,
+      pinnedAt: null,
+      workspaceId: null,
+      personaId: null,
+      voiceReplies: false,
+      messages: [
+        message({ id: "r1", role: "user", content: "画一张米娜娘的立绘", createdAt: now - 120 }),
+        message({
+          id: "r2",
+          role: "assistant",
+          content: "",
+          model: MODEL,
+          createdAt: now - 118,
+          imageModel: "gpt-image-1",
+          imagePaths: [adultImage, normalImage],
+          imagePath: adultImage,
+          imageNote: "1024×1024 · 2 张 · seed 7003127",
+        }),
+        message({ id: "r3", role: "user", content: "再来一段舞蹈视频", createdAt: now - 62 }),
+        message({
+          id: "r4",
+          role: "assistant",
+          content: "",
+          model: MODEL,
+          createdAt: now - 60,
+          videoPath: adultVideo,
+          videoNote: "720×1280 · 5 秒",
+        }),
+      ],
+    });
+  }
+
   const snapshot = {
     version,
     supportDir: "~/Library/Application Support/MINA",
@@ -635,6 +691,7 @@ export function buildFixtures({ theme = "light", page = "chat", version = "dev" 
       chatColumnWidth: 780,
       lastPage: page,
       reduceMotion: true,
+      mosaicAdult: true,
       settingsVersion: 1,
       defaultPersonaId: "mina-official",
       activeVoiceId: "mina-official",
@@ -672,5 +729,22 @@ export function buildFixtures({ theme = "light", page = "chat", version = "dev" 
     startedAt: now - 3600,
   };
 
-  return { snapshot, throughput };
+  const extra = resourcesPage
+    ? (() => {
+        const chibi = `data:image/jpeg;base64,${fs
+          .readFileSync(path.join(ROOT, "docs/assets/mascot/mina-chibi.jpg"))
+          .toString("base64")}`;
+        return {
+          adultFlags: {
+            [adultImage]: { flaggedAt: now - 100 },
+            [adultVideo]: { flaggedAt: now - 50 },
+            [extraImage]: { flaggedAt: now - 10 },
+          },
+          imageData: { [adultImage]: chibi, [normalImage]: chibi },
+          extraImage,
+        };
+      })()
+    : {};
+
+  return { snapshot, throughput, ...extra };
 }

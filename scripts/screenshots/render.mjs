@@ -21,6 +21,103 @@ const BRIDGE = path.join(ROOT, "scripts/screenshots/mock-bridge.js");
 
 const SHOTS = [
   { name: "chat", page: "chat", theme: "light" },
+  {
+    name: "resources",
+    page: "resources",
+    theme: "light",
+    // 18+ 徽标、打码遮罩与开关的断言；并模拟「后台生成完成」：fire
+    // chat://threads 把一件已标记的新产物送进目录，它必须立刻带徽标与遮罩。
+    assert: async (page) => {
+      const counts = () =>
+        page.evaluate(() => ({
+          badges: [...document.querySelectorAll("span")].filter(
+            (el) => el.textContent === "18+",
+          ).length,
+          overlays: document.querySelectorAll(
+            'span[aria-hidden].backdrop-blur-xl',
+          ).length,
+        }));
+      const initial = await counts();
+      if (initial.badges !== 2 || initial.overlays !== 2) {
+        throw new Error(`初始状态不符：${JSON.stringify(initial)}`);
+      }
+      const fired = await page.evaluate(() => {
+        const extraImage = window.__MINA_FIXTURES__.extraImage;
+        const chat = window.__MINA_FIXTURES__.snapshot.chat;
+        const now = Date.now() / 1000;
+        const thread = {
+          id: "thread-extra",
+          title: "新生成",
+          updatedAt: now,
+          pinnedAt: null,
+          workspaceId: null,
+          personaId: null,
+          voiceReplies: false,
+          messages: [
+            {
+              id: "x1",
+              role: "assistant",
+              content: "",
+              model: "gpt-4.1-mini",
+              personaId: null,
+              createdAt: now,
+              streaming: false,
+              interrupted: false,
+              error: null,
+              toolCalls: [],
+              toolResults: [],
+              attachmentNames: [],
+              userImagePaths: [],
+              imagePaths: [extraImage],
+              imagePath: extraImage,
+              imageNote: "1024×1024 · seed 1",
+              imageModel: null,
+              videoPath: null,
+              videoNote: null,
+              speechPaths: [],
+              speechPath: null,
+              speechNote: null,
+            },
+          ],
+        };
+        return window.__MINA_MOCK__.fire("chat://threads", {
+          ...chat,
+          threads: [...chat.threads, thread],
+        });
+      });
+      if (!fired) {
+        throw new Error("chat://threads 没有监听者，事件未送达");
+      }
+      await page.waitForTimeout(600);
+      const after = await counts();
+      if (after.badges !== 3 || after.overlays !== 3) {
+        throw new Error(`新产物未立即带标记：${JSON.stringify(after)}`);
+      }
+      // 标记变更事件：后端检查/删除命中后推 adult://flags，store 必须立刻反映。
+      const firedFlags = await page.evaluate(() => {
+        const flags = window.__MINA_FIXTURES__.adultFlags;
+        const reduced = {};
+        for (const [key, value] of Object.entries(flags)) {
+          if (key !== window.__MINA_FIXTURES__.extraImage) reduced[key] = value;
+        }
+        return window.__MINA_MOCK__.fire("adult://flags", reduced);
+      });
+      if (!firedFlags) {
+        throw new Error("adult://flags 没有监听者，事件未送达");
+      }
+      await page.waitForTimeout(300);
+      const removed = await counts();
+      if (removed.badges !== 2 || removed.overlays !== 2) {
+        throw new Error(`标记变更事件未生效：${JSON.stringify(removed)}`);
+      }
+      const checked = await page
+        .getByRole("switch", { name: "18+ 打码" })
+        .getAttribute("aria-checked");
+      if (checked !== "true") {
+        throw new Error(`打码开关未默认开启：${checked}`);
+      }
+    },
+  },
   { name: "settings", page: "settings", theme: "light" },
   { name: "providers", page: "settings", theme: "light", section: "模型提供商" },
   { name: "personas", page: "settings", theme: "light", section: "身份预设" },
@@ -106,6 +203,14 @@ async function main() {
       await page.getByRole("button", { name: shot.section }).click();
     }
     await page.waitForTimeout(1400);
+
+    if (shot.assert) {
+      try {
+        await shot.assert(page);
+      } catch (error) {
+        problems.push(`${shot.name}: ${error.message}`);
+      }
+    }
 
     const unknown = await page.evaluate(() =>
       window.__MINA_MOCK__ ? [...window.__MINA_MOCK__.unknown] : ["bridge missing"],

@@ -14,7 +14,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 
 import { Icon } from "../components/Icon";
-import { LocalImage, Select } from "../components/ui";
+import { LocalImage, Select, Switch } from "../components/ui";
 import { api, errorMessage } from "../lib/api";
 import { cx, relativeTime } from "../lib/format";
 import { useApp } from "../store";
@@ -91,9 +91,16 @@ export function ResourcesPage() {
   const { t } = useTranslation();
   const chat = useApp((state) => state.snapshot?.chat ?? null);
   const toast = useApp((state) => state.toast);
+  const settings = useApp((state) => state.snapshot?.settings ?? null);
+  const updateSettings = useApp((state) => state.updateSettings);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<KindFilter>("all");
   const [sort, setSort] = useState<SortOrder>("newest");
+  // 标记表由 store 持有：启动取一次，后端标记/删除变更时推 adult://flags
+  // 事件更新，后台检查晚于聊天事件完成也不会漏标。
+  const flags = useApp((state) => state.adultFlags);
+  // 开关缺失（旧快照）时跟随后端默认：开启。
+  const mosaic = settings?.mosaicAdult ?? true;
 
   const items = useMemo(() => collectResources(chat), [chat]);
   const imageCount = useMemo(
@@ -162,6 +169,17 @@ export function ResourcesPage() {
               </button>
             ) : null}
           </div>
+          <div
+            className="flex items-center gap-1.5 text-[11px] text-ink3"
+            title={t("resources.mosaicHint")}
+          >
+            <span>{t("resources.mosaic")}</span>
+            <Switch
+              checked={mosaic}
+              onChange={(value) => void updateSettings({ mosaicAdult: value })}
+              label={t("resources.mosaic")}
+            />
+          </div>
           <div className="flex items-center gap-0.5 rounded-full bg-well p-[3px]">
             {tabs.map((tab) => (
               <button
@@ -213,6 +231,8 @@ export function ResourcesPage() {
               <ResourceCard
                 key={item.path}
                 item={item}
+                adult={Boolean(flags[item.path])}
+                mosaic={mosaic}
                 onOpen={open}
                 onReveal={reveal}
               />
@@ -226,10 +246,14 @@ export function ResourcesPage() {
 
 function ResourceCard({
   item,
+  adult,
+  mosaic,
   onOpen,
   onReveal,
 }: {
   item: ResourceItem;
+  adult: boolean;
+  mosaic: boolean;
   onOpen: (path: string) => void;
   onReveal: (path: string) => void;
 }) {
@@ -293,9 +317,27 @@ function ResourceCard({
               <Icon name="film" size={18} />
             </span>
           )}
-          <span className="pointer-events-none absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-black/45 px-1.5 py-[2px] font-mono text-[9px] text-white backdrop-blur-sm">
-            <Icon name={item.kind === "image" ? "image" : "film"} size={9} />
-            {kindLabel}
+          {adult && mosaic ? (
+            // 打码遮罩：backdrop-blur 模糊其下内容，图片与视频卡片共用；
+            // 徽标在 DOM 里排在遮罩之后，压在遮罩上层保持可读。
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-0 backdrop-blur-xl"
+            />
+          ) : null}
+          <span className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/45 px-1.5 py-[2px] font-mono text-[9px] text-white backdrop-blur-sm">
+              <Icon name={item.kind === "image" ? "image" : "film"} size={9} />
+              {kindLabel}
+            </span>
+            {adult ? (
+              <span
+                title={t("resources.adultHint")}
+                className="rounded-full bg-bad px-1.5 py-[2px] font-mono text-[9px] font-semibold text-white"
+              >
+                18+
+              </span>
+            ) : null}
           </span>
         </div>
         <div className="px-2.5 py-2">

@@ -35,6 +35,8 @@ export interface Settings {
   chatColumnWidth: number;
   lastPage: PageId;
   reduceMotion: boolean;
+  /// 资源目录里 18+ 标记产物是否打码显示；后端默认开启。
+  mosaicAdult: boolean;
   settingsVersion: number;
   defaultPersonaId: string | null;
   activeVoiceId: string | null;
@@ -567,6 +569,11 @@ export interface ChatThread {
   personaId: string | null;
   voiceReplies: boolean;
   messages: ChatMessage[];
+}
+
+/// 成人内容标记表条目：生成产物路径 → 打标时间（epoch 秒）。
+export interface AdultFlag {
+  flaggedAt: number;
 }
 
 export interface ChatSnapshot {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 wangzhuo
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -1706,9 +1707,20 @@ pub fn delete_media(state: Shared<'_>, path: String) -> Result<ChatSnapshot, Str
     let resolved = resolve_generated_media(&state, &path)?;
     std::fs::remove_file(&resolved).map_err(|error| error.to_string())?;
     state.chat.strip_media_path(&path, &resolved);
+    // 产物删了，标记跟着清；历史路径与解析后路径都试一次。
+    if state.adult.remove(&path) || state.adult.remove(&resolved.display().to_string()) {
+        state.emit("adult://flags", state.adult.flags());
+    }
     let snapshot = state.chat.snapshot();
     state.emit("chat://threads", &snapshot);
     Ok(snapshot)
+}
+
+/// 资源目录用：成人内容标记全表（产物路径 → 打标时间）。进入页面时取一次即可，
+/// 生成与删除都会即时更新标记表。
+#[tauri::command]
+pub fn adult_flags(state: Shared<'_>) -> HashMap<String, crate::adult::AdultFlag> {
+    state.adult.flags()
 }
 
 #[tauri::command]

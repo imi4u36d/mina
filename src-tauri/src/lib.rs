@@ -6,6 +6,7 @@
 // started at launch, or reachable from the UI.
 #![allow(dead_code)]
 
+mod adult;
 mod audio;
 mod chat;
 mod commands;
@@ -203,6 +204,7 @@ pub fn run() {
             commands::open_path,
             commands::reveal_path,
             commands::delete_media,
+            commands::adult_flags,
             commands::fullscreen_mode,
             commands::personas,
             commands::create_persona,
