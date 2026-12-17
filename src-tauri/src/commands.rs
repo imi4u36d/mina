@@ -1602,6 +1602,42 @@ pub fn reveal_path(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Generated media only ever lands under support/images and support/videos.
+/// Deleting resolves the path and refuses anything outside that scope, so a
+/// crafted command cannot remove arbitrary files from the disk.
+fn resolve_generated_media(
+    state: &Shared<'_>,
+    path: &str,
+) -> Result<std::path::PathBuf, String> {
+    let resolved = std::path::PathBuf::from(path)
+        .canonicalize()
+        .map_err(|_| "资源文件不存在".to_string())?;
+    for directory in [
+        state.paths.support.join("images"),
+        state.paths.support.join("videos"),
+    ] {
+        let base = directory
+            .canonicalize()
+            .map_err(|_| "资源目录不可用".to_string())?;
+        if resolved.starts_with(&base) {
+            return Ok(resolved);
+        }
+    }
+    Err("资源文件不在受管目录内".to_string())
+}
+
+/// Delete one generated media file and every transcript reference to it, then
+/// hand back the fresh snapshot so the resource page and chat agree.
+#[tauri::command]
+pub fn delete_media(state: Shared<'_>, path: String) -> Result<ChatSnapshot, String> {
+    let resolved = resolve_generated_media(&state, &path)?;
+    std::fs::remove_file(&resolved).map_err(|error| error.to_string())?;
+    state.chat.strip_media_path(&path);
+    let snapshot = state.chat.snapshot();
+    state.emit("chat://threads", &snapshot);
+    Ok(snapshot)
+}
+
 #[tauri::command]
 pub fn set_engine_tuning(
     state: Shared<'_>,

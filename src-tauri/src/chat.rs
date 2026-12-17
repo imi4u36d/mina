@@ -486,6 +486,44 @@ impl ChatStore {
         self.persist_active();
     }
 
+    /// Drop every reference to one generated media file from all threads and
+    /// from the open conversation, so the resource directory and the
+    /// transcript agree after a delete. Returns false when nothing pointed at
+    /// the path and no rewrite was needed.
+    pub fn strip_media_path(&self, path: &str) -> bool {
+        let mut state = self.state.lock();
+        let mut changed = false;
+        let mut strip = |message: &mut ChatMessage| {
+            let before = message.image_paths.len();
+            message.image_paths.retain(|candidate| candidate != path);
+            changed |= message.image_paths.len() != before;
+            if message.image_path.as_deref() == Some(path) {
+                message.image_path = None;
+                changed = true;
+            }
+            if message.video_path.as_deref() == Some(path) {
+                message.video_path = None;
+                changed = true;
+            }
+        };
+        for thread in &mut state.threads {
+            for message in &mut thread.messages {
+                strip(message);
+            }
+        }
+        for message in &mut state.conversation {
+            strip(message);
+        }
+        let threads = state.threads.clone();
+        let conversation = state.conversation.clone();
+        drop(state);
+        if changed {
+            self.persist_threads(&threads);
+            self.persist_conversation(&conversation);
+        }
+        changed
+    }
+
     /// Store a title produced after the first turn. Only fills a blank title:
     /// a rename made while generation was in flight must never be overwritten.
     pub fn set_generated_title(&self, id: &str, title: &str) -> Option<String> {

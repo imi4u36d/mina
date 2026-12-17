@@ -80,6 +80,22 @@
     update_settings: () => snapshot.settings ?? null,
     set_page: () => null,
     log_js: () => null,
+    // 资源目录页的删除：后端命令返回 ChatSnapshot，这里克隆 chat 子对象并
+    // 摘掉该路径的全部引用，语义与 Rust 侧一致。
+    delete_media: (args) => {
+      const chat = JSON.parse(JSON.stringify(snapshot.chat));
+      const strip = (message) => {
+        message.imagePaths = (message.imagePaths ?? []).filter((p) => p !== args.path);
+        if (message.imagePath === args.path) message.imagePath = null;
+        if (message.videoPath === args.path) message.videoPath = null;
+      };
+      for (const thread of chat.threads) {
+        for (const message of thread.messages) strip(message);
+      }
+      for (const message of chat.conversation) strip(message);
+      return chat;
+    },
+    reveal_media: () => null,
     // 事件订阅：返回自增 id 即可；mock 里事件永远不会来。
     "plugin:event|listen": () => eventId++,
     "plugin:event|unlisten": () => null,

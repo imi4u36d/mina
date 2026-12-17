@@ -19,7 +19,6 @@ import { applyAccent } from "../lib/accent";
 import type { IconName } from "./Icon";
 import { Icon } from "./Icon";
 import { AppMark, Button, Spinner } from "./ui";
-import { ResourceDirectory } from "./ResourceDirectory";
 
 export function Topbar() {
   const page = useApp((state) => state.page);
@@ -94,7 +93,6 @@ export function Topbar() {
       >
         <div className="ml-auto flex shrink-0 items-center gap-3">
           <PageSwitch page={page} onChange={setPage} />
-          <ResourceDirectory />
         </div>
       </header>
     </>
@@ -114,6 +112,7 @@ function PageSwitch({
   const { t } = useTranslation();
   const options: Array<{ id: PageId; label: string; icon: IconName; title?: string }> = [
     { id: "chat", label: t("common.chat"), icon: "chat" },
+    { id: "resources", label: t("resources.label"), icon: "folder" },
     {
       id: "settings",
       label: t("common.settings"),

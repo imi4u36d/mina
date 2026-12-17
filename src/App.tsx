@@ -15,6 +15,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import type { PageId } from "./lib/types";
 import { useApp } from "./store";
 import { ChatPage } from "./pages/Chat";
+import { ResourcesPage } from "./pages/Resources";
 import { SettingsPage } from "./pages/Settings";
 
 declare global {
@@ -67,6 +68,7 @@ export default function App() {
   useEffect(() => {
     const numberPages: Record<string, PageId> = {
       Digit1: "chat",
+      Digit2: "resources",
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
@@ -127,6 +129,11 @@ export default function App() {
                 inert={page === "chat" ? undefined : true}
               >
                 <ChatPage />
+              </div>
+            ) : null}
+            {page === "resources" ? (
+              <div className="page-layer" data-active="true">
+                <ResourcesPage />
               </div>
             ) : null}
             {page === "settings" ? (

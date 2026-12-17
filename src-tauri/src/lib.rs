@@ -201,6 +201,7 @@ pub fn run() {
             commands::set_tray_icon,
             commands::open_path,
             commands::reveal_path,
+            commands::delete_media,
             commands::fullscreen_mode,
             commands::personas,
             commands::create_persona,
