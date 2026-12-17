@@ -796,7 +796,6 @@ export function ProvidersPage() {
                   <ProviderCard
                     key={provider.id}
                     provider={provider}
-                    presets={presets}
                     providerDefaults={providerDefaults}
                     toggling={togglingId === provider.id}
                     testing={testingId === provider.id}
@@ -932,7 +931,6 @@ export function ProvidersPage() {
 
 function ProviderCard({
   provider,
-  presets,
   providerDefaults,
   toggling,
   testing,
@@ -945,7 +943,6 @@ function ProviderCard({
   onDelete,
 }: {
   provider: ProviderView;
-  presets: readonly ProviderPreset[];
   providerDefaults: ProviderDefaults;
   toggling: boolean;
   testing: boolean;
@@ -958,14 +955,9 @@ function ProviderCard({
   onDelete: () => void;
 }) {
   const { t } = useTranslation("providers");
-  const preset = presets.find((item) => item.id === provider.template);
-  const templateName = preset
-    ? localizedPresetName(preset, t)
-    : provider.template || t("templates.custom.name");
   const defaultRoles = DEFAULT_ROLES.filter(
     (role) => providerDefaults[role]?.providerId === provider.id,
   );
-  const headerCount = Object.keys(provider.extraHeaders).length;
   const visibleModels = provider.models.slice(0, 4);
   const remainingModels = provider.models.length - visibleModels.length;
 
@@ -1002,14 +994,30 @@ function ProviderCard({
                 </Tag>
               ))}
             </div>
-            <div className="mt-0.5 text-[11px] text-ink3">{templateName}</div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-ink3">
+              <span>{protocolLabel(provider.protocol, t)}</span>
+              <span aria-hidden="true">·</span>
+              <span
+                className={cx(
+                  "inline-flex items-center gap-1",
+                  provider.hasApiKey ? "text-good" : "text-ink3",
+                )}
+              >
+                <span
+                  className={cx(
+                    "h-1.5 w-1.5 shrink-0 rounded-full",
+                    provider.hasApiKey ? "bg-good" : "bg-ink3/45",
+                  )}
+                />
+                {provider.hasApiKey
+                  ? t("provider.apiKeyConfigured")
+                  : t("provider.apiKeyMissing")}
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="text-[10.5px] text-ink3">
-            {provider.enabled ? t("provider.enabled") : t("provider.disabled")}
-          </span>
+        <div className="flex shrink-0 items-center">
           <Switch
             checked={provider.enabled}
             disabled={toggling}
@@ -1019,47 +1027,14 @@ function ProviderCard({
         </div>
       </div>
 
-      <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-[10px] border border-line/70 bg-well/35 px-3 py-2">
-          <div className="text-[10px] font-medium text-ink3">
-            {t("provider.protocol")}
-          </div>
-          <div className="mt-1">
-            <Pill className="text-[10.5px]">
-              {protocolLabel(provider.protocol, t)}
-            </Pill>
-          </div>
-        </div>
-        <div className="rounded-[10px] border border-line/70 bg-well/35 px-3 py-2 sm:col-span-2">
-          <div className="text-[10px] font-medium text-ink3">
-            {t("provider.baseUrl")}
-          </div>
-          <div
-            className="selectable mt-1 truncate font-mono text-[11px] leading-5 text-ink2"
-            title={provider.baseUrl}
-          >
-            {provider.baseUrl}
-          </div>
-        </div>
-        <div className="rounded-[10px] border border-line/70 bg-well/35 px-3 py-2">
-          <div className="text-[10px] font-medium text-ink3">
-            {t("provider.apiKey")}
-          </div>
-          <div className="mt-1">
-            <Pill
-              tone={provider.hasApiKey ? "good" : "neutral"}
-              dot
-              className="text-[10.5px]"
-            >
-              {provider.hasApiKey
-                ? t("provider.apiKeyConfigured")
-                : t("provider.apiKeyMissing")}
-            </Pill>
-          </div>
-        </div>
+      <div
+        className="selectable mt-2 truncate font-mono text-[11px] leading-5 text-ink2"
+        title={provider.baseUrl}
+      >
+        {provider.baseUrl}
       </div>
 
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <span className="text-[11px] font-medium text-ink2">
           {t("provider.modelCount", { count: provider.models.length })}
         </span>
@@ -1076,22 +1051,6 @@ function ProviderCard({
             {t("provider.noModels")}
           </span>
         ) : null}
-        <span
-          aria-hidden="true"
-          className="mx-1 h-3 w-px bg-line"
-        />
-        <span className="text-[10.5px] text-ink3">
-          {t("provider.extraHeaders")}:{" "}
-          {headerCount
-            ? t("provider.extraHeadersCount", { count: headerCount })
-            : t("provider.noExtraHeaders")}
-        </span>
-        <span className="text-[10.5px] text-ink3">
-          · {t("provider.extraSampling")}:{" "}
-          {provider.sendExtraSampling
-            ? t("provider.extraSamplingOn")
-            : t("provider.extraSamplingOff")}
-        </span>
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-3">
