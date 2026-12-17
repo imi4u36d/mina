@@ -502,19 +502,11 @@ impl ChatStore {
             let before = message.image_paths.len();
             message.image_paths.retain(|candidate| !matches(candidate));
             changed |= message.image_paths.len() != before;
-            if message
-                .image_path
-                .as_deref()
-                .is_some_and(|candidate| matches(candidate))
-            {
+            if message.image_path.as_deref().is_some_and(matches) {
                 message.image_path = None;
                 changed = true;
             }
-            if message
-                .video_path
-                .as_deref()
-                .is_some_and(|candidate| matches(candidate))
-            {
+            if message.video_path.as_deref().is_some_and(matches) {
                 message.video_path = None;
                 changed = true;
             }
