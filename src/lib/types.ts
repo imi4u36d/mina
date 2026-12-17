@@ -210,6 +210,8 @@ export interface ProviderModel {
   capabilities: ProviderModelCapability[] | string[];
   contextWindow: number | null;
   maxOutputTokens: number | null;
+  /** True when the user added this model manually rather than discovering it. */
+  manual?: boolean;
 }
 
 export interface ProviderView {

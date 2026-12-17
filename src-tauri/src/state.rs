@@ -496,6 +496,7 @@ mod tests {
                     capabilities: vec!["chat".into(), "vision".into()],
                     context_window: None,
                     max_output_tokens: None,
+                    manual: false,
                 },
                 ProviderModel {
                     id: "speech-model".into(),
@@ -503,6 +504,7 @@ mod tests {
                     capabilities: vec!["speech".into()],
                     context_window: None,
                     max_output_tokens: None,
+                    manual: false,
                 },
             ],
             active: true,

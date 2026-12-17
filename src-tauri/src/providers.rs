@@ -43,6 +43,10 @@ pub struct ProviderModel {
     pub capabilities: Vec<String>,
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u64>,
+    /// Explicitly added by the user rather than discovered from the remote
+    /// service. Manual models survive a refresh even when the service stops
+    /// returning them; discovered models that disappear remotely are pruned.
+    pub manual: bool,
 }
 
 impl Default for ProviderModel {
@@ -53,6 +57,7 @@ impl Default for ProviderModel {
             capabilities: vec!["chat".into()],
             context_window: None,
             max_output_tokens: None,
+            manual: false,
         }
     }
 }
@@ -554,8 +559,8 @@ impl ProviderStore {
                 }
             }
         }
-        auto_select_missing_defaults(&next.providers, &draft_id_for_save, &mut next.defaults);
         normalize_state(&mut next);
+        auto_select_missing_defaults(&next.providers, &draft_id_for_save, &mut next.defaults);
         persist_state(&self.path, &next)?;
         *state = next;
         Ok(state.providers.iter().map(provider_view).collect())
@@ -795,8 +800,8 @@ impl ProviderStore {
                 .or_else(|| target.models.first())
                 .map(|row| row.id.clone());
         }
-        auto_select_missing_defaults(&next.providers, &id, &mut next.defaults);
         normalize_state(&mut next);
+        auto_select_missing_defaults(&next.providers, &id, &mut next.defaults);
         persist_state(&self.path, &next)?;
         *state = next;
         Ok(state.providers.iter().map(provider_view).collect())
@@ -2427,6 +2432,7 @@ fn parse_models_response(value: &Value) -> Vec<ProviderModel> {
                 capabilities: dedup_capabilities(capabilities),
                 context_window,
                 max_output_tokens,
+                manual: false,
             },
         ));
         if models.len() >= MAX_MODELS {
@@ -2475,11 +2481,17 @@ fn merge_discovered_models(
             if previous.max_output_tokens.is_some() {
                 incoming.max_output_tokens = previous.max_output_tokens;
             }
+            if previous.manual {
+                incoming.manual = true;
+            }
         }
         merged.push(incoming);
     }
+    // The remote service is authoritative for discovered models: drop any local
+    // model it no longer returns (e.g. one deleted upstream). Keep models the
+    // user added manually so a refresh never removes them.
     for previous in existing {
-        if seen.insert(previous.id.clone()) {
+        if previous.manual && seen.insert(previous.id.clone()) {
             merged.push(previous.clone());
         }
     }
@@ -3715,6 +3727,7 @@ mod tests {
                     capabilities: vec!["chat".into(), "vision".into(), "tool-use".into()],
                     context_window: Some(128_000),
                     max_output_tokens: Some(16_384),
+                    manual: false,
                 },
                 ProviderModel {
                     id: "tts-1".into(),
@@ -3722,6 +3735,7 @@ mod tests {
                     capabilities: vec!["speech".into()],
                     context_window: None,
                     max_output_tokens: None,
+                    manual: false,
                 },
             ],
             ..Default::default()
@@ -3821,6 +3835,7 @@ mod tests {
             capabilities: vec!["chat".into()],
             context_window: None,
             max_output_tokens: None,
+            manual: false,
         }];
         let second = store.save(second_draft).unwrap()[1].id.clone();
         let target = store
@@ -3850,6 +3865,7 @@ mod tests {
             capabilities: vec!["chat".into(), "vision".into()],
             context_window: Some(99),
             max_output_tokens: None,
+            manual: false,
         }];
         let discovered = parse_models_response(&json!({
             "data": [
@@ -3876,6 +3892,97 @@ mod tests {
         assert!(audio.has_capability("audio"));
         let video = merged.iter().find(|item| item.id == "sora-2").unwrap();
         assert_eq!(video.capabilities, vec!["video"]);
+    }
+
+    #[test]
+    fn refresh_drops_stale_discovered_models_but_keeps_manual_ones() {
+        let existing = vec![
+            ProviderModel {
+                id: "stale-discovered".into(),
+                name: "Stale".into(),
+                capabilities: vec!["chat".into()],
+                context_window: None,
+                max_output_tokens: None,
+                manual: false,
+            },
+            ProviderModel {
+                id: "manual-model".into(),
+                name: "Manual".into(),
+                capabilities: vec!["chat".into()],
+                context_window: None,
+                max_output_tokens: None,
+                manual: true,
+            },
+            ProviderModel {
+                id: "shared".into(),
+                name: "Old name".into(),
+                capabilities: vec!["chat".into()],
+                context_window: None,
+                max_output_tokens: None,
+                manual: false,
+            },
+        ];
+        let discovered = parse_models_response(&json!({
+            "data": [
+                {"id": "shared", "display_name": "Remote name"},
+                {"id": "fresh"}
+            ]
+        }));
+        let merged = merge_discovered_models(&existing, discovered);
+        let ids: Vec<&str> = merged.iter().map(|model| model.id.as_str()).collect();
+        // Remote is authoritative: a discovered model it no longer returns is pruned.
+        assert!(!ids.contains(&"stale-discovered"));
+        // A manually added model survives even though the remote omits it.
+        assert!(ids.contains(&"manual-model"));
+        assert!(ids.contains(&"fresh"));
+        assert!(ids.contains(&"shared"));
+        assert_eq!(merged.len(), 3);
+    }
+
+    #[test]
+    fn save_reselects_chat_default_when_default_model_is_removed() {
+        let paths = temp_paths();
+        let store = ProviderStore::load(&paths);
+        let mut first = draft("A", "https://a.example/v1");
+        first.models = vec![
+            ProviderModel {
+                id: "chat-1".into(),
+                name: "Chat 1".into(),
+                capabilities: vec!["chat".into()],
+                context_window: None,
+                max_output_tokens: None,
+                manual: false,
+            },
+            ProviderModel {
+                id: "chat-2".into(),
+                name: "Chat 2".into(),
+                capabilities: vec!["chat".into()],
+                context_window: None,
+                max_output_tokens: None,
+                manual: false,
+            },
+        ];
+        let id = store.save(first).unwrap()[0].id.clone();
+        store
+            .set_default("chat", Some(&id), Some("chat-1"))
+            .unwrap();
+        assert_eq!(store.defaults().chat.unwrap().model_id, "chat-1");
+
+        let mut second = draft("A", "https://a.example/v1");
+        second.id = Some(id.clone());
+        second.models = vec![ProviderModel {
+            id: "chat-2".into(),
+            name: "Chat 2".into(),
+            capabilities: vec!["chat".into()],
+            context_window: None,
+            max_output_tokens: None,
+            manual: false,
+        }];
+        store.save(second).unwrap();
+
+        // The default must be re-selected to a remaining model, not left empty.
+        assert_eq!(store.defaults().chat.unwrap().model_id, "chat-2");
+        let _ = std::fs::remove_dir_all(paths.home);
     }
 
     #[test]
@@ -4207,6 +4314,7 @@ mod tests {
             capabilities: vec!["chat".into(), "reasoning".into()],
             context_window: None,
             max_output_tokens: None,
+            manual: false,
         }];
         let anthropic_id = store.save(anthropic).unwrap().last().unwrap().id.clone();
         let result = store.test_provider(&client, &anthropic_id).await;
@@ -4335,6 +4443,7 @@ mod tests {
             capabilities: vec!["video".into()],
             context_window: None,
             max_output_tokens: None,
+            manual: false,
         });
         source.models.push(ProviderModel {
             id: "alloy-tts".into(),
@@ -4342,6 +4451,7 @@ mod tests {
             capabilities: vec!["speech".into()],
             context_window: None,
             max_output_tokens: None,
+            manual: false,
         });
         let id = store.save(source).unwrap()[0].id.clone();
         let voice = store.resolve_media("speech", Some("alloy-tts")).unwrap();
@@ -4437,6 +4547,7 @@ mod tests {
                 capabilities: vec!["chat".into(), extra_capability.into()],
                 context_window: None,
                 max_output_tokens: None,
+                manual: false,
             },
         }
     }

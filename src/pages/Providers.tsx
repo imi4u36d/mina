@@ -232,6 +232,7 @@ function cloneModel(model: ProviderModel): ProviderModel {
     capabilities: [...model.capabilities],
     contextWindow: model.contextWindow,
     maxOutputTokens: model.maxOutputTokens,
+    manual: model.manual,
   };
 }
 
@@ -1355,9 +1356,11 @@ function ProviderEditorModal({
       ...prev,
       models: originalId
         ? prev.models.map((item) =>
-            item.id === originalId ? cloneModel(model) : item,
+            item.id === originalId
+              ? { ...cloneModel(model), manual: item.manual }
+              : item,
           )
-        : [...prev.models, cloneModel(model)],
+        : [...prev.models, { ...cloneModel(model), manual: true }],
     }));
     setModelEditor(null);
   };
