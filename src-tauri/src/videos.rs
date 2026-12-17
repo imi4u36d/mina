@@ -900,6 +900,16 @@ async fn finish(
         frames.width, frames.height, frames.frames, frames.fps
     );
     state.log_line("app", "info", &format!("视频已生成：{}", output.display()));
+    // 抽首/中/尾三帧送视觉模型检查成人内容；命中则给 mp4 打标。
+    let samples =
+        crate::adult::sample_video_frames(&frames.rgb, frames.width, frames.height, frames.frames);
+    crate::adult::spawn_classify_video(
+        state,
+        &output.display().to_string(),
+        samples,
+        frames.width,
+        frames.height,
+    );
     Ok(GeneratedVideo {
         path: output.display().to_string(),
         note,

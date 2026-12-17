@@ -18,7 +18,7 @@ import { LocalImage, Select, Switch } from "../components/ui";
 import { api, errorMessage } from "../lib/api";
 import { cx, relativeTime } from "../lib/format";
 import { useApp } from "../store";
-import type { AdultFlag, ChatSnapshot } from "../lib/types";
+import type { ChatSnapshot } from "../lib/types";
 
 type ResourceKind = "image" | "video";
 type KindFilter = "all" | ResourceKind;
@@ -96,21 +96,9 @@ export function ResourcesPage() {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<KindFilter>("all");
   const [sort, setSort] = useState<SortOrder>("newest");
-  // 标记表进页取一次：本页只在激活时挂载，生成都发生在对话页；页内删除会随
-  // 快照把卡片摘掉，本地这份表不会因此变脏。取失败按空表处理（不打码也不报错）。
-  const [flags, setFlags] = useState<Record<string, AdultFlag>>({});
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .adultFlags()
-      .then((map) => {
-        if (!cancelled) setFlags(map);
-      })
-      .catch(() => setFlags({}));
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  // 标记表由 store 持有：启动取一次，后端标记/删除变更时推 adult://flags
+  // 事件更新，后台检查晚于聊天事件完成也不会漏标。
+  const flags = useApp((state) => state.adultFlags);
   // 开关缺失（旧快照）时跟随后端默认：开启。
   const mosaic = settings?.mosaicAdult ?? true;
 

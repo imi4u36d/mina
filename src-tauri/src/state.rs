@@ -160,15 +160,6 @@ impl AppState {
             tray: parking_lot::Mutex::new(None),
             started_at: now_seconds(),
         });
-        // 启动补扫：按提示词关键词给历史里的既有生成产物补打标（纯字符串匹配，幂等）。
-        let newly = state.adult.scan(&state.chat.snapshot().threads);
-        if newly > 0 {
-            state.log_line(
-                "app",
-                "info",
-                &format!("资源目录：自动标记了 {newly} 项 18+ 生成内容"),
-            );
-        }
         meter.spawn_sampler(state.app.clone());
         state
     }

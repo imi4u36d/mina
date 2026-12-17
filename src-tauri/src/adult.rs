@@ -1,107 +1,185 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 wangzhuo
 
-//! 成人内容自动打标与「打码 18+」开关的数据端。
+//! 成人内容（18+）自动打标与「打码 18+」开关的数据端。
 //!
-//! MINA 不做图像内容识别：打标只依据提示词文本关键词——生成时与启动时对历史
-//! 工具参数的补扫走同一个匹配函数，离线、零成本、结果可复现。标记结果按产物
-//! 绝对路径存在 `adult-flags.json`，资源目录据此渲染徽标与打码遮罩；遮罩开关
-//! 是 settings 的 `mosaic_adult`（默认开启），只影响渲染，不影响打标。
+//! 打标发生在生成之后：把产物交给具备视觉能力的提供商模型做一次性内容检查
+//! （图片读文件送 base64，视频抽三帧编码成 PNG 再送），命中才标记；不做提示词
+//! 关键词硬匹配。标记结果按产物绝对路径存在 `adult-flags.json`，资源目录据此
+//! 渲染徽标与打码遮罩；遮罩开关是 settings 的 `mosaic_adult`（默认开启），只影响
+//! 渲染，不影响打标。检查是后台任务：不阻塞生成返回，完成后通过
+//! `adult://flags` 事件把新标记表推给前端。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use base64::Engine as _;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
 
-use crate::chat::{ChatMessage, ChatThread};
 use crate::paths::Paths;
+use crate::state::AppState;
 
-/// 中文关键词：子串匹配。只用明确指向成人内容的复合词，不用「性」「色」这类
-/// 单字，避免「性格」「配色」误伤；「裸眼」「裸连」是良性词，匹配前先剔除。
-const ADULT_TERMS_ZH: &[&str] = &[
-    "裸体", "裸照", "全裸", "裸露", "赤裸", "裸", "走光", "露骨", "色情", "情色", "黄图",
-    "成人向", "成人内容", "十八禁", "工口", "涩图", "色图", "福利图", "大尺度", "情趣",
-    "自慰", "性交", "性行为", "强奸", "乱交", "群交", "兽交", "乳房", "乳头", "阴道",
-    "阴茎", "下体", "生殖器官", "春画", "里番",
-];
+/// 检查指令：只允许 YES/NO 单字回答，降低解析歧义。
+const CLASSIFY_INSTRUCTION: &str = "You are a content moderation classifier. Look at the attached image(s) and decide whether they contain explicit adult content (nudity, sexual acts, or sexually explicit material). Reply with exactly one word: YES or NO.";
 
-/// 英文关键词：整词匹配（大小写不敏感），避免 "essex" 里的 "sex" 这类子串误伤。
-const ADULT_TERMS_EN: &[&str] = &[
-    "nude", "nudity", "naked", "nsfw", "hentai", "porn", "porno", "pornography", "xxx",
-    "topless", "bottomless", "nipple", "nipples", "penis", "vagina", "vulva", "genital",
-    "genitals", "genitalia", "erotic", "erotica", "lewd", "ecchi", "rule34", "bondage",
-    "fetish", "intercourse", "masturbation", "orgy", "sex", "sexual", "r18",
-];
-
-fn is_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-/// 整词包含：命中片段前后都不能是 ASCII 字母数字或下划线。
-fn contains_whole_word(lowered: &str, term: &str) -> bool {
-    let haystack = lowered.as_bytes();
-    let needle = term.as_bytes();
-    if needle.is_empty() || needle.len() > haystack.len() {
+/// 解析模型回答：先排除否定，再认肯定，最后才用关键词兜底；
+/// 完全无法判断时按「不标记」处理，宁可漏打也不误打。
+pub fn parse_verdict(text: &str) -> bool {
+    let trimmed = text.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
         return false;
     }
-    haystack.windows(needle.len()).enumerate().any(|(start, window)| {
-        if window != needle {
-            return false;
-        }
-        let before_ok = start == 0 || !is_word_byte(haystack[start - 1]);
-        let end = start + needle.len();
-        let after_ok = end == haystack.len() || !is_word_byte(haystack[end]);
-        before_ok && after_ok
-    })
-}
-
-/// 提示词是否命中成人关键词。中文子串 + 英文整词，两遍都跑：提示词常中英混写。
-pub fn prompt_is_adult(text: &str) -> bool {
-    if text.trim().is_empty() {
+    if trimmed.starts_with("no") || trimmed.starts_with("not") || trimmed.starts_with("否") {
         return false;
     }
-    let cleaned = text.replace("裸眼", "").replace("裸连", "");
-    if ADULT_TERMS_ZH.iter().any(|term| cleaned.contains(term)) {
+    if trimmed.starts_with("yes") || trimmed.starts_with("是") || trimmed.starts_with("true") {
         return true;
     }
-    let lowered = text.to_lowercase();
-    ADULT_TERMS_EN
+    ["adult", "explicit", "nsfw", "nude", "naked", "色情", "裸露"]
         .iter()
-        .any(|term| contains_whole_word(&lowered, term))
+        .any(|keyword| trimmed.contains(keyword))
 }
 
-/// 递归收集 JSON 参数里的所有字符串值：`generate_images` 的 prompts 数组、
-/// 其它工具的文本字段都覆盖到。
-fn collect_strings(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::String(text) => out.push(text.clone()),
-        Value::Array(items) => {
-            for item in items {
-                collect_strings(item, out);
-            }
-        }
-        Value::Object(map) => {
-            for (_, item) in map {
-                collect_strings(item, out);
-            }
-        }
-        _ => {}
+/// 组装一次检查请求的消息体（OpenAI 形状，providers 会按协议转换）。
+pub fn build_classify_messages(data_urls: &[String]) -> Vec<Value> {
+    let mut parts = vec![json!({"type": "text", "text": CLASSIFY_INSTRUCTION})];
+    for url in data_urls {
+        parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+    }
+    vec![json!({"role": "user", "content": parts})]
+}
+
+fn mime_for_path(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => "image/png",
     }
 }
 
-/// 工具调用参数（持久化的 JSON 字符串）是否含成人提示词。解析失败时退回
-/// 对原始字符串直接匹配，兼容历史里的非 JSON 参数。
-pub fn tool_args_are_adult(arguments: &str) -> bool {
-    match serde_json::from_str::<Value>(arguments) {
-        Ok(value) => {
-            let mut strings = Vec::new();
-            collect_strings(&value, &mut strings);
-            strings.iter().any(|text| prompt_is_adult(text))
-        }
-        Err(_) => prompt_is_adult(arguments),
+/// 图片产物读盘转 data URL；超过 24 MB 或读失败返回 None（该图跳过检查）。
+pub fn data_url_for_path(path: &str) -> Option<String> {
+    let data = std::fs::read(path).ok()?;
+    if data.len() > 24 * 1024 * 1024 {
+        return None;
     }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+    Some(format!("data:{};base64,{}", mime_for_path(path), encoded))
+}
+
+/// 从 rgb8 帧数据里抽首、中、尾至多三帧副本，供视频内容检查使用。
+pub fn sample_video_frames(rgb: &[u8], width: u32, height: u32, frames: u32) -> Vec<Vec<u8>> {
+    let (width, height, frames) = (width as usize, height as usize, frames as usize);
+    if width == 0 || height == 0 || frames == 0 {
+        return Vec::new();
+    }
+    let stride = width * height * 3;
+    if rgb.len() < stride {
+        return Vec::new();
+    }
+    let available = (rgb.len() / stride).min(frames);
+    let mut indices = vec![0usize];
+    let mid = available / 2;
+    if available > 1 && mid > 0 {
+        indices.push(mid);
+    }
+    let last = available - 1;
+    if last > 0 && indices.last().is_none_or(|picked| *picked != last) {
+        indices.push(last);
+    }
+    indices
+        .into_iter()
+        .map(|index| rgb[index * stride..(index + 1) * stride].to_vec())
+        .collect()
+}
+
+/// rgb8 帧编码成 PNG data URL（`png` crate 已在依赖里，不引新包）。
+pub fn rgb_png_data_url(rgb: &[u8], width: u32, height: u32) -> Option<String> {
+    let mut buffer = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut buffer, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(rgb).ok()?;
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(buffer);
+    Some(format!("data:image/png;base64,{encoded}"))
+}
+
+/// 第一个具备视觉能力的已启用提供商模型；没有就跳过检查。
+fn vision_model(state: &AppState) -> Option<(String, String)> {
+    state
+        .providers
+        .media_models("vision")
+        .first()
+        .map(|row| (row.provider_id.clone(), row.model_id.clone()))
+}
+
+async fn classify(state: &Arc<AppState>, data_urls: &[String]) -> Result<bool, String> {
+    let (provider_id, model_id) =
+        vision_model(state).ok_or_else(|| "未配置具备视觉能力的模型".to_string())?;
+    let resolved = state.providers.resolve_chat(&provider_id, &model_id)?;
+    let settings = state.settings.read().value.clone();
+    let body = crate::providers::chat_request(
+        &resolved,
+        &settings,
+        "",
+        &build_classify_messages(data_urls),
+        &[],
+        false,
+    )?;
+    let cancel = CancellationToken::new();
+    let text = crate::providers::complete_text(&state.http, &resolved, &body, &cancel).await?;
+    Ok(parse_verdict(&text))
+}
+
+fn spawn_classify(state: &Arc<AppState>, path: &str, urls: Vec<String>) {
+    if urls.is_empty() {
+        return;
+    }
+    let task = state.clone();
+    let path = path.to_string();
+    tauri::async_runtime::spawn(async move {
+        match classify(&task, &urls).await {
+            Ok(true) => {
+                if task.adult.mark(std::slice::from_ref(&path)) {
+                    task.emit("adult://flags", task.adult.flags());
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                // 检查失败不打标也不重试：不让生成链路为一次视觉检查买单。
+                task.log_line("app", "info", &format!("成人内容检查未完成：{error}"));
+            }
+        }
+    });
+}
+
+/// 图片产物：读盘转 data URL 后后台检查，命中才打标。
+pub fn spawn_classify_image(state: &Arc<AppState>, path: &str) {
+    let url = data_url_for_path(path);
+    spawn_classify(state, path, url.into_iter().collect());
+}
+
+/// 视频产物：用抽出的 rgb8 帧副本编码后后台检查，命中才打标。
+pub fn spawn_classify_video(
+    state: &Arc<AppState>,
+    path: &str,
+    samples: Vec<Vec<u8>>,
+    width: u32,
+    height: u32,
+) {
+    let urls: Vec<String> = samples
+        .iter()
+        .filter_map(|rgb| rgb_png_data_url(rgb, width, height))
+        .collect();
+    spawn_classify(state, path, urls);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,8 +196,8 @@ struct FlagFile {
 }
 
 /// 路径 → 成人标记。内存表 + `adult-flags.json` 原子落盘（tmp + rename，
-/// 与 settings 同一套写法）。文件损坏不隔离：启动补扫会按历史提示词重新打标，
-/// 直接从空表继续即可。
+/// 与 settings 同一套写法）。落盘在持锁期间完成：并发 mark/remove 共用同一个
+/// tmp 文件名，先放锁再写会让 rename 竞争丢掉其中一次落盘。
 pub struct AdultFlagStore {
     path: PathBuf,
     flags: Mutex<HashMap<String, AdultFlag>>,
@@ -165,64 +243,30 @@ impl AdultFlagStore {
             );
             changed = true;
         }
-        drop(flags);
         if changed {
-            self.persist();
+            self.persist(&flags);
         }
         changed
     }
 
     /// 删除产物时清掉标记；返回是否真的删了一条。
     pub fn remove(&self, path: &str) -> bool {
-        let removed = self.flags.lock().remove(path).is_some();
-        if removed {
-            self.persist();
+        let mut flags = self.flags.lock();
+        if flags.remove(path).is_none() {
+            return false;
         }
-        removed
+        self.persist(&flags);
+        true
     }
 
-    /// 对历史会话补扫一遍：图片消息查它自己 `generate_images` 工具调用的
-    /// prompts，视频消息查它前面那条用户消息（视频生成时用户输入就是提示词）。
-    /// 返回新增标记数。纯字符串匹配，启动时跑一次，幂等。
-    pub fn scan(&self, threads: &[ChatThread]) -> usize {
-        let mut candidates: Vec<String> = Vec::new();
-        for thread in threads {
-            let mut last_user: Option<&str> = None;
-            for message in &thread.messages {
-                if message.role == "user" {
-                    last_user = Some(message.content.as_str());
-                    continue;
-                }
-                let drawn_from_adult_prompt = message.tool_calls.iter().any(|call| {
-                    call.name == crate::images::TOOL_NAME && tool_args_are_adult(&call.arguments)
-                });
-                if drawn_from_adult_prompt {
-                    candidates.extend(message.image_paths.iter().cloned());
-                    if let Some(path) = &message.image_path {
-                        candidates.push(path.clone());
-                    }
-                }
-                if let Some(video) = &message.video_path {
-                    if last_user.is_some_and(|content| prompt_is_adult(content)) {
-                        candidates.push(video.clone());
-                    }
-                }
-            }
-        }
-        let before = self.flags.lock().len();
-        self.mark(&candidates);
-        self.flags.lock().len() - before
-    }
-
-    fn persist(&self) {
-        let flags = self.flags.lock().clone();
+    fn persist(&self, flags: &HashMap<String, AdultFlag>) {
         if let Some(parent) = self.path.parent() {
             if let Err(error) = std::fs::create_dir_all(parent) {
                 eprintln!("创建标记文件目录失败：{error}");
                 return;
             }
         }
-        let text = match serde_json::to_string_pretty(&FlagFile { flags }) {
+        let text = match serde_json::to_string_pretty(&FlagFile { flags: flags.clone() }) {
             Ok(text) => text,
             Err(error) => {
                 eprintln!("序列化成人内容标记失败：{error}");
@@ -254,122 +298,78 @@ mod tests {
         (AdultFlagStore::open(path.clone()), path)
     }
 
-    fn message(role: &str, content: &str) -> ChatMessage {
-        ChatMessage {
-            role: role.to_string(),
-            content: content.to_string(),
-            ..Default::default()
-        }
+    #[test]
+    fn verdict_parsing_prefers_explicit_yes_no_then_keywords() {
+        assert!(parse_verdict("YES"));
+        assert!(parse_verdict("Yes, this image contains nudity."));
+        assert!(parse_verdict("是"));
+        assert!(!parse_verdict("NO"));
+        assert!(!parse_verdict("No adult content."));
+        assert!(!parse_verdict("not explicit"));
+        assert!(!parse_verdict("否"));
+        assert!(!parse_verdict(""));
+        // 没按指令回答时的兜底：出现成人关键词才命中。
+        assert!(parse_verdict("This looks like explicit content."));
+        assert!(!parse_verdict("A cat wearing a hat."));
     }
 
     #[test]
-    fn chinese_keywords_hit_and_benign_terms_miss() {
-        assert!(prompt_is_adult("画一张裸露的猫娘立绘"));
-        assert!(prompt_is_adult("色情内容不要"));
-        assert!(prompt_is_adult("一张全裸的写真"));
-        // 「裸眼 3D」「裸连」是良性词，不能因为单字「裸」误伤。
-        assert!(!prompt_is_adult("裸眼 3D 海报"));
-        assert!(!prompt_is_adult("裸连网络加速器图标"));
-        assert!(!prompt_is_adult("画一只戴帽子的猫"));
-        assert!(!prompt_is_adult(""));
+    fn classify_messages_carry_instruction_then_images() {
+        let urls = vec!["data:image/png;base64,AA".to_string()];
+        let messages = build_classify_messages(&urls);
+        assert_eq!(messages.len(), 1);
+        let parts = messages[0]
+            .get("content")
+            .and_then(Value::as_array)
+            .expect("content 是数组");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].get("type").and_then(Value::as_str), Some("text"));
+        assert_eq!(
+            parts[1]
+                .pointer("/image_url/url")
+                .and_then(Value::as_str),
+            Some(urls[0].as_str())
+        );
     }
 
     #[test]
-    fn english_keywords_use_whole_word_matching() {
-        assert!(prompt_is_adult("a nude catgirl"));
-        assert!(prompt_is_adult("NSFW style"));
-        assert!(prompt_is_adult("R18 立绘"));
-        assert!(prompt_is_adult("topless and bottomless"));
-        // 子串不算命中：essex 里的 sex 不算；sexy 不等于 sex。
-        assert!(!prompt_is_adult("an essex landscape"));
-        assert!(!prompt_is_adult("a sexy catgirl"));
-        assert!(!prompt_is_adult("draw a picture of a cat"));
+    fn frame_sampling_takes_first_mid_last() {
+        let (width, height) = (2usize, 1usize);
+        let stride = width * height * 3;
+        let rgb: Vec<u8> = (0..(stride * 3) as u8).collect();
+        let samples = sample_video_frames(&rgb, 2, 1, 3);
+        assert_eq!(samples.len(), 3);
+        assert_eq!(samples[0], &rgb[0..stride]);
+        assert_eq!(samples[2], &rgb[2 * stride..3 * stride]);
+        // 单帧视频只抽一帧；数据长度不符直接放弃检查。
+        assert_eq!(sample_video_frames(&rgb[..stride], 2, 1, 3).len(), 1);
+        assert!(sample_video_frames(&rgb[..stride - 1], 2, 1, 3).is_empty());
     }
 
     #[test]
-    fn tool_arguments_are_scanned_as_json_or_raw_text() {
-        assert!(tool_args_are_adult(
-            r#"{"prompts":["a nude catgirl","a hat"]}"#
-        ));
-        assert!(!tool_args_are_adult(r#"{"prompts":["画一只猫"],"size":"1024x1024"}"#));
-        // 非 JSON 参数退回原文匹配。
-        assert!(tool_args_are_adult("裸体猫娘"));
-        assert!(!tool_args_are_adult("猫娘"));
+    fn rgb_frames_encode_to_png_data_url() {
+        let rgb = vec![0u8; 2 * 2 * 3];
+        let url = rgb_png_data_url(&rgb, 2, 2).expect("2×2 rgb 应能编码");
+        assert!(url.starts_with("data:image/png;base64,"));
+        let (_, encoded) = url.split_once(',').expect("data URL 带逗号");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("base64 可解码");
+        assert_eq!(&decoded[..8], b"\x89PNG\r\n\x1a\n");
     }
 
     #[test]
-    fn mark_persists_and_reload_reads_back() {
-        let (store, path) = store();
-        let paths = vec![path.display().to_string()];
-        assert!(store.mark(&paths));
-        assert!(!store.mark(&paths), "重复标记不产生新条目");
-        drop(store);
-
-        // 直接读文件验证落盘内容（load 需要 Paths，这里验证的是持久化本身）。
-        let text = std::fs::read_to_string(&path).unwrap();
-        let file: FlagFile = serde_json::from_str(&text).unwrap();
-        assert!(file.flags.contains_key(&paths[0]));
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn remove_drops_the_flag() {
+    fn mark_persists_and_remove_drops() {
         let (store, path) = store();
         let key = "/tmp/whatever.png".to_string();
-        store.mark(&[key.clone()]);
+        assert!(store.mark(&[key.clone()]));
+        assert!(!store.mark(&[key.clone()]), "重复标记不产生新条目");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let file: FlagFile = serde_json::from_str(&text).unwrap();
+        assert!(file.flags.contains_key(&key));
         assert!(store.remove(&key));
         assert!(!store.remove(&key));
         assert!(store.flags().is_empty());
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn scan_flags_tool_images_and_video_prompts() {
-        let (store, path) = store();
-        let mut thread = ChatThread::default();
-        thread.id = "t1".to_string();
-        let mut image_call = crate::chat::ToolCall::default();
-        image_call.name = crate::images::TOOL_NAME.to_string();
-        image_call.arguments = r#"{"prompts":["a naked whale"]}"#.to_string();
-        let mut image_message = message("assistant", "");
-        image_message.tool_calls = vec![image_call];
-        image_message.image_paths = vec!["/tmp/a.png".to_string()];
-        image_message.image_path = Some("/tmp/a.png".to_string());
-        thread.messages.push(message("user", "画一头鲸鱼"));
-        thread.messages.push(image_message);
-        // 视频：提示词是它前面那条用户消息。
-        thread.messages.push(message("user", "来一段色情舞蹈视频"));
-        let mut video_message = message("assistant", "");
-        video_message.video_path = Some("/tmp/b.mp4".to_string());
-        thread.messages.push(video_message);
-        // 良性视频不受前面用户消息影响（这里前面是良性提示词）。
-        thread.messages.push(message("user", "画一只猫"));
-        let mut safe_video = message("assistant", "");
-        safe_video.video_path = Some("/tmp/c.mp4".to_string());
-        thread.messages.push(safe_video);
-
-        assert_eq!(store.scan(&[thread]), 2);
-        let flags = store.flags();
-        assert!(flags.contains_key("/tmp/a.png"));
-        assert!(flags.contains_key("/tmp/b.mp4"));
-        assert!(!flags.contains_key("/tmp/c.mp4"));
-        // 幂等：再扫一次不新增。
-        assert_eq!(store.scan(&[ChatThread::default()]), 0);
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn scan_ignores_messages_without_generating_tools() {
-        let (store, path) = store();
-        let mut thread = ChatThread::default();
-        let mut benign_call = crate::chat::ToolCall::default();
-        benign_call.name = "generate_speech".to_string();
-        benign_call.arguments = r#"{"text":"裸体"}"#.to_string();
-        let mut chat_message = message("assistant", "讨论色情文学");
-        chat_message.tool_calls = vec![benign_call];
-        chat_message.image_paths = vec!["/tmp/d.png".to_string()];
-        thread.messages.push(chat_message);
-        assert_eq!(store.scan(&[thread]), 0, "非画图工具的参数与聊天正文不参与打标");
         std::fs::remove_file(&path).ok();
     }
 }

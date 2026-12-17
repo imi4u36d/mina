@@ -615,6 +615,10 @@ export function buildFixtures({ theme = "light", page = "chat", version = "dev" 
     "/Users/demo/Library/Application Support/MINA/images/31c7e9d0b2a44f8fb0d6a1c8e5f20b73.png";
   const adultVideo =
     "/Users/demo/Library/Application Support/MINA/videos/6ab2f8c1d4e94a0fb3c7e8d1a0f5b924.mp4";
+  // 初始不在目录里、但已在标记表中的产物：渲染断言用它模拟「后台生成完成，
+  // 新卡片进目录时立刻带标记」。
+  const extraImage =
+    "/Users/demo/Library/Application Support/MINA/images/c4e1b7a9d2f84c6b9a3e5d8c1f7b2046.png";
   if (resourcesPage) {
     threads.push({
       id: "thread-resources",
@@ -734,8 +738,10 @@ export function buildFixtures({ theme = "light", page = "chat", version = "dev" 
           adultFlags: {
             [adultImage]: { flaggedAt: now - 100 },
             [adultVideo]: { flaggedAt: now - 50 },
+            [extraImage]: { flaggedAt: now - 10 },
           },
           imageData: { [adultImage]: chibi, [normalImage]: chibi },
+          extraImage,
         };
       })()
     : {};

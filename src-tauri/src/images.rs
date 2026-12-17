@@ -464,9 +464,9 @@ pub async fn run_tool(
     if paths.is_empty() {
         return Err(failure.unwrap_or_else(|| "没有画出图片".into()));
     }
-    // 提示词命中成人关键词：给产物打标，资源目录据此显示徽标并打码。
-    if prompts.iter().any(|prompt| crate::adult::prompt_is_adult(prompt)) {
-        state.adult.mark(&paths);
+    // 生成后交给视觉模型检查内容：命中的产物打标，资源目录据此显示徽标并打码。
+    for path in &paths {
+        crate::adult::spawn_classify_image(state, path);
     }
 
     let save_as_self_ref = args.get("saveAsSelfReference").and_then(Value::as_bool);

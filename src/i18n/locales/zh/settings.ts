@@ -59,7 +59,7 @@ export default {
   reduceMotion: "减少动态效果",
   reduceMotionDetail: "关闭淡入、呼吸与轨道动画",
   mosaicAdult: "资源目录打码 18+ 内容",
-  mosaicAdultDetail: "按生成提示词自动标记成人内容的图片与视频，并在资源目录中打码显示；标记与打码都可随时关闭",
+  mosaicAdultDetail: "生成后由视觉模型检查内容，自动标记成人内容的图片与视频，并在资源目录中打码显示；关闭后标记产物原样显示，18+ 徽标保留",
   launchAtLogin: "登录时启动",
   launchAtLoginDetail: "加入 macOS 登录项",
   trayIcon: "菜单栏图标",

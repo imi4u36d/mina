@@ -1238,10 +1238,6 @@ pub async fn generate_video(
         message.seconds = Some((crate::logs::now_seconds() - started).max(0.0));
         match result {
             Ok(video) => {
-                // 视频提示词就是用户那条输入；命中成人关键词则打标。
-                if crate::adult::prompt_is_adult(&prompt_task) {
-                    task_state.adult.mark(std::slice::from_ref(&video.path));
-                }
                 message.video_path = Some(video.path);
                 message.video_note = Some(video.note);
                 message.prompt_tokens = Some(0);
@@ -1712,8 +1708,9 @@ pub fn delete_media(state: Shared<'_>, path: String) -> Result<ChatSnapshot, Str
     std::fs::remove_file(&resolved).map_err(|error| error.to_string())?;
     state.chat.strip_media_path(&path, &resolved);
     // 产物删了，标记跟着清；历史路径与解析后路径都试一次。
-    state.adult.remove(&path);
-    state.adult.remove(&resolved.display().to_string());
+    if state.adult.remove(&path) || state.adult.remove(&resolved.display().to_string()) {
+        state.emit("adult://flags", state.adult.flags());
+    }
     let snapshot = state.chat.snapshot();
     state.emit("chat://threads", &snapshot);
     Ok(snapshot)

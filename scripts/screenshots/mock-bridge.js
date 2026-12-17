@@ -14,6 +14,9 @@
   const snapshot = fixtures.snapshot ?? {};
 
   const callbacks = new Map();
+  // 事件名 → listen 注册的回调 id；配合 __MINA_MOCK__.fire 让渲染脚本
+  // 模拟后端向已挂载的页面推事件（如后台生成完成后的 chat://threads）。
+  const listeners = new Map();
   let callbackId = 1;
   let eventId = 1;
 
@@ -99,8 +102,13 @@
     // 资源目录页：18+ 标记全表；缩略图 asset 协议失败后回落到数据 URL。
     adult_flags: () => fixtures.adultFlags ?? {},
     image_data_url: (args) => fixtures.imageData?.[args.path] ?? null,
-    // 事件订阅：返回自增 id 即可；mock 里事件永远不会来。
-    "plugin:event|listen": () => eventId++,
+    // 事件订阅：记录事件名到回调的映射，供 __MINA_MOCK__.fire 使用。
+    "plugin:event|listen": (args) => {
+      if (args?.event && args?.handler !== undefined) {
+        listeners.set(args.event, args.handler);
+      }
+      return eventId++;
+    },
     "plugin:event|unlisten": () => null,
   };
 
@@ -127,7 +135,18 @@
     },
   };
 
-  window.__MINA_MOCK__ = { unknown: new Set(), commands: Object.keys(routes) };
+  window.__MINA_MOCK__ = {
+    unknown: new Set(),
+    commands: Object.keys(routes),
+    // 渲染脚本钩子：按 Tauri 事件的载荷形状（{ payload }）调用已注册的
+    // 监听回调；没有监听者时返回 false，便于断言区分「没订阅」与「订阅了」。
+    fire: (event, payload) => {
+      const handler = listeners.get(event);
+      if (handler === undefined) return false;
+      callbacks.get(handler)?.({ payload });
+      return true;
+    },
+  };
 
   // macOS 红绿灯（系统窗口装饰的替身）。
   const style = document.createElement("style");
