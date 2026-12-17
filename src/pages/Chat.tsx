@@ -11,6 +11,7 @@ import {
   useState,
   type ClipboardEvent,
   type CSSProperties,
+  type DragEvent,
   type KeyboardEvent,
   type RefObject,
 } from "react";
@@ -49,6 +50,7 @@ import {
 import i18n from "../i18n";
 import { api, errorMessage } from "../lib/api";
 import { resolvePersonaId } from "../lib/defaults";
+import { classifyDrop, takeAttachmentQuota } from "../lib/drop";
 import { copyText, duration, maskToolMarkup, stateLabel } from "../lib/format";
 import type {
   ChatMessage,
@@ -77,6 +79,17 @@ function readAsDataUrl(file: File): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error(i18n.t("chat.clipboardImageFailed")));
     reader.readAsDataURL(file);
   });
+}
+
+/// WKWebView 的 DOM `File` 只暴露 name/type/size，没有路径（路径收集只活在
+/// Tauri 原生拖放 handler 里，`dragDropEnabled: false` 时不参与），拖入的文件
+/// 一律走 data URL 落盘后再引用。
+
+/// 只高亮并接收真正能处理的拖放：文件与纯文本。纯 <img> 拖放（uri-list /
+/// html）直接忽略，避免把无意义的 asset 地址写进正文。
+function hasDroppablePayload(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer) return false;
+  return dataTransfer.types.includes("Files") || dataTransfer.types.includes("text/plain");
 }
 
 export function ChatPage() {
@@ -128,6 +141,14 @@ export function ChatPage() {
   // 历史面板是页内状态：切走页面不保留，回到对话页从收起开始。
   const [historyOpen, setHistoryOpen] = useState(false);
   const [images, setImages] = useState<string[]>([]);
+  // 异步 handler（drop → 落盘）要读最新提交的 images 而不是事件闭包里的值，
+  // 否则并发粘贴 / 拖放会算错配额；状态镜像进 ref。
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
+  // 拖放高亮：dragenter/dragleave 会按子元素逐个触发，用深度计数判断拖拽
+  // 是否真的离开了输入框。
+  const [dropActive, setDropActive] = useState(false);
+  const dropDepthRef = useRef(0);
   const [jumpVisible, setJumpVisible] = useState(false);
   const selectedRow = engine?.models.find((row) => row.id === model);
   // Drawing is an app-level capability: the text model decides when a picture
@@ -411,6 +432,42 @@ export function ChatPage() {
     }
   };
 
+  /// 给输入框附加图片：WKWebView 的 DOM File 没有路径，一律 data URL 落盘
+  /// （与剪贴板粘贴同路）；每次落盘产生新路径，不需要去重。配额读 ref 的最新
+  /// 值，截断用 toast 提示，setImages 的函数式更新做最终上限。
+  const attachImageFiles = async (files: File[]) => {
+    const { taken, truncated } = takeAttachmentQuota(
+      files,
+      imagesRef.current.length,
+      MAX_ATTACHMENTS,
+    );
+    if (!taken.length) {
+      toast("warning", t("chat.maxImages", { count: MAX_ATTACHMENTS }));
+      return;
+    }
+    if (truncated > 0) {
+      toast("warning", t("chat.maxImages", { count: MAX_ATTACHMENTS }));
+    }
+    try {
+      const saved: string[] = [];
+      for (const file of taken) {
+        const dataUrl = await readAsDataUrl(file);
+        saved.push(await api.savePastedImage(dataUrl));
+      }
+      if (!saved.length) return;
+      setImages((current) => {
+        const next = [...current];
+        for (const path of saved) {
+          if (next.length >= MAX_ATTACHMENTS) break;
+          next.push(path);
+        }
+        return next;
+      });
+    } catch (error) {
+      toast("error", errorMessage(error));
+    }
+  };
+
   /// 微信 / QQ 截图只把位图放在剪贴板里，没有文件路径。webview 能拿到
   /// File，落盘到支持目录后再走和「添加图片」相同的附件路径。
   const pasteImages = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -427,23 +484,7 @@ export function ChatPage() {
     // 正常粘贴，避免抢走用户真正想贴的内容。
     if (text && !looksLikeImageReference(text)) return;
     event.preventDefault();
-    const slots = MAX_ATTACHMENTS - images.length;
-    if (slots <= 0) {
-      toast("warning", t("chat.maxImages", { count: MAX_ATTACHMENTS }));
-      return;
-    }
-    try {
-      const saved: string[] = [];
-      for (const file of files.slice(0, slots)) {
-        const dataUrl = await readAsDataUrl(file);
-        saved.push(await api.savePastedImage(dataUrl));
-      }
-      if (saved.length) {
-        setImages((current) => [...current, ...saved].slice(0, MAX_ATTACHMENTS));
-      }
-    } catch (error) {
-      toast("error", errorMessage(error));
-    }
+    await attachImageFiles(files);
   };
 
   /// WebKit 对「只有位图」的剪贴板不派发 paste 事件，⌘V 看起来完全没反应。
@@ -461,6 +502,75 @@ export function ChatPage() {
       );
     } catch (error) {
       toast("error", errorMessage(error));
+    }
+  };
+
+  /// 把文字插进输入框的光标 / 选区处，光标移到插入文本之后。
+  /// 草稿从 store 取调用时的最新值：drop handler 在 await 落盘之后才调这里，
+  /// 闭包值会覆盖 await 期间用户继续输入的内容。
+  const insertDraftText = (text: string) => {
+    const area = textareaRef.current;
+    const current = useApp.getState().composerDraft;
+    const start = area?.selectionStart ?? current.length;
+    const end = area?.selectionEnd ?? start;
+    setDraft(current.slice(0, start) + text + current.slice(end));
+    area?.focus();
+    const caret = start + text.length;
+    // 等 React 把新值写回 textarea 之后再移光标，否则选区会被受控更新重置。
+    window.setTimeout(() => {
+      const current = textareaRef.current;
+      if (current) current.setSelectionRange(caret, caret);
+    }, 0);
+  };
+
+  const handleComposerDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDroppablePayload(event.dataTransfer)) return;
+    event.preventDefault();
+    dropDepthRef.current += 1;
+    setDropActive(true);
+  };
+
+  const handleComposerDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDroppablePayload(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleComposerDragLeave = () => {
+    dropDepthRef.current = Math.max(0, dropDepthRef.current - 1);
+    if (dropDepthRef.current === 0) setDropActive(false);
+  };
+
+  /// 落点优先级：图片 → 附件；其余文件 → 落盘后路径进正文；纯文本 → 插入光标处。
+  const handleComposerDrop = async (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    dropDepthRef.current = 0;
+    setDropActive(false);
+    const dataTransfer = event.dataTransfer;
+    if (!dataTransfer) return;
+    const { images: imageFiles, others: otherFiles, text } = classifyDrop(
+      Array.from(dataTransfer.files),
+      dataTransfer.getData("text/plain"),
+    );
+    if (imageFiles.length) await attachImageFiles(imageFiles);
+    if (otherFiles.length) {
+      try {
+        const saved: string[] = [];
+        for (const file of otherFiles) {
+          const dataUrl = await readAsDataUrl(file);
+          saved.push(await api.saveDroppedFile(file.name, dataUrl));
+        }
+        if (saved.length) insertDraftText(saved.join("\n"));
+      } catch (error) {
+        toast("error", errorMessage(error));
+      }
+    }
+    if (text) {
+      insertDraftText(text);
+      return;
+    }
+    if (!imageFiles.length && !otherFiles.length) {
+      toast("warning", t("chat.dropUnsupported"));
     }
   };
 
@@ -640,6 +750,11 @@ export function ChatPage() {
               onSend={() => void submit()}
               onStop={() => activeTurnId && void stop(activeTurnId)}
               onPaste={pasteImages}
+              dropActive={dropActive}
+              onDragEnter={handleComposerDragEnter}
+              onDragOver={handleComposerDragOver}
+              onDragLeave={handleComposerDragLeave}
+              onDrop={handleComposerDrop}
               streaming={streaming}
               sending={sending}
               engine={engine}
@@ -1697,6 +1812,11 @@ function Composer({
   onSend,
   onStop,
   onPaste,
+  dropActive,
+  onDragEnter,
+  onDragOver,
+  onDragLeave,
+  onDrop,
   streaming,
   sending,
   engine,
@@ -1738,6 +1858,11 @@ function Composer({
   onSend: () => void;
   onStop: () => void;
   onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
+  dropActive: boolean;
+  onDragEnter: (event: DragEvent<HTMLDivElement>) => void;
+  onDragOver: (event: DragEvent<HTMLDivElement>) => void;
+  onDragLeave: () => void;
+  onDrop: (event: DragEvent<HTMLDivElement>) => void;
   streaming: boolean;
   sending: boolean;
   engine: EngineView | null;
@@ -1803,8 +1928,22 @@ function Composer({
         if (target.closest("button, input, textarea, [role='slider'], [role='dialog']")) return;
         textareaRef.current?.focus();
       }}
-      className="composer-shell overflow-visible rounded-[16px]"
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      className={cx(
+        "composer-shell relative overflow-visible rounded-[16px]",
+        dropActive && "drop-active",
+      )}
     >
+      {dropActive ? (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <span className="animate-pop-in rounded-full border border-accent-line bg-accent-soft px-3 py-1 text-[12px] font-medium text-accent shadow-sm">
+            {t("chat.dropHint")}
+          </span>
+        </div>
+      ) : null}
       <Collapsible open={Boolean(showBanner)}>
         <div className="flex items-center gap-2 rounded-t-[16px] border-b border-line/60 bg-[color-mix(in_oklab,var(--ink)_2.8%,transparent)] px-4 py-1.5 text-[11.5px] text-ink2">
           {videoMode ? (

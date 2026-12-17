@@ -60,6 +60,8 @@ export default {
   videoPlaceholder: "Describe the video you want…",
   voicePlaceholder: "What should she answer by voice?",
   addImages: "Add images",
+  dropHint: "Drop to attach images or text",
+  dropUnsupported: "Couldn't recognize what was dropped",
   toChatMode: "Switch to chat mode",
   toVideoMode: "Switch to video mode (generates only the next clip)",
   video: "Video",

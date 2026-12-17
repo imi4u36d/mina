@@ -21,6 +21,7 @@
         "center": true,
         "resizable": true,
         "acceptFirstMouse": false,
+        "dragDropEnabled": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "trafficLightPosition": {
