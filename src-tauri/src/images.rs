@@ -191,7 +191,7 @@ pub fn tool_definition(models: &[ModelRow], default: Option<&str>) -> Option<Val
                     },
                     "size": {
                         "type": "string",
-                        "description": "画布尺寸，如 1024x1024；整组共用。不确定就省略。"
+                        "description": "画布尺寸（宽x高，如 1024x1024）；整组共用。画布比例只由本参数决定——prompt 里写 wide landscape 不会改变画布，需要宽幅/竖幅时显式传对应尺寸。不确定就省略，默认 1024x1024 正方形。"
                     },
                     "seed": {
                         "type": "integer",
@@ -253,6 +253,8 @@ pub fn guidance(models: &[ModelRow], native: bool) -> String {
         "生图由本机独立的图像引擎完成，不会打断你正在使用的对话模型；第一次调用会加载图像模型，需要更久一些。"
             .to_string(),
         "画一组系列图时，把每一幕写成一条 prompt 一次调用完，整组共用同一随机种子（也可显式传 seed）；生成需要几十秒，画完图片会自动附在你的回复里，不要重复调用。"
+            .to_string(),
+        "画布比例只由 size 参数决定（省略默认 1024x1024 正方形）；prompt 里写「wide landscape」不会改变画布——需要宽幅时显式传 size，或把构图对齐正方形。"
             .to_string(),
     ];
     if !native {
@@ -319,7 +321,7 @@ pub async fn run_tool(
 ) -> Result<GeneratedImage, String> {
     let prompts = parse_prompts(args);
     if prompts.is_empty() {
-        return Err("generate_images 需要 prompts".into());
+        return Err(missing_prompts_error(args));
     }
     let allowance = allowance.min(MAX_IMAGES_PER_CALL);
     if allowance == 0 {
@@ -499,6 +501,9 @@ pub async fn run_tool(
     if used_reference {
         note_parts.push("参考形象".into());
     }
+    if let Some(clash) = wide_prompt_square_canvas(&prompts, &size) {
+        note_parts.push(clash);
+    }
     let mut note = note_parts.join(" · ");
     if let Some(failure) = failure {
         note.push_str(&format!("（{} 张失败：{failure}）", total - paths.len()));
@@ -533,6 +538,76 @@ fn parse_prompts(args: &Value) -> Vec<String> {
     };
     prompts.truncate(MAX_IMAGES_PER_CALL);
     prompts
+}
+
+fn value_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "布尔值",
+        Value::Number(_) => "数字",
+        Value::String(_) => "字符串",
+        Value::Array(_) => "数组",
+        Value::Object(_) => "对象",
+    }
+}
+
+/// Explains a missing `prompts` argument by reporting what actually arrived,
+/// so a doubly-nested `arguments` shell is distinguishable from a call that
+/// genuinely omits the parameter.
+fn missing_prompts_error(args: &Value) -> String {
+    let detail = match args {
+        Value::Object(map) if !map.is_empty() => {
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort();
+            format!("本次 arguments 顶层字段：[{}]。", keys.join("、"))
+        }
+        Value::Object(_) => "本次 arguments 是空对象。".to_string(),
+        Value::Null => "本次 arguments 是 null。".to_string(),
+        other => format!("本次 arguments 不是对象而是{}。", value_kind(other)),
+    };
+    let shell = match args.get("arguments") {
+        Some(inner) if inner.is_object() || inner.is_array() => {
+            "检测到 arguments 里又套了一层 arguments：请去掉外壳，把内层对象直接作为 arguments。"
+        }
+        _ => "",
+    };
+    format!("generate_images 需要 prompts（非空字符串数组）或 prompt（字符串）。{detail}{shell}")
+}
+
+const WIDE_COMPOSITION_HINTS: &[&str] = &[
+    "wide landscape",
+    "ultra-wide",
+    "ultrawide",
+    "widescreen",
+    "panorama",
+    "panoramic",
+    "16:9",
+    "21:9",
+    "宽幅",
+    "宽画幅",
+    "横构图",
+    "横向构图",
+];
+
+/// A wide-composition prompt on a square canvas is a silent mismatch: the
+/// canvas ratio comes from `size` only. Flag it in the result note so the
+/// caller can retry with an explicit size instead of trusting the wording.
+fn wide_prompt_square_canvas(prompts: &[String], size: &str) -> Option<String> {
+    let (width, height) = size.split_once('x')?;
+    if width != height {
+        return None;
+    }
+    let hit = prompts.iter().any(|prompt| {
+        let lowered = prompt.to_lowercase();
+        WIDE_COMPOSITION_HINTS
+            .iter()
+            .any(|hint| lowered.contains(hint))
+    });
+    hit.then(|| {
+        format!(
+            "prompt 写了宽幅/横向构图，但画布是正方形 {size}；画布比例只由 size 参数决定，需要宽幅请显式传 size"
+        )
+    })
 }
 
 fn sanitize_size(value: Option<&str>) -> String {
@@ -1247,6 +1322,33 @@ mod tests {
             parse_reference_mode(&json!({"referenceMode": "variation"})),
             ReferenceMode::Variation
         );
+    }
+
+    #[test]
+    fn missing_prompts_error_reports_what_actually_arrived() {
+        let nested = json!({"arguments": {"prompts": ["x"]}});
+        let error = missing_prompts_error(&nested);
+        assert!(error.contains("arguments"));
+        assert!(error.contains("去掉外壳"));
+
+        let empty = json!({});
+        assert!(missing_prompts_error(&empty).contains("空对象"));
+
+        let wrong = json!({"foo": 1, "bar": "x"});
+        let error = missing_prompts_error(&wrong);
+        assert!(error.contains("foo"));
+        assert!(error.contains("bar"));
+    }
+
+    #[test]
+    fn wide_prompt_on_square_canvas_is_flagged() {
+        let wide = vec!["wide landscape of two figures".to_string()];
+        assert!(wide_prompt_square_canvas(&wide, "1024x1024").is_some());
+        assert!(wide_prompt_square_canvas(&wide, "1216x832").is_none());
+        let plain = vec!["square composition, soft daylight".to_string()];
+        assert!(wide_prompt_square_canvas(&plain, "1024x1024").is_none());
+        let cjk = vec!["宽幅构图，两人同框".to_string()];
+        assert!(wide_prompt_square_canvas(&cjk, "1024x1024").is_some());
     }
 
     #[test]

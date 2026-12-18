@@ -395,6 +395,27 @@ fn truncate_chars(text: &str, max: usize) -> String {
     text.trim().chars().take(max).collect()
 }
 
+/// Rejects oversized identity text at write time instead of silently cutting
+/// it in `normalize`: a truncated appearance anchor permanently loses the
+/// tail of every reference prompt downstream. `normalize`'s truncation stays
+/// as a load-time safety net for legacy data only.
+fn reject_oversized(field: &str, text: &str, max: usize) -> Result<(), String> {
+    let count = text.trim().chars().count();
+    if count <= max {
+        return Ok(());
+    }
+    let hint = if matches!(field, "appearance" | "body" | "style") {
+        format!(
+            "；需要保留完整细节时，请把英文生图锚点写入 imagePrompt（上限 {MAX_IMAGE_PROMPT_CHARS} 字符）"
+        )
+    } else {
+        String::new()
+    };
+    Err(format!(
+        "identity 字段 {field} 共 {count} 字符，超过上限 {max}，请精简后重试{hint}。"
+    ))
+}
+
 fn normalize_icon(icon: &str) -> String {
     let trimmed = icon.trim();
     if VALID_ICONS.contains(&trimmed) {
@@ -1077,11 +1098,11 @@ fn identity_schema_properties() -> Value {
         "description": "可选：角色的自我档案与外貌设定（用于自我认知与画图一致性）",
         "properties": {
             "name": {"type": "string", "description": "角色自己的名字/称呼（最多 32 字）"},
-            "genderAge": {"type": "string", "description": "性别与年龄，如「22岁女生」"},
-            "body": {"type": "string", "description": "身高、体型、身材比例描述"},
-            "appearance": {"type": "string", "description": "长相、五官、肤色、发型、瞳色等特征"},
-            "style": {"type": "string", "description": "日常穿搭风格、气质与常见场景"},
-            "imagePrompt": {"type": "string", "description": "固定英文/详细外貌生图锚点（含年龄/身材/五官/发型）"},
+            "genderAge": {"type": "string", "description": "性别与年龄，如「22岁女生」（最多 48 字）"},
+            "body": {"type": "string", "description": "身高、体型、身材比例描述（最多 240 字）"},
+            "appearance": {"type": "string", "description": "长相、五官、肤色、发型、瞳色等特征（最多 500 字；超限会明确报错，不会静默截断）"},
+            "style": {"type": "string", "description": "日常穿搭风格、气质与常见场景（最多 300 字）"},
+            "imagePrompt": {"type": "string", "description": "固定英文/详细外貌生图锚点（含年龄/身材/五官/发型；最多 1200 字）"},
             "imageSeed": {"type": ["integer", "null"], "description": "固定画图随机种子"},
             "imageModel": {"type": ["string", "null"], "description": "锁定的图像模型 id"}
         }
@@ -1118,12 +1139,12 @@ pub fn identity_tool_definitions() -> Vec<Value> {
                             "type": "string",
                             "description": "可选：目标身份 id 或名称；省略则更新当前对话正在使用的角色（未绑定时使用默认身份）"
                         },
-                        "name": {"type": "string", "description": "名字/称呼"},
-                        "genderAge": {"type": "string", "description": "性别与年龄"},
-                        "body": {"type": "string", "description": "身高与身材描述"},
-                        "appearance": {"type": "string", "description": "长相与外貌特征"},
-                        "style": {"type": "string", "description": "穿搭与风格"},
-                        "imagePrompt": {"type": "string", "description": "固定外貌生图提示词锚点"},
+                        "name": {"type": "string", "description": "名字/称呼（最多 32 字）"},
+                        "genderAge": {"type": "string", "description": "性别与年龄（最多 48 字）"},
+                        "body": {"type": "string", "description": "身高与身材描述（最多 240 字）"},
+                        "appearance": {"type": "string", "description": "长相与外貌特征（最多 500 字；超限报错，不截断）"},
+                        "style": {"type": "string", "description": "穿搭与风格（最多 300 字）"},
+                        "imagePrompt": {"type": "string", "description": "固定外貌生图提示词锚点（最多 1200 字）"},
                         "imageSeed": {"type": ["integer", "null"], "description": "固定画图种子（正整数；传 null 可清除）"},
                         "imageModel": {"type": ["string", "null"], "description": "锁定的图像模型 id（传 null 可清除）"},
                         "addReferenceImage": {"type": "string", "description": "将一张生成图或本轮附件图复制存档为形象照证据；传 latest 表示本轮最后一张附件"},
@@ -1145,6 +1166,7 @@ pub fn identity_guidance(native: bool) -> String {
     let mut lines = vec![
         "自我档案管理能力（identity.get / identity.update）：".to_string(),
         "- 你拥有持久化保存的名字、身材、长相、固定画图 seed 与形象照证据。被问到自我信息时直接按【你的自我档案】回答；用户要调整你的名字/外貌/身材，或要把刚生成的某张照片与 seed 固定为你的形象照时，调用 identity.update。".to_string(),
+        "- 同一轮里的工具调用按你发出的顺序串行执行；identity.update 的返回值就是写入后的最新档案回显，可直接据它确认写入结果。若仍要回读验证，务必先 identity.update、再 identity.get——顺序反了会读到旧值。".to_string(),
     ];
     if !native {
         lines.push(
@@ -1245,7 +1267,7 @@ pub fn tool_definitions() -> Vec<Value> {
                             "description": "要修改的身份 id 或名称"
                         },
                         "name": {"type": "string", "description": "新名称"},
-                        "tagline": {"type": "string", "description": "新简介"},
+                        "tagline": {"type": "string", "description": "新简介（一句话，最多 80 字；persona.list 显示的「简介」就是它，留空显示「无」）"},
                         "icon": {
                             "type": "string",
                             "enum": ["chat", "heart", "bolt", "terminal", "book", "spark", "persona"]
@@ -1404,45 +1426,65 @@ fn patch_identity_from_value(
     allowed_extra: &[String],
 ) -> Result<SelfIdentity, String> {
     let mut next = base.clone();
+    // Oversized text is rejected at write time instead of being silently cut
+    // by `normalize` further down; see `reject_oversized`.
     if let Some(val) = args.get("name") {
         match val {
             Value::Null => next.name.clear(),
-            Value::String(text) => next.name = text.clone(),
+            Value::String(text) => {
+                reject_oversized("name", text, MAX_NAME_CHARS)?;
+                next.name = text.clone();
+            }
             _ => {}
         }
     }
     if let Some(val) = args.get("genderAge") {
         match val {
             Value::Null => next.gender_age.clear(),
-            Value::String(text) => next.gender_age = text.clone(),
+            Value::String(text) => {
+                reject_oversized("genderAge", text, MAX_GENDER_AGE_CHARS)?;
+                next.gender_age = text.clone();
+            }
             _ => {}
         }
     }
     if let Some(val) = args.get("body") {
         match val {
             Value::Null => next.body.clear(),
-            Value::String(text) => next.body = text.clone(),
+            Value::String(text) => {
+                reject_oversized("body", text, MAX_BODY_CHARS)?;
+                next.body = text.clone();
+            }
             _ => {}
         }
     }
     if let Some(val) = args.get("appearance") {
         match val {
             Value::Null => next.appearance.clear(),
-            Value::String(text) => next.appearance = text.clone(),
+            Value::String(text) => {
+                reject_oversized("appearance", text, MAX_APPEARANCE_CHARS)?;
+                next.appearance = text.clone();
+            }
             _ => {}
         }
     }
     if let Some(val) = args.get("style") {
         match val {
             Value::Null => next.style.clear(),
-            Value::String(text) => next.style = text.clone(),
+            Value::String(text) => {
+                reject_oversized("style", text, MAX_STYLE_CHARS)?;
+                next.style = text.clone();
+            }
             _ => {}
         }
     }
     if let Some(val) = args.get("imagePrompt") {
         match val {
             Value::Null => next.image_prompt.clear(),
-            Value::String(text) => next.image_prompt = text.clone(),
+            Value::String(text) => {
+                reject_oversized("imagePrompt", text, MAX_IMAGE_PROMPT_CHARS)?;
+                next.image_prompt = text.clone();
+            }
             _ => {}
         }
     }
@@ -1561,7 +1603,7 @@ fn format_identity_summary(identity: &SelfIdentity, label: &str) -> String {
     lines.join("\n")
 }
 
-fn merge_update_draft(existing: &Persona, args: &Value) -> PersonaDraft {
+fn merge_update_draft(existing: &Persona, args: &Value) -> Result<PersonaDraft, String> {
     let clear_sampling = args
         .get("clearSamplingOverrides")
         .and_then(Value::as_bool)
@@ -1578,10 +1620,15 @@ fn merge_update_draft(existing: &Persona, args: &Value) -> PersonaDraft {
         Some(Value::String(text)) if !text.trim().is_empty() => text.clone(),
         _ => existing.system_prompt.clone(),
     };
-    let identity = args
-        .get("identity")
-        .filter(|value| value.is_object())
-        .and_then(|obj| patch_identity_from_value(&existing.identity, obj, None, &[]).ok());
+    let identity = match args.get("identity").filter(|value| value.is_object()) {
+        Some(obj) => Some(patch_identity_from_value(
+            &existing.identity,
+            obj,
+            None,
+            &[],
+        )?),
+        None => None,
+    };
 
     let (thinking_mode, reasoning_effort) = match args.get("thinkingMode") {
         Some(Value::Null) => (None, None),
@@ -1607,7 +1654,7 @@ fn merge_update_draft(existing: &Persona, args: &Value) -> PersonaDraft {
         }
     };
 
-    if clear_sampling {
+    let draft = if clear_sampling {
         PersonaDraft {
             name,
             tagline,
@@ -1643,7 +1690,8 @@ fn merge_update_draft(existing: &Persona, args: &Value) -> PersonaDraft {
             reasoning_effort,
             identity,
         }
-    }
+    };
+    Ok(draft)
 }
 
 fn format_persona_summary(
@@ -1838,6 +1886,17 @@ pub fn execute_tool(state: &Arc<AppState>, thread_id: &str, call: &ToolCall) -> 
             let Some(system_prompt) = non_empty_str_field(&args, "systemPrompt") else {
                 return "创建失败：缺少身份提示词 systemPrompt。".into();
             };
+            let identity = match args.get("identity").filter(|value| value.is_object()) {
+                None => None,
+                Some(obj) => {
+                    let patched =
+                        patch_identity_from_value(&SelfIdentity::default(), obj, None, &[]);
+                    match patched {
+                        Ok(value) => Some(value),
+                        Err(error) => return format!("创建身份失败：{error}"),
+                    }
+                }
+            };
             let draft = PersonaDraft {
                 name,
                 tagline: str_field(&args, "tagline").unwrap_or_default(),
@@ -1853,12 +1912,7 @@ pub fn execute_tool(state: &Arc<AppState>, thread_id: &str, call: &ToolCall) -> 
                     .as_deref()
                     .and_then(parse_thinking_choice),
                 reasoning_effort: non_empty_str_field(&args, "reasoningEffort"),
-                identity: args
-                    .get("identity")
-                    .filter(|value| value.is_object())
-                    .and_then(|obj| {
-                        patch_identity_from_value(&SelfIdentity::default(), obj, None, &[]).ok()
-                    }),
+                identity,
             };
             match state.personas.create(draft) {
                 Ok(created) => {
@@ -1907,7 +1961,10 @@ pub fn execute_tool(state: &Arc<AppState>, thread_id: &str, call: &ToolCall) -> 
             let Some(existing) = state.personas.find_by_id_or_name(&query) else {
                 return format!("修改失败：未找到身份「{query}」，请先调用 persona.list 确认。");
             };
-            let draft = merge_update_draft(&existing, &args);
+            let draft = match merge_update_draft(&existing, &args) {
+                Ok(draft) => draft,
+                Err(error) => return format!("修改身份失败：{error}"),
+            };
             match state.personas.update(&existing.id, draft) {
                 Ok(updated) => {
                     emit_personas_changed(state);
@@ -2447,7 +2504,7 @@ mod tests {
         };
 
         // Partial update keeps all omitted fields intact.
-        let partial = merge_update_draft(&existing, &json!({"name": "新名"}));
+        let partial = merge_update_draft(&existing, &json!({"name": "新名"})).unwrap();
         assert_eq!(partial.name, "新名");
         assert_eq!(partial.system_prompt, "原提示词");
         assert_eq!(partial.temperature, Some(1.0));
@@ -2458,7 +2515,8 @@ mod tests {
         let cleared_one = merge_update_draft(
             &existing,
             &json!({"temperature": null, "thinkingMode": "inherit"}),
-        );
+        )
+        .unwrap();
         assert_eq!(cleared_one.temperature, None);
         assert_eq!(cleared_one.min_p, Some(0.06));
         assert_eq!(cleared_one.thinking_mode, None);
@@ -2467,7 +2525,8 @@ mod tests {
         let cleared_all = merge_update_draft(
             &existing,
             &json!({"clearSamplingOverrides": true, "thinkingMode": "on", "reasoningEffort": "high"}),
-        );
+        )
+        .unwrap();
         assert_eq!(cleared_all.temperature, None);
         assert_eq!(cleared_all.top_p, None);
         assert_eq!(cleared_all.top_k, None);
@@ -2476,6 +2535,13 @@ mod tests {
         assert_eq!(cleared_all.repetition_penalty, None);
         assert_eq!(cleared_all.thinking_mode.as_deref(), Some("on"));
         assert_eq!(cleared_all.reasoning_effort.as_deref(), Some("high"));
+
+        // An oversized identity field is rejected instead of silently dropped.
+        let oversized = merge_update_draft(
+            &existing,
+            &json!({"identity": {"appearance": "a".repeat(620)}}),
+        );
+        assert!(oversized.is_err());
     }
 
     #[test]
@@ -2746,6 +2812,66 @@ mod tests {
     }
 
     #[test]
+    fn patch_identity_rejects_oversized_fields_instead_of_truncating() {
+        let paths = temp_paths();
+        std::fs::create_dir_all(&paths.support).unwrap();
+
+        let long: String = "a".repeat(620);
+        let error = patch_identity_from_value(
+            &SelfIdentity::default(),
+            &json!({"appearance": long}),
+            None,
+            &[],
+        )
+        .unwrap_err();
+        assert!(error.contains("appearance"));
+        assert!(error.contains("620"));
+        assert!(error.contains("500"));
+        assert!(error.contains("imagePrompt"));
+
+        let error = patch_identity_from_value(
+            &SelfIdentity::default(),
+            &json!({"name": "名".repeat(33)}),
+            None,
+            &[],
+        )
+        .unwrap_err();
+        assert!(error.contains("name"));
+        assert!(error.contains("32"));
+
+        // An in-limit anchor survives the round trip character for character.
+        let anchor: String = (0..460)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
+        let next = patch_identity_from_value(
+            &SelfIdentity::default(),
+            &json!({"appearance": anchor.clone()}),
+            None,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(next.appearance, anchor);
+        let _ = std::fs::remove_dir_all(paths.home);
+    }
+
+    #[test]
+    fn identity_read_after_write_sees_the_new_value() {
+        let paths = temp_paths();
+        let store = PersonaStore::load(&paths);
+        store
+            .update_identity(DEFAULT_PERSONA_ID, |identity| {
+                identity.appearance = "新外貌锚点".into();
+                Ok(())
+            })
+            .unwrap();
+        let read_back = store
+            .find_by_id_or_name(DEFAULT_PERSONA_ID)
+            .expect("builtin persona is loadable");
+        assert_eq!(read_back.identity.appearance, "新外貌锚点");
+        let _ = std::fs::remove_dir_all(paths.home);
+    }
+
+    #[test]
     fn identity_tools_definitions_and_guidance() {
         let defs = identity_tool_definitions();
         let names: Vec<&str> = defs
@@ -2759,6 +2885,7 @@ mod tests {
 
         let native_guide = identity_guidance(true);
         assert!(native_guide.contains("identity.update"));
+        assert!(native_guide.contains("串行执行"));
         assert!(!native_guide.contains("```tool"));
 
         let text_guide = identity_guidance(false);
