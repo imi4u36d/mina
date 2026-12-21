@@ -266,6 +266,8 @@ export const api = {
     }),
   setChatVoice: (threadId: string, enabled: boolean) =>
     call<ChatSnapshot>("set_chat_voice", { threadId, enabled }),
+  setChatAgent: (threadId: string, agent: "mina" | "omp") =>
+    call<ChatSnapshot>("set_chat_agent", { threadId, agent }),
   clearChat: () => call<ChatSnapshot>("clear_chat"),
   sendMessage: (args: {
     engine: string;
@@ -289,6 +291,22 @@ export const api = {
     workspaceId?: string | null;
   }) => call<SendReceipt>("generate_video", args),
   stopMessage: (turnId: string) => call<boolean>("stop_message", { turnId }),
+
+  // omp coding-agent sessions over ACP.
+  acpSend: (workspaceId: string, text: string) =>
+    call<SendReceipt>("acp_send", { workspaceId, text }),
+  acpCancel: (threadId: string) => call<void>("acp_cancel", { threadId }),
+  acpStop: (threadId: string) => call<void>("acp_stop", { threadId }),
+  acpRespondPermission: (
+    threadId: string,
+    requestId: number,
+    optionId: string | null,
+  ) =>
+    call<void>("acp_respond_permission", {
+      threadId,
+      requestId,
+      optionId,
+    }),
 
   logs: (limit?: number) => call<LogLine[]>("logs", { limit: limit ?? 400 }),
   clearLogs: (source?: string | null) =>

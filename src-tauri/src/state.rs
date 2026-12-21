@@ -98,6 +98,8 @@ pub struct AppState {
     /// Process-level lock for omp install / check / update: one writer at a
     /// time against the omp binary, independent of which page is mounted.
     pub omp_op: tokio::sync::Mutex<()>,
+    /// 每个会话一个常驻 `omp acp` 子进程，见 `acp.rs`。
+    pub acp: crate::acp::AcpManager,
     pub downloads: Arc<DownloadManager>,
     pub packs_installer: Arc<crate::packs::PackInstaller>,
     pub providers: crate::providers::ProviderStore,
@@ -154,6 +156,7 @@ impl AppState {
             }),
             gateway_cancel: parking_lot::Mutex::new(None),
             omp_op: tokio::sync::Mutex::new(()),
+            acp: crate::acp::AcpManager::new(),
             downloads,
             packs_installer: Arc::new(crate::packs::PackInstaller::new()),
             providers,

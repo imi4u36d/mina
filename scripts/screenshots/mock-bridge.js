@@ -66,6 +66,21 @@
       busy: false,
       note: null,
     }),
+    // omp ACP 会话命令：与其余写操作一致，截图里一律落空。
+    acp_send: (args) => ({
+      threadId: "thread-omp",
+      turnId: "turn-omp-1",
+      workspaceId: args.workspaceId ?? null,
+      personaId: null,
+      user: null,
+      assistant: null,
+    }),
+    set_chat_agent: () => JSON.parse(JSON.stringify(snapshot.chat)),
+    move_chat: () => JSON.parse(JSON.stringify(snapshot.chat)),
+    acp_cancel: () => null,
+    acp_stop: () => null,
+    acp_respond_permission: () => null,
+    choose_workspace: () => null,
     pack_index: () => ({
       engines: {},
       installed: {},

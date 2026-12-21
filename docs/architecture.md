@@ -141,6 +141,11 @@ MINA 不识别任何本机引擎端口，也不会探测进程、拉起 mimi、�
   二进制；探测只运行 `--version`；更新委托给 `omp update`，不做后台自动更新；命令输出
   截断到 64 KB。安装、检查更新与更新经 `AppState.omp_op` 应用级互斥，切换页面重建组件
   后仍生效；子进程退出后管道最多再宽限 2 秒即中止读取并保留已收集尾部。
+- **ACP 桥（`acp.rs`）。** MINA 作为 ACP client 把 `omp acp` 作为子进程拉起，stdio 上跑
+  换行分隔的 JSON-RPC 2.0；每个会话一个 omp session，cwd 取会话的工作目录；client 不广
+  告 fs/terminal 能力（agent 自行读写文件与跑命令）。`session/update` 映射到既有 `chat://`
+  事件通道复用对话渲染；权限请求经 `acp://permission` 推给前端模态框应答；取消发
+  `session/cancel`。会话只存内存，应用重启后开新 session。
 
 ## 构建与验证
 

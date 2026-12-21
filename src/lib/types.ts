@@ -587,7 +587,24 @@ export interface ChatThread {
   workspaceId: string | null;
   personaId: string | null;
   voiceReplies: boolean;
+  /// 会话使用的对话引擎："mina" 走模型提供商；"omp" 通过 ACP 驱动 omp 编码 agent。
+  agent?: "mina" | "omp";
   messages: ChatMessage[];
+}
+
+/// omp 权限请求里的一个可选操作（allow_once / allow_always / reject_once / reject_always）。
+export interface AcpPermissionOption {
+  optionId: string;
+  name: string;
+  kind?: string;
+}
+
+/// omp ACP 会话在工具调用前发来的权限请求（acp://permission）。
+export interface AcpPermissionRequest {
+  threadId: string;
+  requestId: number;
+  title: string;
+  options: AcpPermissionOption[];
 }
 
 /// 成人内容标记表条目：生成产物路径 → 打标时间（epoch 秒）。

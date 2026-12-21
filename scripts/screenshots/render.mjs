@@ -134,6 +134,41 @@ const SHOTS = [
       }
     },
   },
+  {
+    name: "omp-chat",
+    page: "chat",
+    theme: "light",
+    fixtures: { ompChat: true },
+    // omp 模式 composer：引擎切换与「取消本轮/工作目录」控件必须渲染。
+    assert: async (page) => {
+      if ((await page.getByText("omp 编码").count()) === 0) {
+        throw new Error("omp 引擎切换未渲染");
+      }
+    },
+  },
+  {
+    name: "omp-permission",
+    page: "chat",
+    theme: "light",
+    fixtures: { ompChat: true },
+    // 模拟后端推来权限请求：模态框必须出现并列出选项。
+    assert: async (page) => {
+      const fired = await page.evaluate(() =>
+        window.__MINA_MOCK__.fire("acp://permission", {
+          threadId: "thread-omp",
+          requestId: 7,
+          title: "运行 shell 命令",
+          options: [
+            { optionId: "allow_once", name: "允许一次" },
+            { optionId: "allow_always", name: "始终允许" },
+            { optionId: "reject_once", name: "拒绝" },
+          ],
+        }),
+      );
+      if (!fired) throw new Error("fire acp://permission 失败");
+      await page.getByText("omp 请求权限").waitFor({ timeout: 3000 });
+    },
+  },
   { name: "chat-dark", page: "chat", theme: "dark" },
   { name: "settings-dark", page: "settings", theme: "dark" },
 ];
@@ -204,7 +239,12 @@ async function main() {
     });
     const page = await context.newPage();
     page.on("pageerror", (error) => problems.push(`${shot.name}: pageerror ${error.message}`));
-    const fixtures = buildFixtures({ theme: shot.theme, page: shot.page, version });
+    const fixtures = buildFixtures({
+      theme: shot.theme,
+      page: shot.page,
+      version,
+      ...shot.fixtures,
+    });
     await page.addInitScript({
       content: `window.__MINA_FIXTURES__ = ${JSON.stringify(fixtures)};\n${bridgeSource}`,
     });

@@ -1,0 +1,2053 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 wangzhuo
+
+//! ACP client for running `omp acp` as a per-conversation coding agent.
+//!
+//! MINA speaks newline-delimited JSON-RPC 2.0 over the child's stdio. Each
+//! conversation owns at most one long-lived omp session so the agent keeps its
+//! context across turns; the frontend only sees the existing `chat://*` event
+//! channel plus `acp://permission` for tool approvals.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use crate::chat::{ChatMessage, SendReceipt, ToolCall, ToolResult};
+use crate::logs::now_seconds;
+
+/// Bound on session handshake: a broken binary must fail the command instead
+/// of leaving the settings/chat UI waiting forever.
+const SESSION_INIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Event/command host injected into the manager. Tests use an in-memory
+/// collector so none of the protocol logic needs a Tauri app handle.
+pub trait AcpEmitter: Send + Sync + 'static {
+    fn emit(&self, event: &str, payload: Value);
+    fn log(&self, _level: &str, _text: &str) {}
+    fn append_turn(&self, _thread_id: &str, _user: &ChatMessage, _assistant: &ChatMessage) {}
+    fn persist_message(&self, _thread_id: &str, _message: &ChatMessage) {}
+}
+
+impl AcpEmitter for crate::state::AppState {
+    fn emit(&self, event: &str, payload: Value) {
+        crate::state::AppState::emit(self, event, payload);
+    }
+
+    fn log(&self, level: &str, text: &str) {
+        self.log_line("omp", level, text);
+    }
+
+    fn append_turn(&self, thread_id: &str, user: &ChatMessage, assistant: &ChatMessage) {
+        self.chat.append(thread_id, user.clone());
+        self.chat.append(thread_id, assistant.clone());
+    }
+
+    fn persist_message(&self, thread_id: &str, message: &ChatMessage) {
+        self.chat.replace(thread_id, message.clone());
+    }
+}
+
+/// Everything the manager needs to start one prompt turn.
+pub struct PromptRequest {
+    pub thread_id: String,
+    pub workspace_id: Option<String>,
+    pub persona_id: Option<String>,
+    pub title: Option<String>,
+    pub text: String,
+    pub cwd: PathBuf,
+    pub home: PathBuf,
+}
+
+/// One pure translation step from an ACP `session/update` payload to what the
+/// existing chat event channel understands. Kept free of app handles so the
+/// mapping is covered by plain unit tests.
+#[derive(Debug, PartialEq)]
+enum ChatOut {
+    Delta {
+        content: String,
+        reasoning: String,
+    },
+    Tool {
+        call_id: String,
+        name: String,
+        arguments: String,
+        status: String,
+        result: Option<String>,
+    },
+    Done {
+        stop_reason: String,
+        usage: Option<Value>,
+    },
+    Ignore,
+}
+
+/// Translation of one `params.update` object from `session/update`.
+fn translate_update(update: &Value) -> Vec<ChatOut> {
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    match kind {
+        "agent_message_chunk" => {
+            let content = update
+                .get("content")
+                .and_then(content_text)
+                .unwrap_or_default();
+            vec![ChatOut::Delta {
+                content,
+                reasoning: String::new(),
+            }]
+        }
+        "agent_thought_chunk" => {
+            let reasoning = update
+                .get("content")
+                .and_then(content_text)
+                .unwrap_or_default();
+            vec![ChatOut::Delta {
+                content: String::new(),
+                reasoning,
+            }]
+        }
+        "tool_call" => {
+            let title = update
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty());
+            let kind = update
+                .get("kind")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty());
+            let name = title.or(kind).unwrap_or("tool").to_string();
+            let call_id = update
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            vec![ChatOut::Tool {
+                call_id,
+                name,
+                arguments: String::new(),
+                status: "running".into(),
+                result: None,
+            }]
+        }
+        "tool_call_update" => {
+            let call_id = update
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let result = update.get("content").and_then(content_text);
+            let status = map_tool_status(update.get("status").and_then(Value::as_str));
+            vec![ChatOut::Tool {
+                call_id,
+                name: String::new(),
+                arguments: String::new(),
+                status: status.into(),
+                result,
+            }]
+        }
+        // usage_update / available_commands_update / session_info_update / plan
+        // and unknown future kinds do not change the chat transcript in v1.
+        _ => vec![ChatOut::Ignore],
+    }
+}
+
+fn map_tool_status(status: Option<&str>) -> &'static str {
+    match status {
+        Some("in_progress" | "pending" | "running") => "running",
+        _ => "done",
+    }
+}
+
+/// Extracts human-readable text from ACP content: a bare string, a `{text}`
+/// chunk, or an array of content blocks (tool result content nests the block
+/// under `content`).
+fn content_text(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => {
+            let mut joined = String::new();
+            let mut found = false;
+            for item in items {
+                if let Some(text) = content_text(item) {
+                    joined.push_str(&text);
+                    found = true;
+                }
+            }
+            found.then_some(joined)
+        }
+        Value::Object(map) => {
+            if let Some(text) = map.get("text").and_then(Value::as_str) {
+                return Some(text.to_string());
+            }
+            map.get("content").and_then(content_text)
+        }
+        _ => None,
+    }
+}
+
+struct ActiveTurn {
+    turn_id: String,
+    assistant: ChatMessage,
+    content: String,
+    reasoning: String,
+    tool_calls: Vec<ToolCall>,
+    tool_results: Vec<ToolResult>,
+    started_at: f64,
+    first_token_at: Option<f64>,
+}
+
+impl ActiveTurn {
+    fn new(assistant: ChatMessage) -> Self {
+        Self {
+            turn_id: assistant.id.clone(),
+            assistant,
+            content: String::new(),
+            reasoning: String::new(),
+            tool_calls: Vec::new(),
+            tool_results: Vec::new(),
+            started_at: now_seconds(),
+            first_token_at: None,
+        }
+    }
+
+    fn elapsed(&self) -> f64 {
+        (now_seconds() - self.started_at).max(0.0)
+    }
+
+    fn finished_base(&self) -> ChatMessage {
+        let mut message = self.assistant.clone();
+        message.content = self.content.clone();
+        message.reasoning = if self.reasoning.is_empty() {
+            None
+        } else {
+            Some(self.reasoning.clone())
+        };
+        message.tool_calls = self.tool_calls.clone();
+        message.tool_results = self.tool_results.clone();
+        message.streaming = false;
+        message.seconds = Some(self.elapsed());
+        message
+    }
+
+    fn finalize_done(self, stop_reason: &str, usage: Option<&Value>) -> ChatMessage {
+        let seconds = self.elapsed();
+        let first_token_seconds = self
+            .first_token_at
+            .map(|at| (at - self.started_at).max(0.0));
+        let tokens = parse_usage(usage);
+        let mut message = self.finished_base();
+        message.prompt_tokens = tokens.prompt_tokens;
+        message.completion_tokens = tokens.completion_tokens;
+        message.reasoning_tokens = tokens.reasoning_tokens;
+        message.cached_tokens = tokens.cached_tokens;
+        message.finish_reason = Some(stop_reason.to_string());
+        message.interrupted = stop_reason == "cancelled";
+        message.first_token_seconds = first_token_seconds;
+        message.thinking_seconds = first_token_seconds;
+        if let Some(completion) = tokens.completion_tokens {
+            let decode = (seconds - first_token_seconds.unwrap_or(0.0)).max(0.05);
+            if completion > 0 {
+                message.tokens_per_second = Some(completion as f64 / decode);
+            }
+        }
+        message
+    }
+
+    fn finalize_error(self, error: &str) -> ChatMessage {
+        let mut message = self.finished_base();
+        message.interrupted = true;
+        message.error = Some(error.to_string());
+        message
+    }
+}
+
+#[derive(Default)]
+struct UsageTokens {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    reasoning_tokens: Option<u64>,
+    cached_tokens: Option<u64>,
+}
+
+fn parse_usage(usage: Option<&Value>) -> UsageTokens {
+    let Some(usage) = usage else {
+        return UsageTokens::default();
+    };
+    let pick = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| usage.get(*key).and_then(Value::as_u64))
+    };
+    UsageTokens {
+        prompt_tokens: pick(&[
+            "inputTokens",
+            "promptTokens",
+            "input_tokens",
+            "prompt_tokens",
+        ]),
+        completion_tokens: pick(&[
+            "outputTokens",
+            "completionTokens",
+            "output_tokens",
+            "completion_tokens",
+        ]),
+        reasoning_tokens: pick(&["reasoningTokens", "reasoning_tokens"]),
+        cached_tokens: pick(&[
+            "cachedInputTokens",
+            "cachedTokens",
+            "cached_tokens",
+            "cacheReadTokens",
+        ]),
+    }
+}
+
+struct SessionHandle {
+    session_id: String,
+    model: String,
+    /// 启动该 omp 会话时的工作目录；工作区切换后据此重建会话。
+    cwd: PathBuf,
+    pid: Option<u32>,
+    writer: mpsc::UnboundedSender<Value>,
+    reader: JoinHandle<()>,
+    next_id: Arc<AtomicU64>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    pending_permissions: Arc<Mutex<HashMap<i64, oneshot::Sender<Option<String>>>>>,
+    running: Arc<AtomicBool>,
+    cancel: CancellationToken,
+    turn: Arc<Mutex<Option<ActiveTurn>>>,
+    handle_id: u64,
+}
+
+#[derive(Clone)]
+struct SessionClient {
+    session_id: String,
+    model: String,
+    pid: Option<u32>,
+    handle_id: u64,
+    writer: mpsc::UnboundedSender<Value>,
+    next_id: Arc<AtomicU64>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    pending_permissions: Arc<Mutex<HashMap<i64, oneshot::Sender<Option<String>>>>>,
+    running: Arc<AtomicBool>,
+    cancel: CancellationToken,
+    turn: Arc<Mutex<Option<ActiveTurn>>>,
+}
+
+impl SessionHandle {
+    fn client(&self) -> SessionClient {
+        SessionClient {
+            session_id: self.session_id.clone(),
+            model: self.model.clone(),
+            pid: self.pid,
+            handle_id: self.handle_id,
+            writer: self.writer.clone(),
+            next_id: self.next_id.clone(),
+            pending: self.pending.clone(),
+            pending_permissions: self.pending_permissions.clone(),
+            running: self.running.clone(),
+            cancel: self.cancel.clone(),
+            turn: self.turn.clone(),
+        }
+    }
+}
+
+impl SessionClient {
+    fn context(
+        &self,
+        sessions: Arc<Mutex<HashMap<String, SessionHandle>>>,
+        thread_id: &str,
+        emitter: Arc<dyn AcpEmitter>,
+    ) -> TaskContext {
+        TaskContext {
+            sessions,
+            thread_id: thread_id.to_string(),
+            handle_id: self.handle_id,
+            pid: self.pid,
+            writer: self.writer.clone(),
+            next_id: self.next_id.clone(),
+            pending: self.pending.clone(),
+            pending_permissions: self.pending_permissions.clone(),
+            running: self.running.clone(),
+            cancel: self.cancel.clone(),
+            turn: self.turn.clone(),
+            emitter,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TaskContext {
+    sessions: Arc<Mutex<HashMap<String, SessionHandle>>>,
+    thread_id: String,
+    handle_id: u64,
+    pid: Option<u32>,
+    writer: mpsc::UnboundedSender<Value>,
+    next_id: Arc<AtomicU64>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    pending_permissions: Arc<Mutex<HashMap<i64, oneshot::Sender<Option<String>>>>>,
+    running: Arc<AtomicBool>,
+    cancel: CancellationToken,
+    turn: Arc<Mutex<Option<ActiveTurn>>>,
+    emitter: Arc<dyn AcpEmitter>,
+}
+
+pub struct AcpManager {
+    sessions: Arc<Mutex<HashMap<String, SessionHandle>>>,
+    next_handle_id: AtomicU64,
+    /// Serializes the spawn/initialize handshake so two sends on one fresh
+    /// thread cannot start two omp children.
+    create_lock: tokio::sync::Mutex<()>,
+    /// Hermetic tests point this at a scripted fake; production resolves the
+    /// real binary through `omp::detect`.
+    binary_override: Option<PathBuf>,
+}
+
+impl Default for AcpManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AcpManager {
+    pub fn new() -> Self {
+        Self {
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            next_handle_id: AtomicU64::new(1),
+            create_lock: tokio::sync::Mutex::new(()),
+            binary_override: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_binary(binary: PathBuf) -> Self {
+        Self {
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            next_handle_id: AtomicU64::new(1),
+            create_lock: tokio::sync::Mutex::new(()),
+            binary_override: Some(binary),
+        }
+    }
+
+    fn session_client(&self, thread_id: &str) -> Option<SessionClient> {
+        let sessions = self.sessions.lock();
+        sessions.get(thread_id).map(SessionHandle::client)
+    }
+
+    /// Returns the live session only when it was started in `cwd`; a workspace
+    /// switch changes the directory, so the old child must not be reused.
+    fn session_client_at(&self, thread_id: &str, cwd: &Path) -> Option<SessionClient> {
+        let sessions = self.sessions.lock();
+        let handle = sessions.get(thread_id)?;
+        (handle.cwd == cwd).then(|| handle.client())
+    }
+
+    /// 当前会话的工作目录（没有会话时返回 `None`），供命令与测试确认
+    /// 工作区切换后已经换成新的 omp 子进程。
+    pub fn session_cwd(&self, thread_id: &str) -> Option<PathBuf> {
+        self.sessions
+            .lock()
+            .get(thread_id)
+            .map(|handle| handle.cwd.clone())
+    }
+
+    async fn resolve_binary(&self, home: &Path) -> Result<PathBuf, String> {
+        if let Some(binary) = &self.binary_override {
+            return Ok(binary.clone());
+        }
+        let status = crate::omp::detect(home).await;
+        if status.installed {
+            if let Some(path) = status.path {
+                return Ok(PathBuf::from(path));
+            }
+        }
+        Err(match status.note {
+            Some(note) => format!("未检测到可用的 omp（{note}），请到设置中安装或更新 omp"),
+            None => "未检测到 omp，请到设置中安装 omp 后再试".to_string(),
+        })
+    }
+
+    async fn ensure_session(
+        &self,
+        thread_id: &str,
+        cwd: &Path,
+        home: &Path,
+        emitter: Arc<dyn AcpEmitter>,
+    ) -> Result<SessionClient, String> {
+        if let Some(client) = self.session_client_at(thread_id, cwd) {
+            return Ok(client);
+        }
+        let _guard = self.create_lock.lock().await;
+        if let Some(client) = self.session_client_at(thread_id, cwd) {
+            return Ok(client);
+        }
+        // cwd 变了：旧 omp 子进程仍停在原工作区，必须停掉再按新目录重建。
+        // 线程此时还存在，正在进行的回合要给 UI 收尾，否则界面会一直转圈。
+        let stale = self.sessions.lock().remove(thread_id);
+        if let Some(handle) = stale {
+            if let Some(active) = self.teardown_session(handle) {
+                let reason = "工作区已切换，omp 会话已重启";
+                let turn_id = active.turn_id.clone();
+                let message = active.finalize_error(reason);
+                emitter.persist_message(thread_id, &message);
+                emitter.emit(
+                    "chat://error",
+                    json!({
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "message": reason,
+                        "assistant": message,
+                    }),
+                );
+            }
+            emitter.log(
+                "info",
+                &format!("工作区已切换，重启 omp 会话（{}）", cwd.display()),
+            );
+        }
+        let binary = self.resolve_binary(home).await?;
+        emitter.log(
+            "info",
+            &format!(
+                "启动 omp acp：{}（工作目录 {}）",
+                binary.display(),
+                cwd.display()
+            ),
+        );
+        let mut command = Command::new(&binary);
+        command
+            .arg("acp")
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            // 独立进程组：停止会话时 SIGKILL 整棵进程树，避免孙进程留下。
+            .process_group(0);
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("无法启动 omp acp：{error}"))?;
+        let pid = child.id();
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "omp stdin 未管道化".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "omp stdout 未管道化".to_string())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "omp stderr 未管道化".to_string())?;
+
+        let (writer, writer_rx) = mpsc::unbounded_channel::<Value>();
+        let writer_task = tokio::spawn(writer_loop(stdin, writer_rx));
+        let stderr_emitter = emitter.clone();
+        let stderr_task = tokio::spawn(async move {
+            let reader = BufReader::new(stderr);
+            let mut lines = reader.lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let line = line.trim();
+                if !line.is_empty() {
+                    stderr_emitter.log("debug", &format!("omp stderr: {line}"));
+                }
+            }
+        });
+
+        let next_id = Arc::new(AtomicU64::new(1));
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let pending_permissions = Arc::new(Mutex::new(HashMap::new()));
+        let running = Arc::new(AtomicBool::new(false));
+        let cancel = CancellationToken::new();
+        let turn = Arc::new(Mutex::new(None));
+        let handle_id = self.next_handle_id.fetch_add(1, Ordering::SeqCst);
+        let ctx = TaskContext {
+            sessions: self.sessions.clone(),
+            thread_id: thread_id.to_string(),
+            handle_id,
+            pid,
+            writer: writer.clone(),
+            next_id: next_id.clone(),
+            pending: pending.clone(),
+            pending_permissions: pending_permissions.clone(),
+            running: running.clone(),
+            cancel: cancel.clone(),
+            turn: turn.clone(),
+            emitter: emitter.clone(),
+        };
+        let reader_task = tokio::spawn(reader_loop(stdout, ctx.clone()));
+
+        let handshake = async {
+            let initialize = initialize_request();
+            let response = tokio::time::timeout(
+                SESSION_INIT_TIMEOUT,
+                request_json(
+                    &writer,
+                    &next_id,
+                    &pending,
+                    &cancel,
+                    "initialize",
+                    initialize,
+                ),
+            )
+            .await
+            .map_err(|_| "omp initialize 超时".to_string())??;
+            if let Some(version) = response
+                .pointer("/agentInfo/version")
+                .and_then(Value::as_str)
+            {
+                emitter.log("info", &format!("omp ACP 已握手：v{version}"));
+            }
+            let session_new = json!({
+                "cwd": cwd.display().to_string(),
+                "mcpServers": [],
+            });
+            tokio::time::timeout(
+                SESSION_INIT_TIMEOUT,
+                request_json(
+                    &writer,
+                    &next_id,
+                    &pending,
+                    &cancel,
+                    "session/new",
+                    session_new,
+                ),
+            )
+            .await
+            .map_err(|_| "omp session/new 超时".to_string())?
+        };
+        let new_result = match handshake.await {
+            Ok(result) => result,
+            Err(error) => {
+                cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task).await;
+                return Err(error);
+            }
+        };
+
+        if cancel.is_cancelled() {
+            cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task).await;
+            return Err("omp acp 会话启动后立即退出".into());
+        }
+
+        let session_id = new_result
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "omp session/new 未返回 sessionId".to_string())?
+            .to_string();
+        let model = parse_session_model(&new_result);
+        emitter.log(
+            "info",
+            &format!("omp acp 会话就绪：session {session_id} · model {model}"),
+        );
+
+        let handle = SessionHandle {
+            session_id: session_id.clone(),
+            model: model.clone(),
+            cwd: cwd.to_path_buf(),
+            pid,
+            writer: writer.clone(),
+            reader: reader_task,
+            next_id: next_id.clone(),
+            pending: pending.clone(),
+            pending_permissions: pending_permissions.clone(),
+            running: running.clone(),
+            cancel: cancel.clone(),
+            turn: turn.clone(),
+            handle_id,
+        };
+        self.sessions.lock().insert(thread_id.to_string(), handle);
+
+        let watcher_ctx = ctx;
+        tokio::spawn(async move {
+            let outcome = child.wait().await;
+            let reason = match outcome {
+                Ok(status) => format!("omp acp 进程已退出（{status}）"),
+                Err(error) => format!("omp acp 进程状态读取失败：{error}"),
+            };
+            watcher_ctx.emitter.log("info", &reason);
+            kill_process_group(pid);
+            fail_session(&watcher_ctx, &reason, None, true);
+        });
+
+        Ok(SessionClient {
+            session_id,
+            model,
+            pid,
+            handle_id,
+            writer,
+            next_id,
+            pending,
+            pending_permissions,
+            running,
+            cancel,
+            turn,
+        })
+    }
+
+    /// Starts one prompt turn on the thread's omp session, emitting
+    /// `chat://start` synchronously and `chat://done`/`chat://error` when the
+    /// agent finishes.
+    pub async fn send_prompt(
+        &self,
+        request: PromptRequest,
+        emitter: Arc<dyn AcpEmitter>,
+    ) -> Result<SendReceipt, String> {
+        let PromptRequest {
+            thread_id,
+            workspace_id,
+            persona_id,
+            title,
+            text,
+            cwd,
+            home,
+        } = request;
+        let client = self
+            .ensure_session(&thread_id, &cwd, &home, emitter.clone())
+            .await?;
+        if client
+            .running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("omp 正在处理当前会话，请先停止或等待完成".into());
+        }
+        let model = client.model.clone();
+        let user = ChatMessage::user(text.clone(), Some(model.clone()), Vec::new());
+        let mut assistant = ChatMessage::assistant(model.clone());
+        assistant.persona_id = persona_id.clone();
+        let turn_id = assistant.id.clone();
+        *client.turn.lock() = Some(ActiveTurn::new(assistant.clone()));
+        emitter.append_turn(&thread_id, &user, &assistant);
+        emitter.emit(
+            "chat://start",
+            json!({
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "workspaceId": workspace_id,
+                "personaId": persona_id,
+                "title": title,
+                "user": user,
+                "assistant": assistant,
+                "engine": "omp",
+                "model": model,
+            }),
+        );
+        emitter.log("info", &format!("omp 回合开始：{turn_id}"));
+
+        let ctx = client.context(self.sessions.clone(), &thread_id, emitter);
+        let session_id = client.session_id.clone();
+        tokio::spawn(async move {
+            let result = request_json(
+                &ctx.writer,
+                &ctx.next_id,
+                &ctx.pending,
+                &ctx.cancel,
+                "session/prompt",
+                json!({
+                    "sessionId": session_id,
+                    "prompt": [{"type": "text", "text": text}],
+                }),
+            )
+            .await;
+            match result {
+                Ok(response) => finish_turn(&ctx, response),
+                Err(error) => fail_active_turn(&ctx, &error),
+            }
+        });
+
+        Ok(SendReceipt {
+            thread_id,
+            turn_id,
+            workspace_id,
+            persona_id,
+            user,
+            assistant,
+        })
+    }
+
+    pub fn cancel(&self, thread_id: &str) -> Result<(), String> {
+        let Some(client) = self.session_client(thread_id) else {
+            return Ok(());
+        };
+        client
+            .writer
+            .send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/cancel",
+                "params": {"sessionId": client.session_id},
+            }))
+            .map_err(|_| "omp 会话已断开".to_string())?;
+        let waiting: Vec<_> = client
+            .pending_permissions
+            .lock()
+            .drain()
+            .map(|(_, sender)| sender)
+            .collect();
+        for sender in waiting {
+            let _ = sender.send(None);
+        }
+        Ok(())
+    }
+
+    /// 结束一个会话句柄：停止进程树、取消挂起请求，返回被中断的回合。
+    fn teardown_session(&self, handle: SessionHandle) -> Option<ActiveTurn> {
+        let active = handle.turn.lock().take();
+        handle.running.store(false, Ordering::SeqCst);
+        kill_process_group(handle.pid);
+        handle.reader.abort();
+        handle.cancel.cancel();
+        handle.pending.lock().clear();
+        handle.pending_permissions.lock().clear();
+        active
+    }
+
+    pub fn stop(&self, thread_id: &str, emitter: Arc<dyn AcpEmitter>) -> Result<(), String> {
+        let handle = self.sessions.lock().remove(thread_id);
+        let Some(handle) = handle else {
+            return Ok(());
+        };
+        if let Some(active) = self.teardown_session(handle) {
+            let turn_id = active.turn_id.clone();
+            let message = active.finalize_error("已停止 omp 会话");
+            emitter.persist_message(thread_id, &message);
+            emitter.emit(
+                "chat://error",
+                json!({
+                    "threadId": thread_id,
+                    "turnId": turn_id,
+                    "message": "已停止 omp 会话",
+                    "assistant": message,
+                }),
+            );
+        }
+        emitter.log("info", "已停止 omp 会话");
+        Ok(())
+    }
+
+    /// 静默停止会话：线程即将删除或清理时使用，不再发 `chat://error`，
+    /// 避免已不存在的线程留下悬空错误事件。
+    pub fn stop_silent(&self, thread_id: &str) {
+        if let Some(handle) = self.sessions.lock().remove(thread_id) {
+            let _ = self.teardown_session(handle);
+        }
+    }
+
+    pub fn respond_permission(
+        &self,
+        thread_id: &str,
+        request_id: i64,
+        option_id: Option<String>,
+    ) -> Result<(), String> {
+        let (pending_permissions, cancel) = {
+            let sessions = self.sessions.lock();
+            let handle = sessions
+                .get(thread_id)
+                .ok_or_else(|| "没有运行中的 omp 会话".to_string())?;
+            (handle.pending_permissions.clone(), handle.cancel.clone())
+        };
+        if cancel.is_cancelled() {
+            return Err("omp 会话已关闭".into());
+        }
+        let sender = pending_permissions
+            .lock()
+            .remove(&request_id)
+            .ok_or_else(|| "权限请求已失效".to_string())?;
+        sender
+            .send(option_id)
+            .map_err(|_| "权限请求已失效".to_string())?;
+        Ok(())
+    }
+
+    /// Kills every live session without emitting chat errors; used on app exit.
+    pub fn shutdown(&self) {
+        let handles: Vec<SessionHandle> = {
+            let mut sessions = self.sessions.lock();
+            sessions.drain().map(|(_, handle)| handle).collect()
+        };
+        for handle in handles {
+            *handle.turn.lock() = None;
+            handle.running.store(false, Ordering::SeqCst);
+            kill_process_group(handle.pid);
+            handle.reader.abort();
+            handle.cancel.cancel();
+            handle.pending.lock().clear();
+            handle.pending_permissions.lock().clear();
+        }
+    }
+}
+
+fn initialize_request() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {
+            "fs": {"readTextFile": false, "writeTextFile": false},
+            "terminal": false,
+        },
+        "clientInfo": {
+            "name": "mina",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+    })
+}
+
+fn parse_session_model(result: &Value) -> String {
+    result
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .and_then(|options| {
+            options
+                .iter()
+                .find(|option| option.get("id").and_then(Value::as_str) == Some("model"))
+        })
+        .and_then(|option| option.get("currentValue"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "omp".to_string())
+}
+
+fn kill_process_group(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        if pid > 0 {
+            unsafe {
+                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+async fn cleanup_failed_spawn(
+    child: &mut Child,
+    ctx: &TaskContext,
+    reader_task: JoinHandle<()>,
+    writer_task: JoinHandle<()>,
+    stderr_task: JoinHandle<()>,
+) {
+    ctx.cancel.cancel();
+    reader_task.abort();
+    writer_task.abort();
+    stderr_task.abort();
+    kill_process_group(ctx.pid);
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    ctx.pending.lock().clear();
+    ctx.pending_permissions.lock().clear();
+}
+
+async fn writer_loop(mut stdin: ChildStdin, mut receiver: mpsc::UnboundedReceiver<Value>) {
+    while let Some(message) = receiver.recv().await {
+        let Ok(mut line) = serde_json::to_string(&message) else {
+            continue;
+        };
+        line.push('\n');
+        if stdin.write_all(line.as_bytes()).await.is_err() {
+            break;
+        }
+        if stdin.flush().await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn request_json(
+    writer: &mpsc::UnboundedSender<Value>,
+    next_id: &AtomicU64,
+    pending: &Mutex<HashMap<u64, oneshot::Sender<Value>>>,
+    cancel: &CancellationToken,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let id = next_id.fetch_add(1, Ordering::SeqCst);
+    let (sender, receiver) = oneshot::channel();
+    pending.lock().insert(id, sender);
+    let message = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params,
+    });
+    if writer.send(message).is_err() {
+        pending.lock().remove(&id);
+        return Err("omp 会话已断开".into());
+    }
+    tokio::select! {
+        _ = cancel.cancelled() => {
+            pending.lock().remove(&id);
+            Err("omp 会话已关闭".into())
+        }
+        response = receiver => match response {
+            Ok(message) => {
+                if let Some(error) = message.get("error") {
+                    Err(format_rpc_error(error))
+                } else {
+                    Ok(message.get("result").cloned().unwrap_or(Value::Null))
+                }
+            }
+            Err(_) => Err("omp 会话已断开".into()),
+        },
+    }
+}
+
+fn format_rpc_error(error: &Value) -> String {
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("未知错误");
+    match error.get("code").and_then(Value::as_i64) {
+        Some(code) => format!("omp ACP 错误 {code}：{message}"),
+        None => format!("omp ACP 错误：{message}"),
+    }
+}
+
+/// Splits a byte stream into newline-delimited JSON values. `\r\n` and blank
+/// lines are tolerated; invalid lines are reported per frame so one bad line
+/// does not poison the rest of the stream.
+#[derive(Default)]
+struct LineFramer {
+    buffer: Vec<u8>,
+}
+
+impl LineFramer {
+    fn push(&mut self, chunk: &[u8]) -> Vec<Result<Value, String>> {
+        self.buffer.extend_from_slice(chunk);
+        let mut frames = Vec::new();
+        let mut start = 0;
+        while let Some(offset) = self.buffer[start..].iter().position(|byte| *byte == b'\n') {
+            let end = start + offset;
+            let line = trim_line(&self.buffer[start..end]);
+            if !line.is_empty() {
+                frames.push(serde_json::from_slice(line).map_err(|error| error.to_string()));
+            }
+            start = end + 1;
+        }
+        if start > 0 {
+            self.buffer.drain(..start);
+        }
+        frames
+    }
+
+    fn finish(&mut self) -> Vec<Result<Value, String>> {
+        let line = trim_line(&self.buffer);
+        let frames = if line.is_empty() {
+            Vec::new()
+        } else {
+            vec![serde_json::from_slice(line).map_err(|error| error.to_string())]
+        };
+        self.buffer.clear();
+        frames
+    }
+}
+
+fn trim_line(bytes: &[u8]) -> &[u8] {
+    let mut end = bytes.len();
+    while end > 0 && matches!(bytes[end - 1], b'\r' | b' ' | b'\t') {
+        end -= 1;
+    }
+    let mut start = 0;
+    while start < end && matches!(bytes[start], b' ' | b'\t') {
+        start += 1;
+    }
+    &bytes[start..end]
+}
+
+#[derive(Debug)]
+enum Inbound {
+    Response {
+        id: u64,
+        message: Value,
+    },
+    Notification {
+        method: String,
+        params: Value,
+    },
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    Unsupported,
+}
+
+fn classify_inbound(message: Value) -> Inbound {
+    if let Some(method) = message
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    {
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        return match message.get("id") {
+            Some(id) if !id.is_null() => Inbound::Request {
+                id: id.clone(),
+                method,
+                params,
+            },
+            _ => Inbound::Notification { method, params },
+        };
+    }
+    match message.get("id").and_then(json_id_u64) {
+        Some(id) => Inbound::Response { id, message },
+        None => Inbound::Unsupported,
+    }
+}
+
+fn json_id_u64(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_i64().filter(|id| *id >= 0).map(|id| id as u64))
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+}
+
+fn json_id_i64(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| {
+            value
+                .as_u64()
+                .filter(|id| *id <= i64::MAX as u64)
+                .map(|id| id as i64)
+        })
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+}
+
+async fn reader_loop(mut stdout: ChildStdout, ctx: TaskContext) {
+    let mut framer = LineFramer::default();
+    let mut chunk = [0u8; 8192];
+    let mut last_error = None;
+    loop {
+        let read = tokio::select! {
+            _ = ctx.cancel.cancelled() => break,
+            result = stdout.read(&mut chunk) => result,
+        };
+        match read {
+            Ok(0) => break,
+            Ok(count) => {
+                for frame in framer.push(&chunk[..count]) {
+                    match frame {
+                        Ok(message) => dispatch_inbound(message, &ctx),
+                        Err(error) => ctx
+                            .emitter
+                            .log("warning", &format!("omp ACP 输出不是有效 JSON：{error}")),
+                    }
+                }
+            }
+            Err(error) => {
+                last_error = Some(format!("读取 omp 输出失败：{error}"));
+                break;
+            }
+        }
+    }
+    if ctx.cancel.is_cancelled() {
+        return;
+    }
+    for frame in framer.finish() {
+        match frame {
+            Ok(message) => dispatch_inbound(message, &ctx),
+            Err(error) => ctx
+                .emitter
+                .log("warning", &format!("omp ACP 输出不是有效 JSON：{error}")),
+        }
+    }
+    let reason = last_error.unwrap_or_else(|| "omp acp 进程已关闭输出".to_string());
+    ctx.emitter.log("warning", &reason);
+    fail_session(&ctx, &reason, ctx.pid, false);
+}
+
+fn dispatch_inbound(message: Value, ctx: &TaskContext) {
+    match classify_inbound(message) {
+        Inbound::Response { id, message } => {
+            let sender = ctx.pending.lock().remove(&id);
+            if let Some(sender) = sender {
+                let _ = sender.send(message);
+            }
+        }
+        Inbound::Notification { method, params } => {
+            if method == "session/update" {
+                if let Some(update) = params.get("update") {
+                    for out in translate_update(update) {
+                        apply_chat_out(out, ctx);
+                    }
+                }
+            }
+        }
+        Inbound::Request { id, method, params } => {
+            if method == "session/request_permission" {
+                handle_permission_request(id, params, ctx);
+            } else {
+                let _ = ctx.writer.send(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {"code": -32601, "message": "not supported"},
+                }));
+            }
+        }
+        Inbound::Unsupported => ctx.emitter.log("debug", "忽略无法识别的 omp ACP 消息"),
+    }
+}
+
+fn permission_title(params: &Value) -> String {
+    let Some(tool) = params.get("toolCall") else {
+        return "需要工具执行权限".into();
+    };
+    if let Some(title) = tool
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    {
+        return title.to_string();
+    }
+    if let Some(kind) = tool
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    {
+        return kind.to_string();
+    }
+    "需要工具执行权限".into()
+}
+
+fn handle_permission_request(id: Value, params: Value, ctx: &TaskContext) {
+    let Some(request_id) = json_id_i64(&id) else {
+        let _ = ctx.writer.send(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": -32600, "message": "invalid request id"},
+        }));
+        return;
+    };
+    let title = permission_title(&params);
+    let options = params.get("options").cloned().unwrap_or_else(|| json!([]));
+    let (sender, receiver) = oneshot::channel::<Option<String>>();
+    ctx.pending_permissions.lock().insert(request_id, sender);
+    ctx.emitter.emit(
+        "acp://permission",
+        json!({
+            "threadId": ctx.thread_id,
+            "requestId": request_id,
+            "title": title,
+            "options": options,
+        }),
+    );
+    let writer = ctx.writer.clone();
+    let cancel = ctx.cancel.clone();
+    tokio::spawn(async move {
+        let outcome = match receiver.await {
+            Ok(Some(option_id)) => json!({
+                "outcome": {
+                    "outcome": "selected",
+                    "optionId": option_id,
+                }
+            }),
+            Ok(None) => json!({"outcome": {"outcome": "cancelled"}}),
+            // 会话已断开或请求已清理，不再向死去/已结束的进程发回包。
+            Err(_) => return,
+        };
+        if cancel.is_cancelled() {
+            return;
+        }
+        let _ = writer.send(json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": outcome,
+        }));
+    });
+}
+
+fn apply_chat_out(out: ChatOut, ctx: &TaskContext) {
+    match out {
+        ChatOut::Delta { content, reasoning } => {
+            let turn_id = {
+                let mut guard = ctx.turn.lock();
+                let Some(active) = guard.as_mut() else {
+                    return;
+                };
+                if active.first_token_at.is_none() && (!content.is_empty() || !reasoning.is_empty())
+                {
+                    active.first_token_at = Some(now_seconds());
+                }
+                active.content.push_str(&content);
+                active.reasoning.push_str(&reasoning);
+                active.turn_id.clone()
+            };
+            if content.is_empty() && reasoning.is_empty() {
+                return;
+            }
+            ctx.emitter.emit(
+                "chat://delta",
+                json!({
+                    "threadId": ctx.thread_id,
+                    "turnId": turn_id,
+                    "content": content,
+                    "reasoning": reasoning,
+                    "toolCalls": [],
+                }),
+            );
+        }
+        ChatOut::Tool {
+            call_id,
+            name,
+            arguments,
+            status,
+            result,
+        } => {
+            let (turn_id, call_name, call_arguments) = {
+                let mut guard = ctx.turn.lock();
+                let Some(active) = guard.as_mut() else {
+                    return;
+                };
+                let mut resolved_name = name.clone();
+                let mut resolved_arguments = arguments.clone();
+                if let Some(existing) = active.tool_calls.iter_mut().find(|call| call.id == call_id)
+                {
+                    if !resolved_name.is_empty() {
+                        existing.name = resolved_name.clone();
+                    }
+                    if !resolved_arguments.is_empty() {
+                        existing.arguments = resolved_arguments.clone();
+                    }
+                    if resolved_name.is_empty() {
+                        resolved_name = existing.name.clone();
+                    }
+                    if resolved_arguments.is_empty() {
+                        resolved_arguments = existing.arguments.clone();
+                    }
+                } else {
+                    active.tool_calls.push(ToolCall {
+                        id: call_id.clone(),
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                    });
+                }
+                if status == "done" {
+                    let content = result.clone().unwrap_or_default();
+                    if let Some(existing) = active
+                        .tool_results
+                        .iter_mut()
+                        .find(|item| item.call_id == call_id)
+                    {
+                        existing.content = content;
+                    } else {
+                        active.tool_results.push(ToolResult {
+                            call_id: call_id.clone(),
+                            content,
+                        });
+                    }
+                }
+                (active.turn_id.clone(), resolved_name, resolved_arguments)
+            };
+            let mut payload = json!({
+                "threadId": ctx.thread_id,
+                "turnId": turn_id,
+                "call": {
+                    "id": call_id,
+                    "name": call_name,
+                    "arguments": call_arguments,
+                },
+                "status": status,
+            });
+            if let Some(result) = result {
+                payload["result"] = json!(result.chars().take(4000).collect::<String>());
+            }
+            ctx.emitter.emit("chat://tool", payload);
+        }
+        ChatOut::Done { .. } | ChatOut::Ignore => {}
+    }
+}
+
+fn finish_turn(ctx: &TaskContext, result: Value) {
+    let active = ctx.turn.lock().take();
+    ctx.running.store(false, Ordering::SeqCst);
+    ctx.pending_permissions.lock().clear();
+    let Some(active) = active else {
+        return;
+    };
+    let stop_reason = result
+        .get("stopReason")
+        .and_then(Value::as_str)
+        .unwrap_or("end_turn")
+        .to_string();
+    let usage = result.get("usage");
+    let turn_id = active.turn_id.clone();
+    let duration = active.elapsed();
+    let message = active.finalize_done(&stop_reason, usage);
+    ctx.emitter.persist_message(&ctx.thread_id, &message);
+    ctx.emitter.emit(
+        "chat://done",
+        json!({
+            "threadId": ctx.thread_id,
+            "turnId": turn_id,
+            "message": message,
+            "interrupted": stop_reason == "cancelled",
+            "duration": duration,
+        }),
+    );
+    ctx.emitter.log(
+        "info",
+        &format!("omp 回合完成：{turn_id} stop={stop_reason}（{duration:.1}s）"),
+    );
+}
+
+fn fail_active_turn(ctx: &TaskContext, error: &str) {
+    ctx.running.store(false, Ordering::SeqCst);
+    let active = ctx.turn.lock().take();
+    let Some(active) = active else {
+        return;
+    };
+    let turn_id = active.turn_id.clone();
+    let message = active.finalize_error(error);
+    ctx.emitter.persist_message(&ctx.thread_id, &message);
+    ctx.emitter.emit(
+        "chat://error",
+        json!({
+            "threadId": ctx.thread_id,
+            "turnId": turn_id,
+            "message": error,
+            "assistant": message,
+        }),
+    );
+    ctx.emitter
+        .log("error", &format!("omp 回合失败：{turn_id} {error}"));
+}
+
+fn fail_session(ctx: &TaskContext, reason: &str, kill_pid: Option<u32>, abort_reader: bool) {
+    if let Some(pid) = kill_pid {
+        kill_process_group(Some(pid));
+    }
+    let removed = {
+        let mut sessions = ctx.sessions.lock();
+        let current = sessions.get(&ctx.thread_id).map(|handle| handle.handle_id);
+        if current == Some(ctx.handle_id) {
+            sessions.remove(&ctx.thread_id)
+        } else {
+            None
+        }
+    };
+    if let Some(handle) = removed {
+        if abort_reader {
+            handle.reader.abort();
+        }
+        handle.cancel.cancel();
+    }
+    ctx.cancel.cancel();
+    ctx.pending.lock().clear();
+    ctx.pending_permissions.lock().clear();
+    ctx.running.store(false, Ordering::SeqCst);
+    let active = ctx.turn.lock().take();
+    if let Some(active) = active {
+        let turn_id = active.turn_id.clone();
+        let message = active.finalize_error(reason);
+        ctx.emitter.persist_message(&ctx.thread_id, &message);
+        ctx.emitter.emit(
+            "chat://error",
+            json!({
+                "threadId": ctx.thread_id,
+                "turnId": turn_id,
+                "message": reason,
+                "assistant": message,
+            }),
+        );
+        ctx.emitter
+            .log("error", &format!("omp 回合失败：{turn_id} {reason}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[derive(Default)]
+    struct TestEmitter {
+        events: Mutex<Vec<(String, Value)>>,
+        logs: Mutex<Vec<String>>,
+        persisted: Mutex<Vec<ChatMessage>>,
+    }
+
+    impl AcpEmitter for TestEmitter {
+        fn emit(&self, event: &str, payload: Value) {
+            self.events.lock().push((event.to_string(), payload));
+        }
+
+        fn log(&self, level: &str, text: &str) {
+            self.logs.lock().push(format!("{level}: {text}"));
+        }
+
+        fn append_turn(&self, _thread_id: &str, _user: &ChatMessage, _assistant: &ChatMessage) {}
+
+        fn persist_message(&self, _thread_id: &str, message: &ChatMessage) {
+            self.persisted.lock().push(message.clone());
+        }
+    }
+
+    impl TestEmitter {
+        fn named(&self, name: &str) -> Vec<Value> {
+            self.events
+                .lock()
+                .iter()
+                .filter(|(event, _)| event == name)
+                .map(|(_, payload)| payload.clone())
+                .collect()
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("mina-acp-test-{}-{}", name, uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_script(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn scripted_session_binary(root: &Path, log: &Path) -> PathBuf {
+        let script = root.join("omp");
+        let body = format!(
+            r#"LOG="{log}"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' "$PWD" >> "$LOG"
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"sess-scripted","configOptions":[{{"id":"model","currentValue":"scripted-model"}}]}}}}\n' "$id"
+      ;;
+  esac
+done"#,
+            log = log.display()
+        );
+        write_script(&script, &body);
+        script
+    }
+
+    fn pid_alive(pid: u32) -> bool {
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    async fn wait_pid_dead(pid: u32, limit: Duration) {
+        let deadline = tokio::time::Instant::now() + limit;
+        while pid_alive(pid) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "omp 子进程 {pid} 仍然存活"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn wait_for_event(
+        emitter: &TestEmitter,
+        name: &str,
+        minimum: usize,
+        limit: Duration,
+    ) -> Vec<Value> {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            let events = emitter.named(name);
+            if events.len() >= minimum {
+                return events;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "等待事件 {name} 超时（已有 {}）",
+                events.len()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[test]
+    fn line_framer_splits_newline_delimited_json_across_chunks() {
+        let mut framer = LineFramer::default();
+        assert!(framer.push(br#"{"jsonrpc":"2.0","id":1,"#).is_empty());
+        let frames = framer.push(
+            b"\"result\":{\"ok\":true}}\n\n{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{}}",
+        );
+        assert_eq!(frames.len(), 1);
+        let first = frames[0].as_ref().unwrap();
+        assert_eq!(first["id"], 1);
+        assert_eq!(first["result"]["ok"], true);
+        let tail = framer.finish();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].as_ref().unwrap()["method"], "session/update");
+
+        let mut broken = LineFramer::default();
+        let frames = broken.push(b"not json\n");
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].is_err());
+    }
+
+    #[test]
+    fn classify_inbound_distinguishes_response_notification_and_request() {
+        let response = json!({"jsonrpc":"2.0","id":9,"result":{"ok":true}});
+        match classify_inbound(response.clone()) {
+            Inbound::Response { id, message } => {
+                assert_eq!(id, 9);
+                assert_eq!(message, response);
+            }
+            other => panic!("expected response, got {other:?}"),
+        }
+        let notification = json!({
+            "jsonrpc":"2.0",
+            "method":"session/update",
+            "params":{"sessionId":"s-1"},
+        });
+        match classify_inbound(notification) {
+            Inbound::Notification { method, params } => {
+                assert_eq!(method, "session/update");
+                assert_eq!(params["sessionId"], "s-1");
+            }
+            other => panic!("expected notification, got {other:?}"),
+        }
+        let request = json!({
+            "jsonrpc":"2.0",
+            "id":42,
+            "method":"session/request_permission",
+            "params":{"options":[]},
+        });
+        match classify_inbound(request) {
+            Inbound::Request { id, method, params } => {
+                assert_eq!(id, json!(42));
+                assert_eq!(method, "session/request_permission");
+                assert_eq!(params["options"], json!([]));
+            }
+            other => panic!("expected request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn translate_update_maps_acp_updates_to_chat_outputs() {
+        let cases = vec![
+            (
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"你好"}}),
+                vec![ChatOut::Delta {
+                    content: "你好".into(),
+                    reasoning: String::new(),
+                }],
+            ),
+            (
+                json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"思考"}}),
+                vec![ChatOut::Delta {
+                    content: String::new(),
+                    reasoning: "思考".into(),
+                }],
+            ),
+            (
+                json!({"sessionUpdate":"tool_call","toolCallId":"call-1","title":"运行命令","kind":"execute","status":"pending"}),
+                vec![ChatOut::Tool {
+                    call_id: "call-1".into(),
+                    name: "运行命令".into(),
+                    arguments: String::new(),
+                    status: "running".into(),
+                    result: None,
+                }],
+            ),
+            (
+                json!({"sessionUpdate":"tool_call","toolCallId":"call-2","kind":"read"}),
+                vec![ChatOut::Tool {
+                    call_id: "call-2".into(),
+                    name: "read".into(),
+                    arguments: String::new(),
+                    status: "running".into(),
+                    result: None,
+                }],
+            ),
+            (
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"输出"}},{"type":"content","content":{"type":"text","text":"完成"}}]}),
+                vec![ChatOut::Tool {
+                    call_id: "call-1".into(),
+                    name: String::new(),
+                    arguments: String::new(),
+                    status: "done".into(),
+                    result: Some("输出完成".into()),
+                }],
+            ),
+            (
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"in_progress"}),
+                vec![ChatOut::Tool {
+                    call_id: "call-1".into(),
+                    name: String::new(),
+                    arguments: String::new(),
+                    status: "running".into(),
+                    result: None,
+                }],
+            ),
+            (
+                json!({"sessionUpdate":"usage_update","size":100,"used":10,"cost":0.1}),
+                vec![ChatOut::Ignore],
+            ),
+            (
+                json!({"sessionUpdate":"available_commands_update","availableCommands":[]}),
+                vec![ChatOut::Ignore],
+            ),
+            (
+                json!({"sessionUpdate":"session_info_update","title":"标题"}),
+                vec![ChatOut::Ignore],
+            ),
+            (
+                json!({"sessionUpdate":"plan","entries":[]}),
+                vec![ChatOut::Ignore],
+            ),
+        ];
+        for (update, expected) in cases {
+            assert_eq!(translate_update(&update), expected, "update: {update}");
+        }
+    }
+
+    #[tokio::test]
+    async fn permission_request_emits_event_and_responds_through_stdin() {
+        let root = temp_dir("permission");
+        let log = root.join("stdin.log");
+        let script = root.join("omp");
+        let body = format!(
+            r#"LOG="{log}"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"sess-test","configOptions":[{{"id":"model","currentValue":"scripted-model"}}]}}}}\n' "$id"
+      printf '{{"jsonrpc":"2.0","id":77,"method":"session/request_permission","params":{{"sessionId":"sess-test","toolCall":{{"toolCallId":"t1","title":"Run tests","kind":"execute"}},"options":[{{"optionId":"allow","name":"Allow","kind":"allow_once"}},{{"optionId":"reject","name":"Reject","kind":"reject_once"}}]}}}}\n'
+      printf '{{"jsonrpc":"2.0","id":78,"method":"session/request_permission","params":{{"sessionId":"sess-test","toolCall":{{"toolCallId":"t2","title":"Edit file","kind":"edit"}},"options":[{{"optionId":"yes","name":"Yes","kind":"allow_once"}}]}}}}\n'
+      ;;
+  esac
+done"#,
+            log = log.display()
+        );
+        write_script(&script, &body);
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let client = manager
+            .ensure_session("thread-perm", &cwd, &root, emitter.clone())
+            .await
+            .unwrap();
+        assert_eq!(client.model, "scripted-model");
+
+        let events =
+            wait_for_event(&collector, "acp://permission", 2, Duration::from_secs(5)).await;
+        let first = events
+            .iter()
+            .find(|payload| payload["requestId"] == 77)
+            .expect("first permission event");
+        assert_eq!(first["threadId"], "thread-perm");
+        assert_eq!(first["title"], "Run tests");
+        assert_eq!(first["options"][0]["optionId"], "allow");
+        let second = events
+            .iter()
+            .find(|payload| payload["requestId"] == 78)
+            .expect("second permission event");
+        assert_eq!(second["title"], "Edit file");
+
+        manager
+            .respond_permission("thread-perm", 77, Some("allow".into()))
+            .unwrap();
+        manager.respond_permission("thread-perm", 78, None).unwrap();
+
+        let mut selected = false;
+        let mut cancelled = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(text) = std::fs::read_to_string(&log) {
+                for line in text.lines() {
+                    let Ok(value) = serde_json::from_str::<Value>(line) else {
+                        continue;
+                    };
+                    match value.get("id").and_then(Value::as_i64) {
+                        Some(77)
+                            if value
+                                .pointer("/result/outcome/outcome")
+                                .and_then(Value::as_str)
+                                == Some("selected")
+                                && value
+                                    .pointer("/result/outcome/optionId")
+                                    .and_then(Value::as_str)
+                                    == Some("allow") =>
+                        {
+                            selected = true;
+                        }
+                        Some(78)
+                            if value
+                                .pointer("/result/outcome/outcome")
+                                .and_then(Value::as_str)
+                                == Some("cancelled") =>
+                        {
+                            cancelled = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if selected && cancelled {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        manager.stop("thread-perm", emitter.clone()).unwrap();
+        assert!(selected, "selected permission response not observed");
+        assert!(cancelled, "cancelled permission response not observed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn send_prompt_maps_updates_and_persists_tool_turns() {
+        let root = temp_dir("prompt");
+        let script = root.join("omp");
+        write_script(
+            &script,
+            r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"scripted","version":"0"},"authMethods":[],"agentCapabilities":{}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-prompt","configOptions":[{"id":"model","currentValue":"scripted-model"}]}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-prompt","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hel"}}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-prompt","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"lo"}}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-prompt","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Run","kind":"execute","status":"in_progress"}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-prompt","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"ok"}}]}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":5}}}\n' "$id"
+      ;;
+  esac
+done"#,
+        );
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let receipt = manager
+            .send_prompt(
+                PromptRequest {
+                    thread_id: "thread-prompt".into(),
+                    workspace_id: Some("ws".into()),
+                    persona_id: None,
+                    title: Some("Prompt".into()),
+                    text: "hello omp".into(),
+                    cwd,
+                    home: root.clone(),
+                },
+                emitter.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.thread_id, "thread-prompt");
+        assert_eq!(receipt.user.content, "hello omp");
+        let done = wait_for_event(&collector, "chat://done", 1, Duration::from_secs(5))
+            .await
+            .remove(0);
+        assert_eq!(done["turnId"], receipt.turn_id);
+        assert_eq!(done["interrupted"], false);
+        let message = &done["message"];
+        assert_eq!(message["id"], receipt.turn_id);
+        assert_eq!(message["content"], "Hello");
+        assert_eq!(message["model"], "scripted-model");
+        assert_eq!(message["finishReason"], "end_turn");
+        assert_eq!(message["promptTokens"], 3);
+        assert_eq!(message["completionTokens"], 5);
+        assert_eq!(message["streaming"], false);
+        assert_eq!(message["toolCalls"][0]["id"], "call-1");
+        assert_eq!(message["toolCalls"][0]["name"], "Run");
+        assert_eq!(message["toolResults"][0]["callId"], "call-1");
+        assert_eq!(message["toolResults"][0]["content"], "ok");
+        let starts = collector.named("chat://start");
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0]["engine"], "omp");
+        assert_eq!(starts[0]["model"], "scripted-model");
+        let deltas = collector.named("chat://delta");
+        let streamed: String = deltas
+            .iter()
+            .filter_map(|payload| payload["content"].as_str())
+            .collect();
+        assert_eq!(streamed, "Hello");
+        let tools = collector.named("chat://tool");
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["status"], "running");
+        assert_eq!(tools[0]["call"]["name"], "Run");
+        assert_eq!(tools[1]["status"], "done");
+        assert_eq!(tools[1]["call"]["id"], "call-1");
+        assert_eq!(tools[1]["result"], "ok");
+        let persisted = collector.persisted.lock();
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].id, receipt.turn_id);
+        assert_eq!(persisted[0].content, "Hello");
+        drop(persisted);
+        manager.stop("thread-prompt", emitter).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn switching_workspace_restarts_omp_session_in_new_cwd() {
+        let root = temp_dir("switch-cwd");
+        let log = root.join("cwd.log");
+        let script = scripted_session_binary(&root, &log);
+        let cwd_a = root.join("workspace-a");
+        let cwd_b = root.join("workspace-b");
+        std::fs::create_dir_all(&cwd_a).unwrap();
+        std::fs::create_dir_all(&cwd_b).unwrap();
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+
+        manager
+            .ensure_session("thread-switch", &cwd_a, &root, emitter.clone())
+            .await
+            .unwrap();
+        let first_pid = manager
+            .sessions
+            .lock()
+            .get("thread-switch")
+            .and_then(|handle| handle.pid)
+            .expect("first scripted omp pid");
+        assert_eq!(
+            manager.session_cwd("thread-switch").as_deref(),
+            Some(cwd_a.as_path())
+        );
+
+        manager
+            .ensure_session("thread-switch", &cwd_b, &root, emitter)
+            .await
+            .unwrap();
+        wait_pid_dead(first_pid, Duration::from_secs(5)).await;
+        assert_eq!(
+            manager.session_cwd("thread-switch").as_deref(),
+            Some(cwd_b.as_path())
+        );
+        let second_pid = manager
+            .sessions
+            .lock()
+            .get("thread-switch")
+            .and_then(|handle| handle.pid)
+            .expect("second scripted omp pid");
+        assert_ne!(first_pid, second_pid);
+        // 每个子进程只在 session/new 时记录一次自己的 cwd。
+        let cwds: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            cwds,
+            vec![
+                cwd_a.canonicalize().unwrap().display().to_string(),
+                cwd_b.canonicalize().unwrap().display().to_string()
+            ]
+        );
+        manager.stop_silent("thread-switch");
+        wait_pid_dead(second_pid, Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn deleting_thread_stops_its_omp_session_silently() {
+        let root = temp_dir("delete-stop");
+        let log = root.join("cwd.log");
+        let script = scripted_session_binary(&root, &log);
+        let cwd = root.join("workspace");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        manager
+            .ensure_session("thread-delete", &cwd, &root, emitter)
+            .await
+            .unwrap();
+        let pid = manager
+            .sessions
+            .lock()
+            .get("thread-delete")
+            .and_then(|handle| handle.pid)
+            .expect("scripted omp pid");
+
+        // delete_chat 调用的单元：线程删除时静默停止会话。
+        manager.stop_silent("thread-delete");
+
+        assert!(manager.sessions.lock().get("thread-delete").is_none());
+        assert_eq!(manager.session_cwd("thread-delete"), None);
+        wait_pid_dead(pid, Duration::from_secs(5)).await;
+        assert!(collector.named("chat://error").is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn acp_smoke_real_omp() {
+        if std::env::var("MINA_ACP_SMOKE").as_deref() != Ok("1") {
+            return;
+        }
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let status = crate::omp::detect(&home).await;
+        if !status.installed {
+            eprintln!("skipping acp smoke: omp not detected");
+            return;
+        }
+        let manager = AcpManager::new();
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let thread_id = format!("smoke-{}", uuid::Uuid::new_v4());
+        let request = PromptRequest {
+            thread_id: thread_id.clone(),
+            workspace_id: None,
+            persona_id: None,
+            title: Some("smoke".into()),
+            text: "Reply with exactly: OK".into(),
+            cwd: std::env::temp_dir(),
+            home,
+        };
+        manager
+            .send_prompt(request, emitter.clone())
+            .await
+            .expect("start omp smoke prompt");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        loop {
+            let done = collector.named("chat://done");
+            if let Some(payload) = done.first() {
+                let content = payload
+                    .pointer("/message/content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                assert!(
+                    content.contains("OK"),
+                    "unexpected smoke reply: {content:?}"
+                );
+                break;
+            }
+            let errors = collector.named("chat://error");
+            if let Some(payload) = errors.first() {
+                panic!("omp smoke failed: {payload}");
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "等待 omp smoke 回合超时"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = manager.stop(&thread_id, emitter);
+    }
+}

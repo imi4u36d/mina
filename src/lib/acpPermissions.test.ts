@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 wangzhuo
+
+// acpPermissions.ts 的单元测试：node --test 直接跑（tsconfig 已 exclude *.test.ts，
+// 不进 tsc 类型检查）。跑法：npm run test:web。
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  clearThreadPermissions,
+  enqueuePermission,
+  findPermission,
+  permissionKey,
+  removePermission,
+} from "./acpPermissions.ts";
+
+function request(threadId: string, requestId: number): {
+  threadId: string;
+  requestId: number;
+  title: string;
+  options: [];
+} {
+  return { threadId, requestId, title: `permission ${requestId}`, options: [] };
+}
+
+test("enqueuePermission 保留不同线程的同号 requestId", () => {
+  const first = request("thread-a", 3);
+  const second = request("thread-b", 3);
+  let queue = enqueuePermission([], first);
+  queue = enqueuePermission(queue, second);
+  assert.deepEqual(queue, [first, second]);
+  assert.notEqual(permissionKey(first.threadId, first.requestId), permissionKey(second.threadId, second.requestId));
+});
+
+test("enqueuePermission 只对相同 (threadId, requestId) 去重", () => {
+  const first = request("thread-a", 3);
+  const duplicate = request("thread-a", 3);
+  const queue = enqueuePermission([first], duplicate);
+  assert.deepEqual(queue, [first]);
+  assert.equal(queue[0], first);
+});
+
+test("removePermission 只移除命中的线程，保留另一线程同号请求", () => {
+  const a = request("thread-a", 3);
+  const b = request("thread-b", 3);
+  const remaining = removePermission([a, b], "thread-a", 3);
+  assert.deepEqual(remaining, [b]);
+});
+
+test("findPermission 按线程匹配 requestId", () => {
+  const a = request("thread-a", 3);
+  const b = request("thread-b", 3);
+  assert.equal(findPermission([a, b], "thread-b", 3), b);
+  assert.equal(findPermission([a, b], "thread-c", 3), undefined);
+});
+
+test("clearThreadPermissions 只清掉指定线程的请求", () => {
+  const queue = [
+    request("thread-a", 1),
+    request("thread-b", 3),
+    request("thread-a", 4),
+  ];
+  assert.deepEqual(clearThreadPermissions(queue, "thread-a"), [queue[1]]);
+});

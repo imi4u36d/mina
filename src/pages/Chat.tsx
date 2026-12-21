@@ -53,11 +53,13 @@ import { resolvePersonaId } from "../lib/defaults";
 import { classifyDrop, takeAttachmentQuota } from "../lib/drop";
 import { copyText, duration, maskToolMarkup, stateLabel } from "../lib/format";
 import type {
+  AcpPermissionRequest,
   ChatMessage,
   EngineView,
   ModelRow,
   Persona,
   Settings,
+  Workspace,
 } from "../lib/types";
 import { useApp, type StreamState } from "../store";
 
@@ -110,6 +112,9 @@ export function ChatPage() {
   const applyChat = useApp((state) => state.applyChat);
   const startNewChat = useApp((state) => state.startNewChat);
   const send = useApp((state) => state.send);
+  const sendAcp = useApp((state) => state.sendAcp);
+  const respondPermission = useApp((state) => state.respondPermission);
+  const acpPermissions = useApp((state) => state.acpPermissions);
   const generateVideo = useApp((state) => state.generateVideo);
   const stop = useApp((state) => state.stop);
   const toast = useApp((state) => state.toast);
@@ -120,6 +125,7 @@ export function ChatPage() {
   const conversation = chat?.conversation ?? [];
   const activeThreadId = chat?.activeThreadId ?? null;
   const activeThread = chat?.threads.find((thread) => thread.id === activeThreadId) ?? null;
+  const isOmp = (activeThread?.agent ?? "mina") === "omp";
   const defaultPersonaId = resolvePersonaId(personas, settings?.defaultPersonaId);
   const engine =
     engines.find((row) => row.id === selectedEngineId) ??
@@ -338,12 +344,61 @@ export function ChatPage() {
     }
   };
 
+  const handleSetAgent = async (next: "mina" | "omp") => {
+    if (!activeThread) return;
+    const currentAgent = activeThread.agent ?? "mina";
+    if (currentAgent === next) return;
+    if (currentAgent === "omp" && next === "mina" && streaming) {
+      try {
+        await api.acpStop(activeThread.id);
+      } catch (error) {
+        toast("error", errorMessage(error));
+      }
+    }
+    try {
+      const nextChat = await api.setChatAgent(activeThread.id, next);
+      applyChat(nextChat);
+      if (next === "omp") setImages([]);
+    } catch (error) {
+      toast("error", errorMessage(error));
+    }
+  };
+
+  const handleSelectWorkspace = async (workspaceId: string) => {
+    if (!activeThread) return;
+    try {
+      const nextChat = await api.moveChat(activeThread.id, workspaceId);
+      applyChat(nextChat);
+    } catch (error) {
+      toast("error", errorMessage(error));
+    }
+  };
+
+  const handleChooseWorkspace = async () => {
+    const before = new Set(workspaces.map((workspace) => workspace.path));
+    try {
+      const list = await api.chooseWorkspace();
+      if (!list || !list.length) return;
+      const added = list.find((workspace) => !before.has(workspace.path)) ?? list[list.length - 1];
+      if (activeThread) {
+        const nextChat = await api.moveChat(activeThread.id, added.path);
+        applyChat(nextChat);
+      } else {
+        await startNewChat(added.path);
+      }
+    } catch (error) {
+      toast("error", errorMessage(error));
+    }
+  };
+
   const doSend = async (text: string, attachments: string[]) => {
     if (sendingRef.current) return;
     sendingRef.current = true;
     setSending(true);
     try {
-      const ok = await send(text, attachments, activePersonaId, voiceMode);
+      const ok = isOmp
+        ? await sendAcp(text)
+        : await send(text, attachments, activePersonaId, voiceMode);
       if (ok) {
         setDraft("");
         setImages([]);
@@ -361,6 +416,15 @@ export function ChatPage() {
     const text = draft.trim();
     if (!text && images.length === 0) return;
     if (streaming) return;
+    if (isOmp) {
+      if (!activeThread?.workspaceId) {
+        toast("warning", t("chat.ompNeedWorkspace"));
+        return;
+      }
+      if (!text) return;
+      await doSend(text, []);
+      return;
+    }
     if (videoMode && videoCapable) {
       sendingRef.current = true;
       setSending(true);
@@ -755,6 +819,13 @@ export function ChatPage() {
               onChange={setDraft}
               onSend={() => void submit()}
               onStop={() => activeTurnId && void stop(activeTurnId)}
+              agent={isOmp ? "omp" : "mina"}
+              onAgentChange={(next) => void handleSetAgent(next)}
+              workspaceId={activeThread?.workspaceId ?? null}
+              workspaceName={workspaceName}
+              workspaces={workspaces}
+              onSelectWorkspace={(workspaceId) => void handleSelectWorkspace(workspaceId)}
+              onChooseWorkspace={() => void handleChooseWorkspace()}
               onPaste={pasteImages}
               dropActive={dropActive}
               onDragEnter={handleComposerDragEnter}
@@ -874,8 +945,75 @@ export function ChatPage() {
           }
         }}
       />
+
+      {acpPermissions.length ? (
+        <AcpPermissionModal
+          key={`${acpPermissions[0].threadId}:${acpPermissions[0].requestId}`}
+          request={acpPermissions[0]}
+          onRespond={(optionId) =>
+            void respondPermission(
+              acpPermissions[0].threadId,
+              acpPermissions[0].requestId,
+              optionId,
+            )
+          }
+        />
+      ) : null}
       </div>
     </div>
+  );
+}
+
+function AcpPermissionModal({
+  request,
+  onRespond,
+}: {
+  request: AcpPermissionRequest;
+  onRespond: (optionId: string | null) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Modal
+      open
+      onClose={() => onRespond(null)}
+      title={t("chat.ompPermissionTitle")}
+      width={480}
+      footer={
+        <Button variant="ghost" onClick={() => onRespond(null)}>
+          {t("chat.cancel")}
+        </Button>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-[12.5px] leading-5 text-ink2">
+          {t("chat.ompPermissionPrompt")}
+        </p>
+        <div className="break-words rounded-[10px] border border-line bg-well/50 px-3 py-2 text-[12.5px] font-medium text-ink">
+          {request.title}
+        </div>
+        <div className="flex flex-col gap-2">
+          {request.options.map((option) => {
+            const reject = option.kind?.startsWith("reject") ?? false;
+            return (
+              <Button
+                key={option.optionId}
+                variant={
+                  reject
+                    ? "danger"
+                    : option.kind === "allow_once"
+                      ? "primary"
+                      : "secondary"
+                }
+                className="!h-auto min-h-[34px] justify-start whitespace-normal py-2 text-left"
+                onClick={() => onRespond(option.optionId)}
+              >
+                {option.name}
+              </Button>
+            );
+          })}
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -1817,6 +1955,13 @@ function Composer({
   onChange,
   onSend,
   onStop,
+  agent,
+  onAgentChange,
+  workspaceId,
+  workspaceName,
+  workspaces,
+  onSelectWorkspace,
+  onChooseWorkspace,
   onPaste,
   dropActive,
   onDragEnter,
@@ -1863,6 +2008,13 @@ function Composer({
   onChange: (value: string) => void;
   onSend: () => void;
   onStop: () => void;
+  agent: "mina" | "omp";
+  onAgentChange: (agent: "mina" | "omp") => void;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  workspaces: Workspace[];
+  onSelectWorkspace: (workspaceId: string) => void;
+  onChooseWorkspace: () => void;
   onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   dropActive: boolean;
   onDragEnter: (event: DragEvent<HTMLDivElement>) => void;
@@ -1907,25 +2059,37 @@ function Composer({
 }) {
   const { t } = useTranslation();
   const [personaOpen, setPersonaOpen] = useState(false);
-  // 对话页常驻后，键盘快捷键切走页面也要收起身份弹层。
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  // 对话页常驻后，键盘快捷键切走页面也要收起身份 / 工作目录弹层。
   useEffect(() => {
     let prev = useApp.getState().page;
     return useApp.subscribe((state) => {
       if (state.page === prev) return;
       const leftChat = prev === "chat" && state.page !== "chat";
       prev = state.page;
-      if (leftChat) setPersonaOpen(false);
+      if (leftChat) {
+        setPersonaOpen(false);
+        setWorkspaceOpen(false);
+      }
     });
   }, []);
   const closePersona = useCallback(() => setPersonaOpen(false), []);
   const personaRef = useClickOutside<HTMLDivElement>(closePersona);
-  const canSend = (value.trim().length > 0 || images.length > 0) && !sending;
+  const closeWorkspace = useCallback(() => setWorkspaceOpen(false), []);
+  const workspaceRef = useClickOutside<HTMLDivElement>(closeWorkspace);
+  const omp = agent === "omp";
+  const canSend = omp
+    ? value.trim().length > 0 && !sending && Boolean(workspaceName)
+    : (value.trim().length > 0 || images.length > 0) && !sending;
   const startingEngine =
+    !omp &&
     !streaming &&
     !engine?.provider &&
     (switchingModel ||
       (runtime && (runtime.state === "starting" || runtime.state === "loading")));
-  const showBanner = !streaming && (videoMode || voiceMode || startingEngine);
+  const ompMissingWorkspace = omp && !workspaceName;
+  const showBanner =
+    !streaming && (ompMissingWorkspace || videoMode || voiceMode || startingEngine);
 
   return (
     <div
@@ -1952,7 +2116,21 @@ function Composer({
       ) : null}
       <Collapsible open={Boolean(showBanner)}>
         <div className="flex items-center gap-2 rounded-t-[16px] border-b border-line/60 bg-[color-mix(in_oklab,var(--ink)_2.8%,transparent)] px-4 py-1.5 text-[11.5px] text-ink2">
-          {videoMode ? (
+          {ompMissingWorkspace ? (
+            <>
+              <Icon name="folder" size={12.5} className="shrink-0 text-accent" />
+              <span className="min-w-0 flex-1 truncate">
+                {t("chat.ompNeedWorkspace")}
+              </span>
+              <button
+                type="button"
+                onClick={onChooseWorkspace}
+                className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent-soft"
+              >
+                {t("chat.ompChooseWorkspace")}
+              </button>
+            </>
+          ) : videoMode ? (
             <>
               <Icon name="film" size={12.5} className="shrink-0 text-accent" />
               <span className="min-w-0 flex-1 truncate">
@@ -1998,7 +2176,7 @@ function Composer({
       </Collapsible>
 
       <div className="px-3.5 pb-1.5 pt-3">
-        {images.length ? (
+        {!omp && images.length ? (
           <div className="mb-2 flex flex-wrap items-center gap-2 border-b border-line/50 pb-2">
             {images.map((path, index) => (
               <div key={path} className="group relative animate-pop-in">
@@ -2028,11 +2206,13 @@ function Composer({
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           placeholder={
-            videoMode
-              ? t("chat.videoPlaceholder")
-              : voiceMode
-                ? t("chat.voicePlaceholder")
-                : ""
+            omp
+              ? t("chat.ompPlaceholder")
+              : videoMode
+                ? t("chat.videoPlaceholder")
+                : voiceMode
+                  ? t("chat.voicePlaceholder")
+                  : ""
           }
           textareaRef={textareaRef}
         />
@@ -2040,6 +2220,19 @@ function Composer({
 
       <div className="flex items-center gap-2 px-2 pb-2 pt-0.5">
         <div className="flex shrink-0 items-center gap-0.5">
+          <span title={t("chat.agentMode")} className="mr-1">
+            <Segmented
+              size="sm"
+              value={agent}
+              options={[
+                { value: "mina", label: t("chat.agentMina") },
+                { value: "omp", label: t("chat.agentOmp") },
+              ]}
+              onChange={onAgentChange}
+            />
+          </span>
+          {agent === "mina" ? (
+            <>
           <button
             type="button"
             onClick={onAddImages}
@@ -2230,31 +2423,120 @@ function Composer({
               </div>
             </Popover>
           </div>
-
+            </>
+          ) : (
+            <div className="relative" ref={workspaceRef}>
+              <button
+                type="button"
+                onClick={() => setWorkspaceOpen((open) => !open)}
+                aria-label={t("chat.ompWorkspace")}
+                aria-expanded={workspaceOpen}
+                title={workspaceName ?? t("chat.ompWorkspaceMissing")}
+                className={cx(
+                  "inline-flex h-[30px] max-w-[180px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors duration-150 tactile",
+                  workspaceName
+                    ? "bg-accent-soft text-accent"
+                    : "text-ink3 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
+                )}
+              >
+                <Icon name="folder" size={12.5} className="shrink-0" />
+                <span className="truncate">
+                  {workspaceName ?? t("chat.ompWorkspaceMissing")}
+                </span>
+                <Icon
+                  name="chevronDown"
+                  size={10}
+                  className={cx(
+                    "shrink-0 opacity-75 transition-transform duration-150",
+                    workspaceOpen && "rotate-180",
+                  )}
+                />
+              </button>
+              <Popover
+                open={workspaceOpen}
+                direction="up"
+                className="absolute bottom-[calc(100%+10px)] left-0 z-30 w-[268px] p-2"
+              >
+                <div className="max-h-[260px] space-y-0.5 overflow-y-auto pr-0.5">
+                  {workspaces.length ? (
+                    workspaces.map((workspace) => {
+                      const selected = workspaceId === workspace.path;
+                      return (
+                        <button
+                          key={workspace.path}
+                          type="button"
+                          onClick={() => {
+                            onSelectWorkspace(workspace.path);
+                            setWorkspaceOpen(false);
+                          }}
+                          title={workspace.path}
+                          className={cx(
+                            "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12px] transition-colors",
+                            selected
+                              ? "bg-accent-soft/75 font-medium text-ink"
+                              : "text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
+                          )}
+                        >
+                          <Icon
+                            name="folder"
+                            size={12.5}
+                            className={cx("shrink-0", selected ? "text-accent" : "text-ink3")}
+                          />
+                          <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
+                          {selected ? (
+                            <Icon name="check" size={12} className="shrink-0 text-accent" />
+                          ) : null}
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <div className="px-2.5 py-2 text-[11.5px] text-ink3">
+                      {t("chat.ompNoWorkspace")}
+                    </div>
+                  )}
+                </div>
+                <div className="mt-1.5 border-t border-line pt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceOpen(false);
+                      onChooseWorkspace();
+                    }}
+                    className="flex h-[28px] w-full items-center gap-1.5 rounded-[7px] px-2 text-left text-[11.5px] font-medium text-accent transition-colors hover:bg-accent-soft"
+                  >
+                    <Icon name="plus" size={12} />
+                    <span>{t("chat.ompChooseWorkspace")}</span>
+                  </button>
+                </div>
+              </Popover>
+            </div>
+          )}
         </div>
 
         <div className="ml-auto flex min-w-0 items-center gap-1">
-          <ModelThinkingPicker
-            open={modelPickerOpen}
-            onOpenChange={onModelPickerOpenChange}
-            engines={engines}
-            engineId={engine?.id ?? null}
-            value={model}
-            onPick={onPickModel}
-            onGoProviders={onGoProviders}
-            onOpenParams={onOpenParams}
-            thinkingMode={thinkingMode}
-            reasoningEffort={reasoningEffort}
-            onThinkingChange={onThinkingChange}
-            switchingModel={switchingModel}
-          />
+          {agent === "mina" ? (
+            <ModelThinkingPicker
+              open={modelPickerOpen}
+              onOpenChange={onModelPickerOpenChange}
+              engines={engines}
+              engineId={engine?.id ?? null}
+              value={model}
+              onPick={onPickModel}
+              onGoProviders={onGoProviders}
+              onOpenParams={onOpenParams}
+              thinkingMode={thinkingMode}
+              reasoningEffort={reasoningEffort}
+              onThinkingChange={onThinkingChange}
+              switchingModel={switchingModel}
+            />
+          ) : null}
 
           {streaming ? (
             <button
               type="button"
               onClick={onStop}
-              title={t("chat.stopGenerating")}
-              aria-label={t("chat.stopGenerating")}
+              title={omp ? t("chat.ompCancelTurn") : t("chat.stopGenerating")}
+              aria-label={omp ? t("chat.ompCancelTurn") : t("chat.stopGenerating")}
               className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent transition-[background-color,color,transform] duration-150 ease-[var(--ease-spring)] hover:bg-accent-fill hover:text-on-accent-fill active:scale-95"
             >
               <span aria-hidden="true" className="h-[9px] w-[9px] rounded-[2.5px] bg-current" />

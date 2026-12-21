@@ -6,6 +6,7 @@
 // started at launch, or reachable from the UI.
 #![allow(dead_code)]
 
+mod acp;
 mod adult;
 mod audio;
 mod chat;
@@ -62,6 +63,7 @@ fn install_termination_cleanup(state: Arc<AppState>) {
             _ = interrupt.recv() => {}
         }
         state.log_line("app", "info", "收到退出信号，正在退出");
+        state.acp.shutdown();
         state.runtime.kill_all_now(&state);
         std::process::exit(0);
     });
@@ -106,6 +108,7 @@ fn install_tray(app: &mut tauri::App, state: Arc<AppState>) -> Option<tauri::tra
                 }
             }
             "quit" => {
+                state.acp.shutdown();
                 state.runtime.kill_all_now(&state);
                 app.exit(0);
             }
@@ -186,10 +189,15 @@ pub fn run() {
             commands::move_chat,
             commands::set_chat_persona,
             commands::set_chat_voice,
+            commands::set_chat_agent,
             commands::clear_chat,
             commands::send_message,
             commands::generate_video,
             commands::stop_message,
+            commands::acp_send,
+            commands::acp_cancel,
+            commands::acp_stop,
+            commands::acp_respond_permission,
             commands::workspaces,
             commands::add_workspace,
             commands::choose_workspace,
@@ -256,6 +264,7 @@ pub fn run() {
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
                 if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
                     state.tts_player.stop(&state);
+                    state.acp.shutdown();
                     state.runtime.kill_all_now(&state);
                 }
             }

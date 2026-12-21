@@ -307,7 +307,7 @@ function providerEngine(provider, now) {
  * @param {"chat"|"settings"|"resources"} options.page  初始页（settings.lastPage）
  * @param {string} options.version  应用版本号（写进 snapshot.version）
  */
-export function buildFixtures({ theme = "light", page = "chat", version = "dev" } = {}) {
+export function buildFixtures({ theme = "light", page = "chat", version = "dev", ompChat = false } = {}) {
   const now = Math.floor(Date.now() / 1000);
   const fixtureProviders = providers();
   const providerEngines = fixtureProviders
@@ -655,6 +655,31 @@ export function buildFixtures({ theme = "light", page = "chat", version = "dev" 
     });
   }
 
+  // omp 编码会话：活跃线程处于 omp 模式，composer 显示引擎切换与工作目录。
+  const ompMessages = [
+    message({ id: "o1", role: "user", content: "修一下登录页的 bug", createdAt: now - 60 }),
+    message({
+      id: "o2",
+      role: "assistant",
+      content: "已定位到登录表单的校验分支，正在修复。",
+      model: "omp",
+      createdAt: now - 30,
+    }),
+  ];
+  if (ompChat) {
+    threads.push({
+      id: "thread-omp",
+      title: "修一下登录页的 bug",
+      updatedAt: now - 30,
+      pinnedAt: null,
+      workspaceId: "~/zhuo/mina",
+      personaId: null,
+      voiceReplies: false,
+      agent: "omp",
+      messages: ompMessages,
+    });
+  }
+
   const snapshot = {
     version,
     supportDir: "~/Library/Application Support/MINA",
@@ -709,7 +734,11 @@ export function buildFixtures({ theme = "light", page = "chat", version = "dev" 
     },
     activeEngine: null,
     defaultEngine: null,
-    chat: { threads, activeThreadId: "thread-overview", conversation },
+    chat: {
+      threads,
+      activeThreadId: ompChat ? "thread-omp" : "thread-overview",
+      conversation: ompChat ? ompMessages : conversation,
+    },
     workspaces: [
       { path: "~/zhuo/mina", name: "mina", sortIndex: 0, pinnedAt: null },
     ],
