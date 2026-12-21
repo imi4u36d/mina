@@ -191,6 +191,19 @@ export function SettingsPage() {
       .finally(() => setOmpBusy(null));
   }, [section, toast]);
 
+  // 后端报告操作在进行时轮询：重挂载的探测若拿到 busy，操作结束后没有
+  // 回调清状态，界面会永久停在「进行中」；轮询到 busy 变 false 即自清。
+  useEffect(() => {
+    if (section !== "omp" || !ompStatus?.busy) return;
+    const timer = window.setInterval(() => {
+      api
+        .ompStatus()
+        .then((status) => setOmpStatus(status))
+        .catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [section, ompStatus?.busy]);
+
   // 数字框允许先输入再提交：输入过程中不强行夹取，失焦或回车时落到 12–18。
   const commitFontPx = () => {
     const parsed = Math.round(Number(fontDraft));
@@ -1317,6 +1330,11 @@ export function SettingsPage() {
                     ) : (
                       <span>
                         {t("settings.ompNotInstalledDetail")}
+                        {ompStatus?.busy ? (
+                          <span className="mt-0.5 block text-[10px] text-ink3">
+                            {t("settings.ompOpRunning")}
+                          </span>
+                        ) : null}
                         {ompStatus?.note ? (
                           <span className="mt-0.5 block break-all text-[10px] text-ink3">
                             {ompStatus.note}
