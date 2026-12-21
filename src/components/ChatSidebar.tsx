@@ -29,16 +29,18 @@ import {
   MenuLabel,
   Modal,
   SearchInput,
+  Segmented,
   useOverlayEscape,
 } from "./ui";
 
-/// 对话侧边栏：上半管理项目（本地目录，后端 workspaces.json），下半是选中
-/// 项目归属的对话。点选项目即切换工作上下文：对话列表按它过滤，新对话挂在
-/// 它下面；打开某段对话后选择跟随它的归属项目。侧边栏贴着对话页左缘展开，
-/// 推动（而不是盖住）对话内容；收起后对话区顶满。
+/// 对话侧边栏，两种形态按模式切换：Mina 模式的会话列表与项目无关（平铺全部、
+/// 按日期分组）；code 模式会话与 Mina 完全独立，omp 会话按归属项目分组平铺
+/// （组头即项目，点选组头即选中该项目，新对话挂在它下面）。侧边栏贴着对话页
+/// 左缘展开，推动（而不是盖住）对话内容；收起后对话区顶满。
 ///
-/// 项目的新增走原生目录选择器（choose_workspace）；移除只把项目撤出列表，
-/// 挂在它下面的对话保留，可从对话菜单「移动到项目」重新归属。
+/// 项目（后端 workspaces.json 的本地目录）只属于 code 模式：新增走原生目录
+/// 选择器（choose_workspace）；移除只把项目撤出列表，挂在它下面的对话保留，
+/// 可从对话菜单「移动到项目」重新归属。
 ///
 /// 表面与对话区同背景、无边框：侧边栏与内容融为一体，边界只由内容与右缘
 /// 拖拽热区给出。
@@ -60,9 +62,13 @@ type SidebarMenu = {
 export function ChatSidebar({
   open,
   onClose,
+  agent,
+  onAgentChange,
 }: {
   open: boolean;
   onClose: () => void;
+  agent: "mina" | "omp";
+  onAgentChange: (agent: "mina" | "omp") => void;
 }) {
   const { t } = useTranslation();
   const chat = useApp((state) => state.snapshot?.chat);
@@ -110,14 +116,16 @@ export function ChatSidebar({
     return [...pinned, ...rest];
   }, [workspaces]);
 
+  // 会话按模式完全独立：code 模式只看 omp 会话且不做工作区过滤（分组平铺），
+  // Mina 模式只看非 omp 会话并保留按选中项目过滤的原设计。
   const threads = useMemo(
     () =>
-      (chat?.threads ?? []).filter(
-        (thread) =>
-          threadHasContent(thread) &&
-          (!activeWorkspaceId || thread.workspaceId === activeWorkspaceId),
-      ),
-    [chat?.threads, activeWorkspaceId],
+      (chat?.threads ?? []).filter((thread) => {
+        if (!threadHasContent(thread)) return false;
+        if (agent === "omp") return thread.agent === "omp";
+        return (thread.agent ?? "mina") === "mina";
+      }),
+    [chat?.threads, agent],
   );
   const activeThreadId = chat?.activeThreadId ?? null;
 
@@ -136,6 +144,48 @@ export function ChatSidebar({
     );
   }, [threads, query]);
   const groups = useMemo(() => groupThreads(filtered), [filtered, t]);
+
+  // code 模式的项目分组：会话挂在归属项目组下、按更新时间倒序；无线程归属
+  // 工作区的会话进「无项目」组，排最后。
+  const projectGroups = useMemo(() => {
+    const byPath = new Map<string, ChatThread[]>();
+    const orphans: ChatThread[] = [];
+    for (const thread of filtered) {
+      if (thread.workspaceId) {
+        const bucket = byPath.get(thread.workspaceId);
+        if (bucket) bucket.push(thread);
+        else byPath.set(thread.workspaceId, [thread]);
+      } else {
+        orphans.push(thread);
+      }
+    }
+    const rows: Array<{
+      key: string;
+      path: string | null;
+      label: string;
+      threads: ChatThread[];
+    }> = [];
+    // 所有项目都列出来：新加的项目还没有会话也要出现，才能被选为目标。
+    for (const workspace of projects) {
+      rows.push({
+        key: workspace.path,
+        path: workspace.path,
+        label: workspace.name,
+        threads: [...(byPath.get(workspace.path) ?? [])].sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        ),
+      });
+    }
+    if (orphans.length) {
+      rows.push({
+        key: "__none",
+        path: null,
+        label: t("chat.noProject"),
+        threads: [...orphans].sort((a, b) => b.updatedAt - a.updatedAt),
+      });
+    }
+    return rows;
+  }, [filtered, projects, t]);
 
   // Escape 关侧边栏；菜单或弹窗在栈顶时先由它们消费按键，侧边栏保持不动。
   // 切到其他页面后不再响应 Escape，免得在设置页按 Esc 把看不见的侧边栏收掉。
@@ -223,10 +273,23 @@ export function ChatSidebar({
     }
   };
 
+  // 点组头选项目（新对话的归属目标），箭头单独控制折叠。
   const selectProject = (path: string | null) => {
     setActiveWorkspaceId(path);
     setMenu(null);
   };
+
+  // 项目组折叠态：箭头点击收起/展开线程列表。
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const toggleGroup = (key: string) =>
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
   const pinProject = async (workspace: Workspace) => {
     try {
@@ -323,6 +386,44 @@ export function ChatSidebar({
     });
   };
 
+  // 搜索开关头：两种形态共用——Mina 形态在对话区顶部，code 形态在分组列表顶部。
+  const searchHeader = (
+    <div className="flex h-[30px] shrink-0 items-center gap-1 pl-3 pr-1.5">
+      {searchOpen ? (
+        <>
+          <SearchInput
+            size="sm"
+            value={query}
+            onChange={setQuery}
+            placeholder={t("chat.searchTitles")}
+            containerClassName="min-w-0 flex-1"
+          />
+          <IconButton
+            size="iconXs"
+            icon="close"
+            label={t("chat.clearSearch")}
+            onClick={() => {
+              setSearchOpen(false);
+              setQuery("");
+            }}
+          />
+        </>
+      ) : (
+        <>
+          <span className="min-w-0 flex-1 text-[10.5px] font-semibold tracking-[0.03em] text-ink3/85">
+            {t("chat.conversations")}
+          </span>
+          <IconButton
+            size="iconXs"
+            icon="search"
+            label={t("chat.searchTitles")}
+            onClick={() => setSearchOpen(true)}
+          />
+        </>
+      )}
+    </div>
+  );
+
   return (
     <aside
       className={cx(
@@ -342,79 +443,29 @@ export function ChatSidebar({
         aria-hidden={!open || undefined}
         inert={!open}
       >
-        {/* 项目区 */}
-        <div className="flex h-[42px] shrink-0 items-center gap-1.5 border-b border-line/70 px-3">
-          <Icon name="folder" size={13} className="shrink-0 text-ink3" />
-          <span className="text-[12px] font-semibold tracking-[-0.01em] text-ink">
-            {t("chat.projects")}
-          </span>
-          <IconButton
-            size="iconXs"
-            icon="plus"
-            label={t("chat.addProject")}
-            title={t("chat.addProjectHint")}
-            className="ml-auto"
-            onClick={() => void addProject()}
-          />
-          <IconButton
-            size="iconXs"
-            icon="close"
-            label={t("chat.collapseSidebar")}
-            onClick={onClose}
-          />
-        </div>
-
+        {/* 对话引擎切换：Mina 走模型提供商；code 走 omp 编码 agent（ACP）。 */}
         <div
-          className="sidebar-scroll-mask max-h-[34%] shrink-0 overflow-y-auto px-2 pb-1.5 pt-1.5"
-          onScroll={() => {
-            if (menu) setMenu(null);
-          }}
+          className="flex h-[42px] shrink-0 items-center border-b border-line/70 px-2.5"
+          title={t("chat.agentMode")}
         >
-          {projects.length === 0 ? (
-            <button
-              type="button"
-              onClick={() => void addProject()}
-              title={t("chat.addProjectHint")}
-              className="flex h-[31px] w-full items-center justify-center gap-1.5 rounded-[8px] border border-dashed border-line text-[12px] text-ink3 transition-colors duration-150 hover:border-accent-line hover:text-accent tactile"
-            >
-              <Icon name="plus" size={12} />
-              {t("chat.addProject")}
-            </button>
-          ) : null}
-          <div className={projects.length === 0 ? undefined : "mb-1"}>
-            <ProjectRow
-              workspace={null}
-              selected={activeWorkspaceId === null}
-              menuOpen={false}
-              onSelect={() => selectProject(null)}
-              onMenu={() => undefined}
-            />
-            {projects.map((workspace) => (
-              <ProjectRow
-                key={workspace.path}
-                workspace={workspace}
-                selected={activeWorkspaceId === workspace.path}
-                menuOpen={
-                  menu?.kind === "project" && menu.id === workspace.path
-                }
-                onSelect={() => selectProject(workspace.path)}
-                onMenu={(event, fromContextMenu) =>
-                  openMenuAt(
-                    event,
-                    { kind: "project", id: workspace.path },
-                    fromContextMenu,
-                  )
-                }
-              />
-            ))}
-          </div>
+          <Segmented
+            size="sm"
+            className="w-full [&>button]:flex-1 [&>button]:justify-center"
+            value={agent}
+            options={[
+              { value: "mina", label: t("chat.agentMina") },
+              { value: "omp", label: t("chat.agentOmp") },
+            ]}
+            onChange={onAgentChange}
+          />
         </div>
 
-        {/* 对话区：标题行兼搜索开关——计数与常驻搜索框都去掉，保持简洁。 */}
-        <div className="flex min-h-0 flex-1 flex-col border-t border-line/70">
-          <div className="flex h-[30px] shrink-0 items-center gap-1 pl-3 pr-1.5">
-            {searchOpen ? (
-              <>
+        {agent === "omp" ? (
+          <>
+            {/* 项目区头：标题即「项目」（侧边栏列的就是项目组），搜索与添加
+                两个动作靠右成组；搜索展开时标题让位给输入框。 */}
+            <div className="flex h-[34px] shrink-0 items-center gap-1 border-b border-line/70 pl-3 pr-1.5">
+              {searchOpen ? (
                 <SearchInput
                   size="sm"
                   value={query}
@@ -422,6 +473,12 @@ export function ChatSidebar({
                   placeholder={t("chat.searchTitles")}
                   containerClassName="min-w-0 flex-1"
                 />
+              ) : (
+                <span className="min-w-0 flex-1 text-[12px] font-semibold tracking-[-0.01em] text-ink">
+                  {t("chat.projects")}
+                </span>
+              )}
+              {searchOpen ? (
                 <IconButton
                   size="iconXs"
                   icon="close"
@@ -431,21 +488,161 @@ export function ChatSidebar({
                     setQuery("");
                   }}
                 />
-              </>
-            ) : (
-              <>
-                <span className="min-w-0 flex-1 text-[10.5px] font-semibold tracking-[0.03em] text-ink3/85">
-                  {t("chat.conversations")}
-                </span>
+              ) : (
                 <IconButton
                   size="iconXs"
                   icon="search"
                   label={t("chat.searchTitles")}
                   onClick={() => setSearchOpen(true)}
                 />
-              </>
-            )}
-          </div>
+              )}
+              <IconButton
+                size="iconXs"
+                icon="plus"
+                label={t("chat.addProject")}
+                title={t("chat.addProjectHint")}
+                onClick={() => void addProject()}
+              />
+            </div>
+            <div
+              className="sidebar-scroll-mask min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1.5"
+              onScroll={() => {
+                if (menu) setMenu(null);
+              }}
+            >
+              {projectGroups.length === 0 ? (
+                query ? (
+                  <div className="px-2 py-8 text-center">
+                    <div className="text-[11.5px] text-ink3">{t("chat.noMatchingChats")}</div>
+                    <button
+                      type="button"
+                      onClick={() => setQuery("")}
+                      className="mt-1.5 text-[11.5px] font-medium text-accent hover:underline"
+                    >
+                      {t("chat.clearSearch")}
+                    </button>
+                  </div>
+                ) : (
+                  <Empty
+                    icon="chat"
+                    title={t("chat.noChatsYet")}
+                    detail={t("chat.noChatsDetail")}
+                    className="!px-4 !py-14"
+                  />
+                )
+              ) : (
+                projectGroups.map((group) => {
+                  const path = group.path;
+                  const collapsed = collapsedGroups.has(group.key);
+                  return (
+                    <div key={group.key} className="mb-2">
+                      {/* 组头对齐参考布局：左＝图标磁贴 + 大名字（点击选为
+                          新对话目标），右＝折叠箭头、项目操作、组内新建。 */}
+                      <div className="group/pj relative flex h-[34px] items-center gap-1 pr-1">
+                        <button
+                          type="button"
+                          onClick={() => selectProject(path)}
+                          title={path ?? undefined}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                        >
+                          <span
+                            className={cx(
+                              "flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[8px]",
+                              path !== null && path === activeWorkspaceId
+                                ? "bg-accent-soft text-accent"
+                                : "bg-well text-ink3 dark:bg-raised",
+                            )}
+                          >
+                            <Icon name="folder" size={13} />
+                          </span>
+                          <span
+                            className={cx(
+                              "truncate text-[13.5px] font-semibold tracking-[-0.01em]",
+                              path !== null && path === activeWorkspaceId
+                                ? "text-accent"
+                                : "text-ink",
+                            )}
+                          >
+                            {group.label}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleGroup(group.key)}
+                          aria-expanded={!collapsed}
+                          aria-label={group.label}
+                          className={cx(
+                            "flex h-[26px] w-[28px] shrink-0 items-center justify-center rounded-[8px] text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
+                            collapsed &&
+                              "bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] text-ink2",
+                          )}
+                        >
+                          <Icon
+                            name="chevronDown"
+                            size={12}
+                            className={cx(
+                              "transition-transform duration-150",
+                              collapsed && "-rotate-90",
+                            )}
+                          />
+                        </button>
+                        {path !== null ? (
+                          <button
+                            type="button"
+                            data-menu-trigger
+                            aria-label={t("chat.projectActions")}
+                            onClick={(event) =>
+                              openMenuAt(event, { kind: "project", id: path }, false)
+                            }
+                            className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink"
+                          >
+                            <Icon name="more" size={13} />
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => void useApp.getState().startNewChat(path, "omp")}
+                          title={t("chat.newChatAction")}
+                          aria-label={t("chat.newChatAction")}
+                          className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink"
+                        >
+                          <Icon name="plus" size={13} strokeWidth={1.8} />
+                        </button>
+                      </div>
+                      {collapsed ? null : group.threads.length === 0 ? (
+                        <div className="px-6 py-1 text-[11px] text-ink3/70">
+                          {t("chat.noChatsYet")}
+                        </div>
+                      ) : (
+                        group.threads.map((thread) => (
+                            <ThreadRow
+                              key={thread.id}
+                              thread={thread}
+                              active={activeThreadId === thread.id}
+                              streaming={streamingThreadIds.has(thread.id)}
+                              menuOpen={menu?.kind === "thread" && menu.id === thread.id}
+                              onOpen={() => void openThread(thread)}
+                              onMenu={(event, fromContextMenu) =>
+                                openMenuAt(
+                                  event,
+                                  { kind: "thread", id: thread.id },
+                                  fromContextMenu,
+                                )
+                              }
+                            />
+                          ))
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </>
+        ) : (
+        <>
+        {/* 对话区：Mina 会话与项目无关，平铺全部（按日期分组）；标题行兼搜索开关。 */}
+        <div className="flex min-h-0 flex-1 flex-col">
+          {searchHeader}
 
           <div
             className="sidebar-scroll-mask min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1"
@@ -465,13 +662,6 @@ export function ChatSidebar({
                     {t("chat.clearSearch")}
                   </button>
                 </div>
-              ) : activeWorkspaceId ? (
-                <Empty
-                  icon="chat"
-                  title={t("chat.noChatsInProject")}
-                  detail={t("chat.noChatsInProjectDetail")}
-                  className="!px-4 !py-14"
-                />
               ) : (
                 <Empty
                   icon="chat"
@@ -508,6 +698,8 @@ export function ChatSidebar({
             )}
           </div>
         </div>
+        </>
+        )}
       </div>
 
       {open ? (
@@ -516,8 +708,18 @@ export function ChatSidebar({
           aria-orientation="vertical"
           aria-label={t("chat.resizeSidebar")}
           onPointerDown={startResize}
-          className="absolute inset-y-0 right-0 z-10 w-[6px] cursor-col-resize touch-none transition-colors hover:bg-accent/20"
-        />
+          className="group absolute inset-y-0 right-0 z-10 flex w-[6px] cursor-col-resize touch-none items-center justify-center"
+        >
+          {/* 调宽反馈只给一枚居中的小圆药丸：悬停或拖动时点亮，避免整条
+              边缘亮成硬边竖条、和舞台圆角撞在一起。 */}
+          <span
+            aria-hidden="true"
+            className={cx(
+              "h-[36px] w-[4px] rounded-full bg-accent transition-opacity duration-200",
+              dragWidth === null ? "opacity-0 group-hover:opacity-45" : "opacity-45",
+            )}
+          />
+        </div>
       ) : null}
 
       {menuThread && menu?.kind === "thread" ? (
@@ -536,18 +738,20 @@ export function ChatSidebar({
               setMenu(null);
             }}
           />
-          <MenuItem
-            icon="folder"
-            label={t("chat.moveToProject")}
-            onClick={() =>
-              setMenu({
-                kind: "move",
-                id: menuThread.id,
-                left: menu.left,
-                top: menu.top,
-              })
-            }
-          />
+          {agent === "omp" ? (
+            <MenuItem
+              icon="folder"
+              label={t("chat.moveToProject")}
+              onClick={() =>
+                setMenu({
+                  kind: "move",
+                  id: menuThread.id,
+                  left: menu.left,
+                  top: menu.top,
+                })
+              }
+            />
+          ) : null}
           <MenuDivider />
           <MenuItem
             icon="trash"
@@ -561,7 +765,7 @@ export function ChatSidebar({
         </FloatingMenu>
       ) : null}
 
-      {menuThread && menu?.kind === "move" ? (
+      {menuThread && menu?.kind === "move" && agent === "omp" ? (
         <FloatingMenu left={menu.left} top={menu.top} width={200}>
           <MenuLabel>{t("chat.moveToProject")}</MenuLabel>
           <MenuItem
@@ -684,69 +888,8 @@ export function ChatSidebar({
   );
 }
 
-/// 项目行：workspace 为 null 时渲染「全部对话」入口（无菜单）。选中态与
-/// 对话行同一套视觉：底色药丸 + 左缘暖色小条。
-function ProjectRow({
-  workspace,
-  selected,
-  menuOpen,
-  onSelect,
-  onMenu,
-}: {
-  workspace: Workspace | null;
-  selected: boolean;
-  menuOpen: boolean;
-  onSelect: () => void;
-  onMenu: (event: ReactMouseEvent<HTMLElement>, fromContextMenu?: boolean) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="group relative">
-      <button
-        type="button"
-        onClick={onSelect}
-        onContextMenu={workspace ? (event) => onMenu(event, true) : undefined}
-        title={workspace?.path}
-        className={cx(
-          "flex h-[31px] w-full items-center gap-1.5 rounded-[8px] pl-2.5 pr-2 text-left text-[12.5px] transition-colors duration-150 tactile",
-          selected
-            ? "bg-surface font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06),0_0_0_0.5px_rgba(0,0,0,0.05)] dark:bg-raised/90 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-            : "font-normal text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
-        )}
-      >
-        {selected ? (
-          <span className="animate-pop-in absolute left-1 top-1/2 h-3.5 w-[3px] -translate-y-1/2 rounded-full bg-accent" />
-        ) : null}
-        <Icon
-          name={workspace ? "folder" : "chat"}
-          size={12}
-          className={cx("shrink-0", selected ? "text-accent" : "text-ink3")}
-        />
-        {workspace?.pinnedAt ? (
-          <Icon name="pin" size={10} className="shrink-0 text-ink3" />
-        ) : null}
-        <span className="truncate">
-          {workspace ? workspace.name : t("chat.allChats")}
-        </span>
-      </button>
-      {workspace ? (
-        <button
-          type="button"
-          data-menu-trigger
-          aria-label={t("chat.projectActions")}
-          onClick={(event) => onMenu(event, false)}
-          className={cx(
-            "absolute right-1.5 top-1/2 -translate-y-1/2 rounded-[6px] p-0.5 text-ink3 transition-opacity duration-150 hover:bg-well hover:text-ink",
-            menuOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100",
-          )}
-        >
-          <Icon name="more" size={13} />
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
+/// 对话行：标题 + 时间 + 菜单（置顶 / 重命名 / 移动到项目 / 删除）。选中态
+/// 是底色药丸 + 左缘暖色小条。
 function ThreadRow({
   thread,
   active,

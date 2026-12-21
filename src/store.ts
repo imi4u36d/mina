@@ -233,7 +233,7 @@ interface AppStore {
   setModelSquareOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   applyChat: (chat: ChatSnapshot) => void;
-  startNewChat: (workspaceId?: string | null) => Promise<void>;
+  startNewChat: (workspaceId?: string | null, agent?: "mina" | "omp") => Promise<void>;
   selectPageForThread: (threadId: string) => Promise<void>;
 }
 
@@ -1870,12 +1870,12 @@ export const useApp = create<AppStore>((set, get) => ({
     set({ snapshot: { ...snapshot, chat }, activeWorkspaceId: selection });
   },
 
-  startNewChat: async (workspaceId) => {
+  startNewChat: async (workspaceId, agent) => {
     const { snapshot, activeWorkspaceId } = get();
     const resolvedWorkspaceId =
       workspaceId ?? validWorkspaceId(snapshot?.workspaces ?? [], activeWorkspaceId);
     try {
-      const chat = await api.newChat(resolvedWorkspaceId);
+      const chat = await api.newChat(resolvedWorkspaceId, agent);
       get().applyChat(chat);
       set({ page: "chat" });
       requestAnimationFrame(() =>

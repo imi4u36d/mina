@@ -710,8 +710,17 @@ pub fn chat_snapshot(state: Shared<'_>) -> ChatSnapshot {
 }
 
 #[tauri::command]
-pub fn new_chat(state: Shared<'_>, workspace_id: Option<String>) -> ChatSnapshot {
+pub fn new_chat(
+    state: Shared<'_>,
+    workspace_id: Option<String>,
+    agent: Option<String>,
+) -> ChatSnapshot {
     let thread = state.chat.new_thread(workspace_id);
+    // 会话引擎归属由输入框模式决定：code 模式的新会话直接归 omp，
+    // 否则前端只能事后靠默认 mina 猜，视图会被拽走。
+    if agent.as_deref() == Some("omp") {
+        state.chat.set_agent(&thread.id, "omp");
+    }
     if let Some(default_persona) =
         crate::personas::default_persona(state.inner()).map(|persona| persona.id)
     {

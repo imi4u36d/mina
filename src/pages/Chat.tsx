@@ -59,9 +59,8 @@ import type {
   ModelRow,
   Persona,
   Settings,
-  Workspace,
 } from "../lib/types";
-import { useApp, type StreamState } from "../store";
+import { threadHasContent, useApp, type StreamState } from "../store";
 
 /// 输入框一次最多几张附件：与原生版的视觉输入上限一致。
 const MAX_ATTACHMENTS = 4;
@@ -102,6 +101,7 @@ export function ChatPage() {
   const engines = providerEngines;
   const personas = useApp((state) => state.snapshot?.personas) ?? [];
   const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
+  const activeWorkspaceId = useApp((state) => state.activeWorkspaceId);
   const settings = useApp((state) => state.snapshot?.settings);
   const selectedEngineId = useApp((state) => state.selectedEngine);
   const selectedModel = useApp((state) => state.selectedModel);
@@ -125,7 +125,21 @@ export function ChatPage() {
   const conversation = chat?.conversation ?? [];
   const activeThreadId = chat?.activeThreadId ?? null;
   const activeThread = chat?.threads.find((thread) => thread.id === activeThreadId) ?? null;
-  const isOmp = (activeThread?.agent ?? "mina") === "omp";
+  // 对话引擎是视图级状态：Mina 与 code 的会话完全独立，切换只换看哪份会话
+  // 列表、输入框走哪个引擎，不再改写会话归属。
+  const [mode, setMode] = useState<"mina" | "omp">(() => {
+    const snapshot = useApp.getState().snapshot;
+    const thread = snapshot?.chat.threads.find(
+      (row) => row.id === snapshot?.chat.activeThreadId,
+    );
+    return (thread?.agent ?? "mina") === "omp" ? "omp" : "mina";
+  });
+  // 快照异步到达、会话被外部切换或引擎归属被改写时，模式跟随活跃会话校正。
+  useEffect(() => {
+    if (!activeThread) return;
+    setMode(activeThread.agent === "omp" ? "omp" : "mina");
+  }, [activeThread?.id, activeThread?.agent]);
+  const isOmp = mode === "omp";
   const defaultPersonaId = resolvePersonaId(personas, settings?.defaultPersonaId);
   const engine =
     engines.find((row) => row.id === selectedEngineId) ??
@@ -344,35 +358,26 @@ export function ChatPage() {
     }
   };
 
-  const handleSetAgent = async (next: "mina" | "omp") => {
-    if (!activeThread) return;
-    const currentAgent = activeThread.agent ?? "mina";
-    if (currentAgent === next) return;
-    if (currentAgent === "omp" && next === "mina" && streaming) {
-      try {
-        await api.acpStop(activeThread.id);
-      } catch (error) {
-        toast("error", errorMessage(error));
-      }
-    }
-    try {
-      const nextChat = await api.setChatAgent(activeThread.id, next);
-      applyChat(nextChat);
-      if (next === "omp") setImages([]);
-    } catch (error) {
-      toast("error", errorMessage(error));
+  // 模式切换 = 视图切换：落到目标模式列表里最近更新的一条会话；没有就回
+  // 空态。流式会话不中断——它留在自己的列表里继续跑。
+  const handleSetMode = (next: "mina" | "omp") => {
+    if (next === mode) return;
+    setMode(next);
+    const chat = useApp.getState().snapshot?.chat;
+    if (!chat) return;
+    const latest = chat.threads
+      .filter(
+        (thread) =>
+          threadHasContent(thread) && (next === "omp") === (thread.agent === "omp"),
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    if (latest) {
+      void useApp.getState().selectPageForThread(latest.id);
+    } else {
+      applyChat({ ...chat, activeThreadId: null });
     }
   };
 
-  const handleSelectWorkspace = async (workspaceId: string) => {
-    if (!activeThread) return;
-    try {
-      const nextChat = await api.moveChat(activeThread.id, workspaceId);
-      applyChat(nextChat);
-    } catch (error) {
-      toast("error", errorMessage(error));
-    }
-  };
 
   const handleChooseWorkspace = async () => {
     const before = new Set(workspaces.map((workspace) => workspace.path));
@@ -660,6 +665,8 @@ export function ChatPage() {
       <ChatSidebar
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
+        agent={isOmp ? "omp" : "mina"}
+        onAgentChange={(next) => void handleSetMode(next)}
       />
       <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-[14px] bg-canvas chat-stage-bg">
         {/* 舞台圆角描边层：独立于舞台容器，盖得住顶部渐变层，圆角显形。 */}
@@ -691,7 +698,14 @@ export function ChatPage() {
           ) : null}
           <button
             type="button"
-            onClick={() => void startNewChat()}
+            // Mina 会话与项目无关：新建显式不带工作区；code 模式跟随活跃会话
+            // 的项目，没有会话时留空交给横幅引导选择。
+            onClick={() =>
+              void startNewChat(
+                isOmp ? (activeThread?.workspaceId ?? activeWorkspaceId ?? null) : null,
+                mode,
+              )
+            }
             title={t("chat.newChatTooltip")}
             aria-label={t("chat.newChatAction")}
             className="relative z-10 flex h-[26px] w-[26px] items-center justify-center rounded-full text-ink3 transition-colors duration-[250ms] hover:text-ink2 tactile"
@@ -740,14 +754,8 @@ export function ChatPage() {
           </div>
         ) : (
           <div className="chat-column pb-6 pt-14">
-            {workspaceName || activePersona ? (
+            {activePersona ? (
               <div className="mb-3 flex flex-wrap items-center justify-center gap-1.5">
-                {workspaceName ? (
-                  <span className="inline-flex h-[22px] items-center gap-1.5 rounded-full border border-line/70 bg-well/80 px-2.5 text-[11px] font-medium text-ink3">
-                    <Icon name="folder" size={11} />
-                    {workspaceName}
-                  </span>
-                ) : null}
                 {activePersona ? (
                   <span className="inline-flex h-[22px] items-center gap-1.5 rounded-full border border-accent-line/55 bg-accent-soft/80 px-2.5 text-[11px] font-medium text-accent">
                     {activePersona.identity?.referenceImages?.[0] ? (
@@ -822,11 +830,7 @@ export function ChatPage() {
               onSend={() => void submit()}
               onStop={() => activeTurnId && void stop(activeTurnId)}
               agent={isOmp ? "omp" : "mina"}
-              onAgentChange={(next) => void handleSetAgent(next)}
-              workspaceId={activeThread?.workspaceId ?? null}
               workspaceName={workspaceName}
-              workspaces={workspaces}
-              onSelectWorkspace={(workspaceId) => void handleSelectWorkspace(workspaceId)}
               onChooseWorkspace={() => void handleChooseWorkspace()}
               onPaste={pasteImages}
               dropActive={dropActive}
@@ -1958,11 +1962,7 @@ function Composer({
   onSend,
   onStop,
   agent,
-  onAgentChange,
-  workspaceId,
   workspaceName,
-  workspaces,
-  onSelectWorkspace,
   onChooseWorkspace,
   onPaste,
   dropActive,
@@ -2011,11 +2011,7 @@ function Composer({
   onSend: () => void;
   onStop: () => void;
   agent: "mina" | "omp";
-  onAgentChange: (agent: "mina" | "omp") => void;
-  workspaceId: string | null;
   workspaceName: string | null;
-  workspaces: Workspace[];
-  onSelectWorkspace: (workspaceId: string) => void;
   onChooseWorkspace: () => void;
   onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   dropActive: boolean;
@@ -2061,8 +2057,8 @@ function Composer({
 }) {
   const { t } = useTranslation();
   const [personaOpen, setPersonaOpen] = useState(false);
-  const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  // 对话页常驻后，键盘快捷键切走页面也要收起身份 / 工作目录弹层。
+  // 对话页常驻后，键盘快捷键切走页面也要收起身份弹层（工作目录弹层在
+  // ChatPage 侧，收起逻辑同理由 ChatPage 自己订阅）。
   useEffect(() => {
     let prev = useApp.getState().page;
     return useApp.subscribe((state) => {
@@ -2071,14 +2067,11 @@ function Composer({
       prev = state.page;
       if (leftChat) {
         setPersonaOpen(false);
-        setWorkspaceOpen(false);
       }
     });
   }, []);
   const closePersona = useCallback(() => setPersonaOpen(false), []);
   const personaRef = useClickOutside<HTMLDivElement>(closePersona);
-  const closeWorkspace = useCallback(() => setWorkspaceOpen(false), []);
-  const workspaceRef = useClickOutside<HTMLDivElement>(closeWorkspace);
   const omp = agent === "omp";
   const canSend = omp
     ? value.trim().length > 0 && !sending && Boolean(workspaceName)
@@ -2222,17 +2215,6 @@ function Composer({
 
       <div className="flex items-center gap-2 px-2 pb-2 pt-0.5">
         <div className="flex shrink-0 items-center gap-0.5">
-          <span title={t("chat.agentMode")} className="mr-1">
-            <Segmented
-              size="sm"
-              value={agent}
-              options={[
-                { value: "mina", label: t("chat.agentMina") },
-                { value: "omp", label: t("chat.agentOmp") },
-              ]}
-              onChange={onAgentChange}
-            />
-          </span>
           {agent === "mina" ? (
             <>
           <button
@@ -2426,112 +2408,24 @@ function Composer({
             </Popover>
           </div>
             </>
-          ) : (
-            <div className="relative" ref={workspaceRef}>
-              <button
-                type="button"
-                onClick={() => setWorkspaceOpen((open) => !open)}
-                aria-label={t("chat.ompWorkspace")}
-                aria-expanded={workspaceOpen}
-                title={workspaceName ?? t("chat.ompWorkspaceMissing")}
-                className={cx(
-                  "inline-flex h-[30px] max-w-[180px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors duration-150 tactile",
-                  workspaceName
-                    ? "bg-accent-soft text-accent"
-                    : "text-ink3 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
-                )}
-              >
-                <Icon name="folder" size={12.5} className="shrink-0" />
-                <span className="truncate">
-                  {workspaceName ?? t("chat.ompWorkspaceMissing")}
-                </span>
-                <Icon
-                  name="chevronDown"
-                  size={10}
-                  className={cx(
-                    "shrink-0 opacity-75 transition-transform duration-150",
-                    workspaceOpen && "rotate-180",
-                  )}
-                />
-              </button>
-              <Popover
-                open={workspaceOpen}
-                direction="up"
-                className="absolute bottom-[calc(100%+10px)] left-0 z-30 w-[268px] p-2"
-              >
-                <div className="max-h-[260px] space-y-0.5 overflow-y-auto pr-0.5">
-                  {workspaces.length ? (
-                    workspaces.map((workspace) => {
-                      const selected = workspaceId === workspace.path;
-                      return (
-                        <button
-                          key={workspace.path}
-                          type="button"
-                          onClick={() => {
-                            onSelectWorkspace(workspace.path);
-                            setWorkspaceOpen(false);
-                          }}
-                          title={workspace.path}
-                          className={cx(
-                            "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12px] transition-colors",
-                            selected
-                              ? "bg-accent-soft/75 font-medium text-ink"
-                              : "text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
-                          )}
-                        >
-                          <Icon
-                            name="folder"
-                            size={12.5}
-                            className={cx("shrink-0", selected ? "text-accent" : "text-ink3")}
-                          />
-                          <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
-                          {selected ? (
-                            <Icon name="check" size={12} className="shrink-0 text-accent" />
-                          ) : null}
-                        </button>
-                      );
-                    })
-                  ) : (
-                    <div className="px-2.5 py-2 text-[11.5px] text-ink3">
-                      {t("chat.ompNoWorkspace")}
-                    </div>
-                  )}
-                </div>
-                <div className="mt-1.5 border-t border-line pt-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWorkspaceOpen(false);
-                      onChooseWorkspace();
-                    }}
-                    className="flex h-[28px] w-full items-center gap-1.5 rounded-[7px] px-2 text-left text-[11.5px] font-medium text-accent transition-colors hover:bg-accent-soft"
-                  >
-                    <Icon name="plus" size={12} />
-                    <span>{t("chat.ompChooseWorkspace")}</span>
-                  </button>
-                </div>
-              </Popover>
-            </div>
-          )}
+          ) : null}
         </div>
 
         <div className="ml-auto flex min-w-0 items-center gap-1">
-          {agent === "mina" ? (
-            <ModelThinkingPicker
-              open={modelPickerOpen}
-              onOpenChange={onModelPickerOpenChange}
-              engines={engines}
-              engineId={engine?.id ?? null}
-              value={model}
-              onPick={onPickModel}
-              onGoProviders={onGoProviders}
-              onOpenParams={onOpenParams}
-              thinkingMode={thinkingMode}
-              reasoningEffort={reasoningEffort}
-              onThinkingChange={onThinkingChange}
-              switchingModel={switchingModel}
-            />
-          ) : null}
+          <ModelThinkingPicker
+            open={modelPickerOpen}
+            onOpenChange={onModelPickerOpenChange}
+            engines={engines}
+            engineId={engine?.id ?? null}
+            value={model}
+            onPick={onPickModel}
+            onGoProviders={onGoProviders}
+            onOpenParams={onOpenParams}
+            thinkingMode={thinkingMode}
+            reasoningEffort={reasoningEffort}
+            onThinkingChange={onThinkingChange}
+            switchingModel={switchingModel}
+          />
 
           {streaming ? (
             <button
