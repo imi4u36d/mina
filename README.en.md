@@ -58,9 +58,25 @@ be stored and switched:
 - Voice descriptions are sent as instructions/parameters to provider TTS. Presets can be
   auditioned; voice replies, read-aloud and `generate_speech` share the default voice.
 
+### omp coding agent
+
+- On first entering the coding agent section in Settings, MINA probes in candidate order
+  `~/.local/bin/omp`, `/opt/homebrew/bin/omp`, `/usr/local/bin/omp`, `~/.bun/bin/omp` (running
+  `--version`), showing the version and path, and offers manual re-detection.
+- When no omp install is detected, clicking "Install omp" runs the official installer
+  (https://omp.sh/install, installing to `~/.local/bin/omp`); this is a one-shot action triggered
+  only by the user.
+- "Check for updates" and "Update" delegate to omp's built-in updater (`omp update --check` /
+  `omp update`), with output shown in the section; MINA never runs background automatic updates.
+  omp's updater yields to installs managed by another host (such as Tern), so only a single writer
+  touches any binary at a time. New versions take effect the next time omp starts; running
+  sessions are unaffected.
+- Model sign-in belongs to omp itself: run `omp` in a terminal and then `/login`. It is
+  independent of MINA's model provider settings.
+
 ### Settings
 
-Settings contains only the six sections relevant to a provider-backed agent:
+Settings contains only the seven sections relevant to a provider-backed agent:
 
 - **Model Providers**: service connections, model capabilities and four global default roles.
 - **General**: system/light/dark appearance, UI font size, accent color, launch at login and
@@ -69,6 +85,7 @@ Settings contains only the six sections relevant to a provider-backed agent:
   system prompt.
 - **Voice**: voice presets, descriptions, audition and default voice.
 - **Identities**: default identity, built-in/custom identities and identity profiles.
+- **Coding agent**: omp detection, one-shot install and delegated updates.
 - **About**: version, support directory and runtime environment.
 
 The default accent is Mina Violet `#7c3aed`. `⌘K` opens the command palette, `⌘1` returns to
@@ -79,6 +96,8 @@ chat, `⌘N` starts a new chat and `⌘,` opens Settings.
 MINA is a **conversational agent that connects to model providers**. It deliberately does not:
 
 - start, stop, install, update or manage any local inference engine;
+- run background automatic updates for external CLIs (such as omp) or manage their model
+  configuration; omp support is limited to detection, one-shot install and delegated updates;
 - provide a model hub, download center, weight manager, shared weights or local model directory
   management;
 - provide overview, gallery or log pages;
