@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -65,6 +66,8 @@ pub struct PromptRequest {
     pub persona_id: Option<String>,
     pub title: Option<String>,
     pub text: String,
+    /// 本轮附件：图片路径，编成 ACP image 内容块随文本块一起发送。
+    pub images: Vec<String>,
     pub cwd: PathBuf,
     pub home: PathBuf,
 }
@@ -412,6 +415,7 @@ struct TurnRecord {
     busy: Arc<AtomicBool>,
     token: CancellationToken,
     text: String,
+    images: Vec<String>,
     cwd: PathBuf,
     home: PathBuf,
     assistant: ChatMessage,
@@ -770,6 +774,7 @@ impl AcpManager {
             persona_id,
             title,
             text,
+            images,
             cwd,
             home,
         } = request;
@@ -796,6 +801,7 @@ impl AcpManager {
                     busy: Arc::new(AtomicBool::new(true)),
                     token: CancellationToken::new(),
                     text,
+                    images,
                     cwd,
                     home,
                     assistant: assistant.clone(),
@@ -921,11 +927,20 @@ impl AcpManager {
         let ctx = client.context(self.sessions.clone(), thread_id, emitter.clone());
         let session_id = client.session_id.clone();
         let text = boot.text.clone();
+        let images = boot.images.clone();
         let token = boot.token.clone();
         let busy = boot.busy.clone();
         let turns = self.turns.clone();
         let dispatch_thread = thread_id.to_string();
         let dispatch_turn = boot.turn_id.clone();
+        // 附件编码放在派发前：spawn 的 async move 不能捕获借用的 emitter。
+        let mut prompt = vec![json!({"type": "text", "text": text})];
+        for image in &images {
+            match image_content_block(Path::new(image)) {
+                Ok(block) => prompt.push(block),
+                Err(error) => emitter.log("warn", &error),
+            }
+        }
         tokio::spawn(async move {
             // 派发前最后一道取消检查：记录仍是本回合时按「已取消」收尾而不
             // 放行 prompt；已被 stop 接管时终态已发射，静默中止。
@@ -949,7 +964,7 @@ impl AcpManager {
                 "session/prompt",
                 json!({
                     "sessionId": session_id,
-                    "prompt": [{"type": "text", "text": text}],
+                    "prompt": prompt,
                 }),
             )
             .await;
@@ -1120,6 +1135,30 @@ fn initialize_request() -> Value {
             "version": env!("CARGO_PKG_VERSION"),
         },
     })
+}
+
+/// 把图片附件编成 ACP image 内容块（`{type, data, mimeType}`，base64 实测
+/// omp 19.8.6 接受）；扩展名不在白名单里时报错，由调用方记日志跳过。
+fn image_content_block(path: &Path) -> Result<Value, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("无法读取附件 {}: {error}", path.display()))?;
+    let mime = match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => return Err(format!("不支持的附件格式: {}", path.display())),
+    };
+    Ok(json!({
+        "type": "image",
+        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+        "mimeType": mime,
+    }))
 }
 
 fn parse_session_model(result: &Value) -> String {
@@ -2073,6 +2112,24 @@ done"#,
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn image_content_block_encodes_png_and_rejects_other_extensions() {
+        let root = temp_dir("image-block");
+        let png = root.join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake-png").unwrap();
+        let block = image_content_block(&png).unwrap();
+        assert_eq!(block["type"], "image");
+        assert_eq!(block["mimeType"], "image/png");
+        assert_eq!(
+            block["data"],
+            base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nfake-png")
+        );
+        let txt = root.join("notes.txt");
+        std::fs::write(&txt, b"hi").unwrap();
+        assert!(image_content_block(&txt).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[tokio::test]
     async fn send_prompt_maps_updates_and_persists_tool_turns() {
         let root = temp_dir("prompt");
@@ -2112,6 +2169,7 @@ done"#,
                     persona_id: None,
                     title: Some("Prompt".into()),
                     text: "hello omp".into(),
+                    images: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2188,6 +2246,7 @@ done"#,
                     persona_id: None,
                     title: None,
                     text: "hello".into(),
+                    images: Vec::new(),
                     cwd: cwd.clone(),
                     home: root.clone(),
                 },
@@ -2209,6 +2268,7 @@ done"#,
                     persona_id: None,
                     title: None,
                     text: "again".into(),
+                    images: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2253,6 +2313,7 @@ done"#,
             persona_id: None,
             title: None,
             text: text.into(),
+            images: Vec::new(),
             cwd: cwd.clone(),
             home: root.clone(),
         };
@@ -2321,6 +2382,7 @@ done"#,
                     persona_id: None,
                     title: None,
                     text: "hello".into(),
+                    images: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2397,6 +2459,7 @@ done"#,
                     persona_id: None,
                     title: None,
                     text: "hello".into(),
+                    images: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2448,6 +2511,7 @@ done"#,
                     persona_id: None,
                     title: None,
                     text: "hello".into(),
+                    images: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2491,6 +2555,7 @@ done"#,
             persona_id: None,
             title: None,
             text: text.into(),
+            images: Vec::new(),
             cwd,
             home: root.clone(),
         };
@@ -2651,6 +2716,7 @@ done"#,
             persona_id: None,
             title: Some("smoke".into()),
             text: "Reply with exactly: OK".into(),
+            images: Vec::new(),
             cwd: std::env::temp_dir(),
             home,
         };

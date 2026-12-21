@@ -1368,14 +1368,22 @@ pub async fn acp_send(
     state: Shared<'_>,
     workspace_id: Option<String>,
     text: String,
+    images: Option<Vec<String>>,
 ) -> Result<SendReceipt, String> {
     let state = state.inner().clone();
-    if text.trim().is_empty() {
+    let images = images.unwrap_or_default();
+    if text.trim().is_empty() && images.is_empty() {
         return Err("消息是空的".into());
     }
     let thread = state.chat.ensure_thread(workspace_id.clone());
     state.chat.set_agent(&thread.id, "omp");
-    if let Some(stored) = ensure_acp_fallback_title(&state.chat, &thread.id, &text) {
+    // 纯图片回合没有正文可摘要：用附件计数兜底标题，侧栏不至于显示「…」。
+    let title_source = if text.trim().is_empty() {
+        format!("图片附件 ×{}", images.len())
+    } else {
+        text.clone()
+    };
+    if let Some(stored) = ensure_acp_fallback_title(&state.chat, &thread.id, &title_source) {
         state.emit(
             "chat://thread-title",
             json!({"threadId": thread.id, "title": stored}),
@@ -1395,6 +1403,7 @@ pub async fn acp_send(
         persona_id: thread.persona_id,
         title: if title.is_empty() { None } else { Some(title) },
         text,
+        images,
         cwd,
         home: state.paths.home.clone(),
     };

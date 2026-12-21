@@ -416,7 +416,7 @@ export function ChatPage() {
     setSending(true);
     try {
       const ok = isOmp
-        ? await sendAcp(text)
+        ? await sendAcp(text, attachments)
         : await send(text, attachments, activePersonaId, voiceMode);
       if (ok) {
         setDraft("");
@@ -440,8 +440,7 @@ export function ChatPage() {
         toast("warning", t("chat.ompNeedWorkspace"));
         return;
       }
-      if (!text) return;
-      await doSend(text, []);
+      await doSend(text, images);
       return;
     }
     if (videoMode && videoCapable) {
@@ -2098,7 +2097,8 @@ function Composer({
   const permissionRef = useClickOutside<HTMLDivElement>(closePermission);
   const omp = agent === "omp";
   const canSend = omp
-    ? value.trim().length > 0 && !sending && Boolean(workspaceName)
+    ? (value.trim().length > 0 || images.length > 0) && !sending &&
+      Boolean(workspaceName)
     : (value.trim().length > 0 || images.length > 0) && !sending;
   const startingEngine =
     !omp &&
@@ -2195,7 +2195,7 @@ function Composer({
       </Collapsible>
 
       <div className="px-3.5 pb-1.5 pt-3">
-        {!omp && images.length ? (
+        {images.length ? (
           <div className="mb-2 flex flex-wrap items-center gap-2 border-b border-line/50 pb-2">
             {images.map((path, index) => (
               <div key={path} className="group relative animate-pop-in">
@@ -2239,8 +2239,6 @@ function Composer({
 
       <div className="flex items-center gap-2 px-2 pb-2 pt-0.5">
         <div className="flex shrink-0 items-center gap-0.5">
-          {agent === "mina" ? (
-            <>
           <button
             type="button"
             onClick={onAddImages}
@@ -2250,6 +2248,8 @@ function Composer({
           >
             <Icon name="plus" size={15} strokeWidth={1.8} />
           </button>
+          {agent === "mina" ? (
+            <>
           {videoCapable ? (
             <button
               type="button"
