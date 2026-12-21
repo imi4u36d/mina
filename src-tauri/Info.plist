@@ -6,5 +6,15 @@
        paths never need quoting; the Dock, menu bar and About box read this. -->
   <key>CFBundleDisplayName</key>
   <string>米娜</string>
+  <!-- NSOpenPanel/NSSavePanel pick their language from the bundle's declared
+       localizations, not straight from the system language: with none declared
+       macOS falls back to the development region (English) and the file picker
+       stays in English on a Chinese system. Declare what the UI actually
+       supports so the native picker follows the system preference. -->
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>en</string>
+  </array>
 </dict>
 </plist>
