@@ -403,16 +403,18 @@ struct TaskContext {
     emitter: Arc<dyn AcpEmitter>,
 }
 
-/// 受理即上屏、会话尚未就绪的回合：占位 assistant 消息与引导参数暂存于此，
-/// 直到 `run_bootstrap` 接管。`cancel` 在会话建立前靠这里的令牌中止引导。
+/// `send_prompt` 受理的回合及其引导状态。`turn_id` 是终态操作的身份凭据：
+/// 只有仍持有线程当前记录的引导/派发任务才能发射终态事件；`busy` 为每回合
+/// 独立的 Arc，旧句柄 teardown 与 `fail_session` 的复位永远碰不到新回合。
 #[derive(Clone)]
-struct BootstrapTurn {
+struct TurnRecord {
+    turn_id: String,
     busy: Arc<AtomicBool>,
+    token: CancellationToken,
     text: String,
     cwd: PathBuf,
     home: PathBuf,
     assistant: ChatMessage,
-    token: CancellationToken,
 }
 
 /// 受理时模型未知的占位值（与 `parse_session_model` 的兜底一致）；
@@ -428,14 +430,10 @@ pub struct AcpManager {
     /// Hermetic tests point this at a scripted fake; production resolves the
     /// real binary through `omp::detect`.
     binary_override: Option<PathBuf>,
-    /// thread_id → 回合忙碌标志。`send_prompt` 同步 CAS 占用，覆盖会话引导
-    /// 窗口（此时 SessionHandle 尚不存在）；回合结束后由 `ctx.running`
-    /// （同一 Arc）复位。
-    running_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
-    /// thread_id → 引导中的回合。未派发 prompt 的终态由 `run_bootstrap`
-    /// 摘除；派发路径由 prompt 任务在 prompt 入队后摘除，保证 `cancel`
-    /// 在入队前始终能找到引导令牌。
-    bootstrapping: Arc<Mutex<HashMap<String, BootstrapTurn>>>,
+    /// thread_id → 当前受理的回合记录。受理时插入；`stop`/`stop_silent` 摘除；
+    /// 忙碌位复位后才允许被新受理替换。引导/派发任务的终态发射与派发前
+    /// 检查都按 `turn_id` 校验身份，旧任务不再持有当前记录时静默中止。
+    turns: Arc<Mutex<HashMap<String, TurnRecord>>>,
 }
 
 impl Default for AcpManager {
@@ -451,8 +449,7 @@ impl AcpManager {
             next_handle_id: AtomicU64::new(1),
             create_lock: tokio::sync::Mutex::new(()),
             binary_override: None,
-            running_flags: Arc::new(Mutex::new(HashMap::new())),
-            bootstrapping: Arc::new(Mutex::new(HashMap::new())),
+            turns: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -463,19 +460,18 @@ impl AcpManager {
             next_handle_id: AtomicU64::new(1),
             create_lock: tokio::sync::Mutex::new(()),
             binary_override: Some(binary),
-            running_flags: Arc::new(Mutex::new(HashMap::new())),
-            bootstrapping: Arc::new(Mutex::new(HashMap::new())),
+            turns: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    /// 每线程唯一的忙碌标志；会话句柄与受理路径共享同一个 Arc，
-    /// 因此 `finish_turn`/`fail_session` 复位它即等于复位受理位。
-    fn running_flag(&self, thread_id: &str) -> Arc<AtomicBool> {
-        self.running_flags
+    /// 线程的当前回合记录是否仍是 `turn_id`：引导/派发任务发射终态与派发
+    /// 前的身份校验依据。
+    fn owns_turn(&self, thread_id: &str, turn_id: &str) -> bool {
+        self.turns
             .lock()
-            .entry(thread_id.to_string())
-            .or_default()
-            .clone()
+            .get(thread_id)
+            .map(|record| record.turn_id == turn_id)
+            .unwrap_or(false)
     }
 
     fn session_client(&self, thread_id: &str) -> Option<SessionClient> {
@@ -516,12 +512,15 @@ impl AcpManager {
         })
     }
 
+    /// `outer_cancel` 为引导令牌：握手全程与之竞速，用户在中途按停止时内联
+    /// 清理子进程并返回 Err，而不是等满握手超时。
     async fn ensure_session(
         &self,
         thread_id: &str,
         cwd: &Path,
         home: &Path,
         emitter: Arc<dyn AcpEmitter>,
+        outer_cancel: Option<&CancellationToken>,
     ) -> Result<SessionClient, String> {
         if let Some(client) = self.session_client_at(thread_id, cwd) {
             return Ok(client);
@@ -607,9 +606,9 @@ impl AcpManager {
         let next_id = Arc::new(AtomicU64::new(1));
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let pending_permissions = Arc::new(Mutex::new(HashMap::new()));
-        // 复用受理路径登记的忙碌位：引导窗口内 send_prompt 已 CAS 占用，
-        // 会话句柄与它共享同一个 Arc，回合结束即整体复位。
-        let running = self.running_flag(thread_id);
+        // 句柄级 running 位只做会话内簿记：受理位住在 TurnRecord.busy（每回合
+        // 独立 Arc），旧句柄 teardown 与 fail_session 碰不到新回合的忙碌位。
+        let running = Arc::new(AtomicBool::new(false));
         let cancel = CancellationToken::new();
         let turn = Arc::new(Mutex::new(None));
         let handle_id = self.next_handle_id.fetch_add(1, Ordering::SeqCst);
@@ -668,9 +667,24 @@ impl AcpManager {
             .await
             .map_err(|_| "omp session/new 超时".to_string())?
         };
-        let new_result = match handshake.await {
-            Ok(result) => result,
-            Err(error) => {
+        // 外层引导令牌与整个握手竞速：取消时内联清理子进程并返回 Err，
+        // 上层按「已取消」立即收尾，不必等握手超时（initialize/session/new
+        // 各 60s）。
+        let raced = if let Some(outer) = outer_cancel {
+            tokio::select! {
+                result = handshake => Some(result),
+                _ = outer.cancelled() => None,
+            }
+        } else {
+            Some(handshake.await)
+        };
+        let new_result = match raced {
+            None => {
+                cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task).await;
+                return Err("omp 引导已取消".into());
+            }
+            Some(Ok(result)) => result,
+            Some(Err(error)) => {
                 cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task).await;
                 return Err(error);
             }
@@ -759,19 +773,35 @@ impl AcpManager {
             cwd,
             home,
         } = request;
-        // 忙碌位同步占用：引导窗口内 SessionHandle 尚不存在，第二个回合只能
-        // 靠管理器级的标志挡下，语义与原先会话上的 CAS 一致。
-        let busy = self.running_flag(&thread_id);
-        if busy
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Err("omp 正在处理当前会话，请先停止或等待完成".into());
-        }
         let user = ChatMessage::user(text.clone(), None, Vec::new());
         let mut assistant = ChatMessage::assistant(ACCEPTED_MODEL.to_string());
         assistant.persona_id = persona_id.clone();
         let turn_id = assistant.id.clone();
+        // 受理登记与忙碌检查在锁内原子完成：已有记录且忙碌位未复位即拒绝
+        // （语义与原先会话上的 CAS 一致）。busy 为本次回合独立的 Arc，旧
+        // 句柄 teardown 与 fail_session 的复位碰不到它。
+        {
+            let mut turns = self.turns.lock();
+            if turns
+                .get(&thread_id)
+                .map(|existing| existing.busy.load(Ordering::SeqCst))
+                .unwrap_or(false)
+            {
+                return Err("omp 正在处理当前会话，请先停止或等待完成".into());
+            }
+            turns.insert(
+                thread_id.clone(),
+                TurnRecord {
+                    turn_id: turn_id.clone(),
+                    busy: Arc::new(AtomicBool::new(true)),
+                    token: CancellationToken::new(),
+                    text,
+                    cwd,
+                    home,
+                    assistant: assistant.clone(),
+                },
+            );
+        }
         emitter.append_turn(&thread_id, &user, &assistant);
         emitter.emit(
             "chat://start",
@@ -788,20 +818,11 @@ impl AcpManager {
             }),
         );
         emitter.log("info", &format!("omp 回合开始：{turn_id}"));
-        self.bootstrapping.lock().insert(
-            thread_id.clone(),
-            BootstrapTurn {
-                busy,
-                text,
-                cwd,
-                home,
-                assistant: assistant.clone(),
-                token: CancellationToken::new(),
-            },
-        );
         let bootstrap_thread = thread_id.clone();
+        let bootstrap_turn = turn_id.clone();
         tokio::spawn(async move {
-            self.run_bootstrap(&bootstrap_thread, emitter).await;
+            self.run_bootstrap(&bootstrap_thread, &bootstrap_turn, emitter)
+                .await;
         });
 
         Ok(SendReceipt {
@@ -817,57 +838,80 @@ impl AcpManager {
     /// Completes an accepted turn: establishes the session, promotes the
     /// placeholder assistant to the session's real model, then dispatches
     /// `session/prompt`. Runs detached from the send IPC so a cold start never
-    /// blocks the composer.
-    async fn run_bootstrap(&self, thread_id: &str, emitter: Arc<dyn AcpEmitter>) {
-        let Some(boot) = self.bootstrapping.lock().get(thread_id).cloned() else {
+    /// blocks the composer. `turn_id` 标识本任务受理的那次接受：记录被
+    /// stop/删除接管或被新回合替换时静默中止，不发事件也不派发。
+    async fn run_bootstrap(&self, thread_id: &str, turn_id: &str, emitter: Arc<dyn AcpEmitter>) {
+        let Some(record) = self.turns.lock().get(thread_id).cloned() else {
             return;
         };
-        if !self.bootstrap_turn(thread_id, &boot, &emitter).await {
-            // 未派发 prompt 的终态在这里摘除；派发路径由 prompt 任务在写入
-            // 之后摘除，保证 cancel() 在 prompt 入队前始终能找到引导令牌。
-            self.bootstrapping.lock().remove(thread_id);
+        if record.turn_id != turn_id {
+            // 记录已被接管且新回合已受理：本任务不再是线程的当前回合。
+            return;
         }
+        self.bootstrap_turn(thread_id, &record, &emitter).await;
     }
 
-    /// 返回是否已派发 prompt：派发时引导条目移交给 prompt 任务负责摘除。
+    /// 引导已受理的回合。所有终态发射都先经 `owns_turn` 身份校验：记录被
+    /// stop/stop_silent 接管（终态由接管方发射）或线程已删除时静默中止，
+    /// 不留悬空事件；busy 位复位只作用于本回合自己的 Arc。
     async fn bootstrap_turn(
         &self,
         thread_id: &str,
-        boot: &BootstrapTurn,
+        boot: &TurnRecord,
         emitter: &Arc<dyn AcpEmitter>,
-    ) -> bool {
-        if boot.token.is_cancelled() {
+    ) {
+        if boot.token.is_cancelled() || !self.owns_turn(thread_id, &boot.turn_id) {
             boot.busy.store(false, Ordering::SeqCst);
-            finalize_cancelled_turn(thread_id, boot.assistant.clone(), emitter);
-            return false;
+            if boot.token.is_cancelled() && self.owns_turn(thread_id, &boot.turn_id) {
+                finalize_cancelled_turn(thread_id, boot.assistant.clone(), emitter);
+            }
+            return;
         }
         let client = match self
-            .ensure_session(thread_id, &boot.cwd, &boot.home, emitter.clone())
+            .ensure_session(
+                thread_id,
+                &boot.cwd,
+                &boot.home,
+                emitter.clone(),
+                Some(&boot.token),
+            )
             .await
         {
             Ok(client) => client,
             Err(error) => {
                 boot.busy.store(false, Ordering::SeqCst);
-                fail_accepted_turn(thread_id, boot.assistant.clone(), &error, emitter);
-                return false;
+                if boot.token.is_cancelled() && self.owns_turn(thread_id, &boot.turn_id) {
+                    // 握手被引导令牌竞速中止：按「已取消」收尾，子进程已由
+                    // ensure_session 内联清理。
+                    finalize_cancelled_turn(thread_id, boot.assistant.clone(), emitter);
+                } else if self.owns_turn(thread_id, &boot.turn_id) {
+                    fail_accepted_turn(thread_id, boot.assistant.clone(), &error, emitter);
+                }
+                return;
             }
         };
         if !self.sessions.lock().contains_key(thread_id) {
-            // 子进程在握手窗口内退出：fail_session 已复位忙碌位，这里只给
-            // 已受理的回合收尾，不再派发 prompt。
+            // 子进程在握手窗口内退出：fail_session 已清理会话，这里只给已
+            // 受理的回合收尾，不再派发 prompt。
             boot.busy.store(false, Ordering::SeqCst);
-            fail_accepted_turn(
-                thread_id,
-                boot.assistant.clone(),
-                "omp 会话在启动期间退出",
-                emitter,
-            );
-            return false;
+            if self.owns_turn(thread_id, &boot.turn_id) {
+                fail_accepted_turn(
+                    thread_id,
+                    boot.assistant.clone(),
+                    "omp 会话在启动期间退出",
+                    emitter,
+                );
+            }
+            return;
         }
-        if boot.token.is_cancelled() {
+        if boot.token.is_cancelled() || !self.owns_turn(thread_id, &boot.turn_id) {
             boot.busy.store(false, Ordering::SeqCst);
-            finalize_cancelled_turn(thread_id, boot.assistant.clone(), emitter);
-            return false;
+            if boot.token.is_cancelled() && self.owns_turn(thread_id, &boot.turn_id) {
+                // 会话已建立但回合被取消/接管：会话留作后续回合复用，不停
+                // 止它（新回合可能已在复用它）。
+                finalize_cancelled_turn(thread_id, boot.assistant.clone(), emitter);
+            }
+            return;
         }
 
         client.running.store(true, Ordering::SeqCst);
@@ -878,14 +922,23 @@ impl AcpManager {
         let session_id = client.session_id.clone();
         let text = boot.text.clone();
         let token = boot.token.clone();
-        let bootstrapping = self.bootstrapping.clone();
+        let busy = boot.busy.clone();
+        let turns = self.turns.clone();
         let dispatch_thread = thread_id.to_string();
+        let dispatch_turn = boot.turn_id.clone();
         tokio::spawn(async move {
-            // 派发前最后一道取消检查：引导条目仍在表里，cancel() 的令牌
-            // 在这里生效，回合按「已取消」收尾而不是放行 prompt。
+            // 派发前最后一道取消检查：记录仍是本回合时按「已取消」收尾而不
+            // 放行 prompt；已被 stop 接管时终态已发射，静默中止。
             if token.is_cancelled() {
-                bootstrapping.lock().remove(&dispatch_thread);
-                finish_turn(&ctx, json!({"stopReason": "cancelled"}));
+                let owned = turns
+                    .lock()
+                    .get(&dispatch_thread)
+                    .map(|record| record.turn_id == dispatch_turn)
+                    .unwrap_or(false);
+                if owned {
+                    busy.store(false, Ordering::SeqCst);
+                    finish_turn(&ctx, json!({"stopReason": "cancelled"}));
+                }
                 return;
             }
             let result = request_json(
@@ -900,21 +953,21 @@ impl AcpManager {
                 }),
             )
             .await;
-            // prompt 已入队：此后的取消走会话的 session/cancel 路径。
-            bootstrapping.lock().remove(&dispatch_thread);
+            // 回合已终（响应到达）：先复位忙碌位再发终态事件，新受理不必
+            // 等待事件发射；stop 接管时已复位过，此处幂等。
+            busy.store(false, Ordering::SeqCst);
             match result {
                 Ok(response) => finish_turn(&ctx, response),
                 Err(error) => fail_active_turn(&ctx, &error),
             }
         });
-        true
     }
 
     pub fn cancel(&self, thread_id: &str) -> Result<(), String> {
-        // 会话尚未建立（引导窗口）时取消引导令牌：bootstrap 在派发 prompt 前
-        // 会检查它，把已受理的回合按「已取消」收尾，而不是放行 prompt。
-        if let Some(boot) = self.bootstrapping.lock().get(thread_id).cloned() {
-            boot.token.cancel();
+        // 会话尚未建立（引导窗口）时取消引导令牌：握手与令牌竞速并内联清理
+        // 子进程，引导任务按「已取消」立即收尾，而不是放行 prompt。
+        if let Some(record) = self.turns.lock().get(thread_id).cloned() {
+            record.token.cancel();
         }
         let Some(client) = self.session_client(thread_id) else {
             return Ok(());
@@ -953,7 +1006,31 @@ impl AcpManager {
 
     pub fn stop(&self, thread_id: &str, emitter: Arc<dyn AcpEmitter>) -> Result<(), String> {
         let handle = self.sessions.lock().remove(thread_id);
+        // 接管受理记录：取消引导令牌并复位忙碌位。引导中的任务看到记录被
+        // 接管即静默中止，终态由本函数发射；已派发回合的 ActiveTurn 由
+        // teardown 摘走，finish/fail 成为空操作，不会重复收尾。
+        let record = self.turns.lock().remove(thread_id);
+        if let Some(record) = &record {
+            record.token.cancel();
+            record.busy.store(false, Ordering::SeqCst);
+        }
         let Some(handle) = handle else {
+            // 没有会话句柄：受理回合还在引导，按「已停止」收尾，否则前端
+            // 已上屏的流式回合永远等不到终态。
+            if let Some(record) = record {
+                let message = ActiveTurn::new(record.assistant).finalize_error("已停止 omp 会话");
+                emitter.persist_message(thread_id, &message);
+                emitter.emit(
+                    "chat://error",
+                    json!({
+                        "threadId": thread_id,
+                        "turnId": message.id,
+                        "message": "已停止 omp 会话",
+                        "assistant": message,
+                    }),
+                );
+            }
+            emitter.log("info", "已停止 omp 会话");
             return Ok(());
         };
         if let Some(active) = self.teardown_session(handle) {
@@ -975,8 +1052,13 @@ impl AcpManager {
     }
 
     /// 静默停止会话：线程即将删除或清理时使用，不再发 `chat://error`，
-    /// 避免已不存在的线程留下悬空错误事件。
+    /// 避免已不存在的线程留下悬空错误事件。受理记录同样接管：引导中的
+    /// 任务取消令牌后静默中止，不留下孤儿子进程。
     pub fn stop_silent(&self, thread_id: &str) {
+        if let Some(record) = self.turns.lock().remove(thread_id) {
+            record.token.cancel();
+            record.busy.store(false, Ordering::SeqCst);
+        }
         if let Some(handle) = self.sessions.lock().remove(thread_id) {
             let _ = self.teardown_session(handle);
         }
@@ -1582,11 +1664,7 @@ fn fail_accepted_turn(
 
 /// 引导期间用户按下停止：与运行中取消同语义，按 `cancelled` 收尾
 /// （`chat://done` + interrupted），不放行 prompt。
-fn finalize_cancelled_turn(
-    thread_id: &str,
-    assistant: ChatMessage,
-    emitter: &Arc<dyn AcpEmitter>,
-) {
+fn finalize_cancelled_turn(thread_id: &str, assistant: ChatMessage, emitter: &Arc<dyn AcpEmitter>) {
     let message = ActiveTurn::new(assistant).finalize_done("cancelled", None);
     emitter.persist_message(thread_id, &message);
     emitter.emit(
@@ -1599,7 +1677,10 @@ fn finalize_cancelled_turn(
             "duration": message.seconds.unwrap_or(0.0),
         }),
     );
-    emitter.log("info", &format!("omp 回合已取消（启动期间）：{}", message.id));
+    emitter.log(
+        "info",
+        &format!("omp 回合已取消（启动期间）：{}", message.id),
+    );
 }
 
 fn fail_session(ctx: &TaskContext, reason: &str, kill_pid: Option<u32>, abort_reader: bool) {
@@ -1922,7 +2003,7 @@ done"#,
         let collector = Arc::new(TestEmitter::default());
         let emitter: Arc<dyn AcpEmitter> = collector.clone();
         let client = manager
-            .ensure_session("thread-perm", &cwd, &root, emitter.clone())
+            .ensure_session("thread-perm", &cwd, &root, emitter.clone(), None)
             .await
             .unwrap();
         assert_eq!(client.model, "scripted-model");
@@ -2202,8 +2283,8 @@ done"#,
         let root = temp_dir("bootstrap-cancel");
         let marker = root.join("prompt-sent.log");
         let script = root.join("omp");
-        // session/new 延迟 1 秒并记录 prompt 是否被派发：验证引导期间的取消
-        // 按「已取消」收尾回合，且不会放行 prompt。
+        // session/new 延迟 2.5 秒：取消必须在握手结束前就收尾回合（done 在
+        // 1 秒内到达），且不会放行 prompt、不留会话。
         write_script(
             &script,
             &format!(
@@ -2214,7 +2295,7 @@ done"#,
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
-      sleep 1
+      sleep 2.5
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"sess-cancel","configOptions":[{{"id":"model","currentValue":"scripted-model"}}]}}}}\n' "$id"
       ;;
     *'"method":"session/prompt"'*)
@@ -2247,20 +2328,210 @@ done"#,
             )
             .await
             .unwrap();
-        // 引导期间按下停止：令牌中止引导，回合按 interrupted 收尾。
+        // 引导期间按下停止：握手与令牌竞速，回合立即按 interrupted 收尾，
+        // 不等 session/new 的 2.5 秒延迟（等待上限 1 秒即断言）。
         manager.cancel("thread-cancel").unwrap();
-        let done = wait_for_event(&collector, "chat://done", 1, Duration::from_secs(5))
+        let done = wait_for_event(&collector, "chat://done", 1, Duration::from_secs(1))
             .await
             .remove(0);
         assert_eq!(done["turnId"], receipt.turn_id);
         assert_eq!(done["interrupted"], true);
-        // 等过 session/new 的延迟：若 prompt 被派发，标记文件会出现。
-        tokio::time::sleep(Duration::from_millis(1300)).await;
+        // 等过握手延迟：prompt 未派发、没有会话残留。
+        tokio::time::sleep(Duration::from_millis(2700)).await;
         assert!(
             !marker.exists(),
             "prompt must not be dispatched after cancel during bootstrap"
         );
-        manager.stop("thread-cancel", emitter).unwrap();
+        assert!(
+            manager.sessions.lock().is_empty(),
+            "cancelled bootstrap must not leave a session behind"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 引导窗口内的脚本：session/new 延迟指定秒数并记录 prompt 是否被派发。
+    fn delayed_bootstrap_script(root: &Path, marker: &Path, delay: &str) -> PathBuf {
+        let script = root.join("omp");
+        write_script(
+            &script,
+            &format!(
+                r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      sleep {delay}
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"sess-delayed","configOptions":[{{"id":"model","currentValue":"scripted-model"}}]}}}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf 'prompt\n' >> "{marker}"
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"stopReason":"end_turn"}}}}\n' "$id"
+      ;;
+  esac
+done"#,
+                marker = marker.display(),
+                delay = delay
+            ),
+        );
+        script
+    }
+
+    #[tokio::test]
+    async fn stop_during_bootstrap_closes_turn_without_orphan_session() {
+        let root = temp_dir("bootstrap-stop");
+        let marker = root.join("prompt-sent.log");
+        let script = delayed_bootstrap_script(&root, &marker, "3");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let manager = Arc::new(AcpManager::with_binary(script));
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let receipt = manager
+            .clone()
+            .send_prompt(
+                PromptRequest {
+                    thread_id: "thread-stop".into(),
+                    workspace_id: Some("ws".into()),
+                    persona_id: None,
+                    title: None,
+                    text: "hello".into(),
+                    cwd,
+                    home: root.clone(),
+                },
+                emitter.clone(),
+            )
+            .await
+            .unwrap();
+        // 引导期间按停止：终态由 stop 发射（已上屏的流式回合不能悬空），
+        // 引导任务看到记录被接管后静默中止。
+        manager.stop("thread-stop", emitter.clone()).unwrap();
+        let error = wait_for_event(&collector, "chat://error", 1, Duration::from_secs(2))
+            .await
+            .remove(0);
+        assert_eq!(error["turnId"], receipt.turn_id);
+        assert_eq!(error["message"], "已停止 omp 会话");
+        // 等过握手延迟：prompt 未派发、无孤儿子进程会话、无重复终态。
+        tokio::time::sleep(Duration::from_millis(3300)).await;
+        assert!(
+            !marker.exists(),
+            "prompt must not be dispatched after stop during bootstrap"
+        );
+        assert!(
+            manager.sessions.lock().is_empty(),
+            "stopped bootstrap must not leave an orphan session"
+        );
+        assert!(
+            collector.named("chat://done").is_empty(),
+            "bootstrap task must stay silent after stop took the record"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn stop_silent_during_bootstrap_aborts_without_events() {
+        let root = temp_dir("bootstrap-delete");
+        let marker = root.join("prompt-sent.log");
+        let script = delayed_bootstrap_script(&root, &marker, "3");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let manager = Arc::new(AcpManager::with_binary(script));
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        manager
+            .clone()
+            .send_prompt(
+                PromptRequest {
+                    thread_id: "thread-delete-bootstrap".into(),
+                    workspace_id: Some("ws".into()),
+                    persona_id: None,
+                    title: None,
+                    text: "hello".into(),
+                    cwd,
+                    home: root.clone(),
+                },
+                emitter.clone(),
+            )
+            .await
+            .unwrap();
+        // 删除对话（delete_chat 路径）：静默接管引导记录，不留任何终态事件
+        // 给已不存在的线程，也不留下孤儿子进程。
+        manager.stop_silent("thread-delete-bootstrap");
+        tokio::time::sleep(Duration::from_millis(3300)).await;
+        assert!(
+            !marker.exists(),
+            "prompt must not be dispatched after silent stop during bootstrap"
+        );
+        assert!(
+            manager.sessions.lock().is_empty(),
+            "silent stop must not leave an orphan session"
+        );
+        assert!(collector.named("chat://error").is_empty());
+        assert!(collector.named("chat://done").is_empty());
+        assert_eq!(collector.named("chat://start").len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn workspace_switch_teardown_keeps_accept_busy_held() {
+        let root = temp_dir("bootstrap-cwd");
+        let marker = root.join("prompt-sent.log");
+        let script = delayed_bootstrap_script(&root, &marker, "2");
+        let cwd_a = root.join("ws-a");
+        let cwd_b = root.join("ws-b");
+        std::fs::create_dir_all(&cwd_a).unwrap();
+        std::fs::create_dir_all(&cwd_b).unwrap();
+        let manager = Arc::new(AcpManager::with_binary(script));
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let request = |cwd: PathBuf, text: &str| PromptRequest {
+            thread_id: "thread-cwd".into(),
+            workspace_id: Some("ws".into()),
+            persona_id: None,
+            title: None,
+            text: text.into(),
+            cwd,
+            home: root.clone(),
+        };
+        // 先建立旧工作区的会话，模拟「已有会话后切工作区再发消息」。
+        manager
+            .ensure_session("thread-cwd", &cwd_a, &root, emitter.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            manager.session_cwd("thread-cwd").as_deref(),
+            Some(cwd_a.as_path())
+        );
+        let first = manager
+            .clone()
+            .send_prompt(request(cwd_b.clone(), "first"), emitter.clone())
+            .await
+            .unwrap();
+        // 引导会 teardown 旧会话，但受理位住在 TurnRecord（每回合独立 Arc）：
+        // 握手延迟窗口内第二次发送必须仍被拒绝。
+        let second = manager
+            .clone()
+            .send_prompt(request(cwd_b.clone(), "second"), emitter.clone())
+            .await;
+        assert!(
+            second.is_err(),
+            "second send must be rejected while teardown/spawn is in flight"
+        );
+        let done = wait_for_event(&collector, "chat://done", 1, Duration::from_secs(6))
+            .await
+            .remove(0);
+        assert_eq!(done["turnId"], first.turn_id);
+        // 回合终了后忙碌位复位：第三次发送可以受理（复用新工作区的会话）。
+        let third = manager
+            .clone()
+            .send_prompt(request(cwd_b, "third"), emitter.clone())
+            .await;
+        assert!(
+            third.is_ok(),
+            "send must be accepted after the turn finished"
+        );
+        manager.stop("thread-cwd", emitter).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2278,7 +2549,7 @@ done"#,
         let emitter: Arc<dyn AcpEmitter> = collector.clone();
 
         manager
-            .ensure_session("thread-switch", &cwd_a, &root, emitter.clone())
+            .ensure_session("thread-switch", &cwd_a, &root, emitter.clone(), None)
             .await
             .unwrap();
         let first_pid = manager
@@ -2293,7 +2564,7 @@ done"#,
         );
 
         manager
-            .ensure_session("thread-switch", &cwd_b, &root, emitter)
+            .ensure_session("thread-switch", &cwd_b, &root, emitter, None)
             .await
             .unwrap();
         wait_pid_dead(first_pid, Duration::from_secs(5)).await;
@@ -2337,7 +2608,7 @@ done"#,
         let collector = Arc::new(TestEmitter::default());
         let emitter: Arc<dyn AcpEmitter> = collector.clone();
         manager
-            .ensure_session("thread-delete", &cwd, &root, emitter)
+            .ensure_session("thread-delete", &cwd, &root, emitter, None)
             .await
             .unwrap();
         let pid = manager
