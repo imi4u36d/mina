@@ -206,6 +206,7 @@ export default {
   ompUpdating: "更新中…",
   ompCheckDone: "检查完成",
   ompUpdateDone: "更新命令已结束",
+  ompOpRunning: "已有安装或更新在进行",
   ompOutputTitle: "输出",
   ompOutputEmpty: "（无输出）",
   ompLoginTitle: "模型登录",

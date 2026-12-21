@@ -339,7 +339,12 @@ export function SettingsPage() {
       );
       if (!checkOnly) {
         // 新二进制只在下次启动时生效；重新探测让卡片显示下次会话会用的版本。
-        setOmpStatus(await api.ompStatus());
+        // 单独 try/catch：探测失败不能把已完成更新的成功提示盖掉。
+        try {
+          setOmpStatus(await api.ompStatus());
+        } catch {
+          // 探测只是信息性的，更新已经结束。
+        }
       }
     } catch (error) {
       toast("error", errorMessage(error));
@@ -1299,8 +1304,15 @@ export function SettingsPage() {
                   title={t("settings.ompTitle")}
                   detail={
                     ompStatus?.installed ? (
-                      <span className="break-all font-mono text-[10px]">
-                        {ompStatus.path}
+                      <span>
+                        <span className="break-all font-mono text-[10px]">
+                          {ompStatus.path}
+                        </span>
+                        {ompStatus.busy ? (
+                          <span className="mt-0.5 block text-[10px] text-ink3">
+                            {t("settings.ompOpRunning")}
+                          </span>
+                        ) : null}
                       </span>
                     ) : (
                       <span>
@@ -1318,17 +1330,29 @@ export function SettingsPage() {
                       {ompBusy === "detect" ? (
                         <Spinner />
                       ) : ompStatus?.installed ? (
-                        <Pill tone="accent">
-                          {ompStatus.version
-                            ? `v${ompStatus.version}`
-                            : t("settings.ompVersionUnknown")}
-                        </Pill>
+                        <>
+                          <Pill tone="accent">
+                            {ompStatus.version
+                              ? `v${ompStatus.version}`
+                              : t("settings.ompVersionUnknown")}
+                          </Pill>
+                          {/* 后端互斥占用时显示进行中，替代重新检测 */}
+                          {ompBusy !== null || ompStatus.busy ? (
+                            <Spinner />
+                          ) : (
+                            <IconButton
+                              icon="refresh"
+                              label={t("settings.ompRecheck")}
+                              onClick={() => void recheckOmp()}
+                            />
+                          )}
+                        </>
                       ) : (
                         <Button
                           size="sm"
                           variant="primary"
                           icon="download"
-                          disabled={ompBusy !== null}
+                          disabled={ompBusy !== null || ompStatus?.busy === true}
                           onClick={() => void installOmp()}
                         >
                           {ompBusy === "install"
@@ -1336,8 +1360,8 @@ export function SettingsPage() {
                             : t("settings.ompInstall")}
                         </Button>
                       )}
-                      {/* 重新检测在已安装与未安装/探测失败两种状态都可用 */}
-                      {ompBusy !== "detect" ? (
+                      {/* 重新检测在未安装/探测失败状态仍可用 */}
+                      {!ompStatus?.installed && ompBusy !== "detect" ? (
                         <IconButton
                           icon="refresh"
                           label={t("settings.ompRecheck")}
@@ -1357,7 +1381,9 @@ export function SettingsPage() {
                         size="sm"
                         variant="secondary"
                         icon="refresh"
-                        disabled={ompBusy !== null || !ompStatus?.installed}
+                        disabled={
+                          ompBusy !== null || ompStatus?.busy === true || !ompStatus?.installed
+                        }
                         onClick={() => void updateOmp(true)}
                       >
                         {ompBusy === "check"
@@ -1367,7 +1393,9 @@ export function SettingsPage() {
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={ompBusy !== null || !ompStatus?.installed}
+                        disabled={
+                          ompBusy !== null || ompStatus?.busy === true || !ompStatus?.installed
+                        }
                         onClick={() => void updateOmp(false)}
                       >
                         {ompBusy === "update"

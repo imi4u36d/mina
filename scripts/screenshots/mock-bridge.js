@@ -63,6 +63,7 @@
       installed: true,
       path: "/Users/demo/.local/bin/omp",
       version: "19.8.6",
+      busy: false,
       note: null,
     }),
     pack_index: () => ({

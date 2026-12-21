@@ -207,6 +207,7 @@ export default {
   ompUpdating: "Updating…",
   ompCheckDone: "Check finished",
   ompUpdateDone: "Update command finished",
+  ompOpRunning: "An install or update is already running",
   ompOutputTitle: "Output",
   ompOutputEmpty: "(No output)",
   ompLoginTitle: "Model sign-in",

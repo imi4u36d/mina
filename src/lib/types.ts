@@ -12,6 +12,9 @@ export interface OmpStatus {
   installed: boolean;
   path: string | null;
   version: string | null;
+  /// True while an install or update holds the process-level lock, so the UI
+  /// can show a running operation after a remount.
+  busy: boolean;
   /// Why an existing candidate failed to run; null when the scan was clean.
   note: string | null;
 }
