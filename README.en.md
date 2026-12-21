@@ -70,7 +70,8 @@ be stored and switched:
   `omp update`), with output shown in the section; MINA never runs background automatic updates.
   omp's updater yields to installs managed by another host (such as Tern), so only a single writer
   touches any binary at a time. New versions take effect the next time omp starts; running
-  sessions are unaffected.
+  sessions are unaffected. Install, check and update are mutually exclusive inside MINA, so
+  navigating away and back cannot start a second writer.
 - Model sign-in belongs to omp itself: run `omp` in a terminal and then `/login`. It is
   independent of MINA's model provider settings.
 
