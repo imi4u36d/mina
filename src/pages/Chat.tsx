@@ -948,10 +948,14 @@ export function ChatPage() {
 
       {acpPermissions.length ? (
         <AcpPermissionModal
-          key={acpPermissions[0].requestId}
+          key={`${acpPermissions[0].threadId}:${acpPermissions[0].requestId}`}
           request={acpPermissions[0]}
           onRespond={(optionId) =>
-            void respondPermission(acpPermissions[0].requestId, optionId)
+            void respondPermission(
+              acpPermissions[0].threadId,
+              acpPermissions[0].requestId,
+              optionId,
+            )
           }
         />
       ) : null}

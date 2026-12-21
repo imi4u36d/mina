@@ -735,6 +735,9 @@ pub fn open_chat(state: Shared<'_>, thread_id: String) -> Result<ChatSnapshot, S
 
 #[tauri::command]
 pub fn delete_chat(state: Shared<'_>, thread_id: String) -> ChatSnapshot {
+    // 线程删除后它的 omp 子进程不再有归属，必须静默停掉；不能发
+    // chat://error，否则前端会收到一条指向已删除线程的悬空错误。
+    state.acp.stop_silent(&thread_id);
     state.chat.delete_thread(&thread_id);
     let snapshot = state.chat.snapshot();
     state.emit("chat://threads", &snapshot);
@@ -803,6 +806,9 @@ pub fn set_chat_agent(state: Shared<'_>, thread_id: String, agent: String) -> Ch
 
 #[tauri::command]
 pub fn clear_chat(state: Shared<'_>) -> ChatSnapshot {
+    // clear_conversation 只清空当前打开视图和 active_thread，不删除 threads
+    // 中的线程及其消息；历史线程重新打开后 omp 会话上下文仍与消息记录一致，
+    // 按 thread_id 缓存的会话依然有效，因此这里无需停掉 omp 子进程。
     state.chat.clear_conversation();
     let snapshot = state.chat.snapshot();
     state.emit("chat://threads", &snapshot);
@@ -1301,6 +1307,23 @@ pub fn stop_message(state: Shared<'_>, turn_id: String) -> bool {
 // 会话按草稿线程复用，和 `send_message` 一样由 active thread 承接；omp 自己
 // 维护上下文，这里只负责把 ACP 事件翻译成既有的 chat://* 通道。
 
+/// 首次 omp 回合的兜底标题：Mina 在回答结束后由模型总结标题，omp 这里直接
+/// 从用户输入生成短标题，保证侧栏和页头在首轮期间不为空；已有标题（包括
+/// 用户重命名）保持不变。
+fn ensure_acp_fallback_title(
+    chat: &crate::chat::ChatStore,
+    thread_id: &str,
+    text: &str,
+) -> Option<String> {
+    if chat
+        .thread_title(thread_id)
+        .is_some_and(|title| !title.trim().is_empty())
+    {
+        return None;
+    }
+    chat.set_generated_title(thread_id, &crate::chat::fallback_title(text))
+}
+
 fn resolve_acp_cwd(state: &AppState, workspace_id: Option<&str>) -> std::path::PathBuf {
     if let Some(id) = workspace_id {
         if let Some(workspace) = state
@@ -1335,6 +1358,12 @@ pub async fn acp_send(
     }
     let thread = state.chat.ensure_thread(workspace_id.clone());
     state.chat.set_agent(&thread.id, "omp");
+    if let Some(stored) = ensure_acp_fallback_title(&state.chat, &thread.id, &text) {
+        state.emit(
+            "chat://thread-title",
+            json!({"threadId": thread.id, "title": stored}),
+        );
+    }
     let cwd = resolve_acp_cwd(
         &state,
         workspace_id.as_deref().or(thread.workspace_id.as_deref()),
@@ -2408,6 +2437,33 @@ mod tests {
             xml_escape("/Applications/A&B <x> \"q\" 's'.app"),
             "/Applications/A&amp;B &lt;x&gt; &quot;q&quot; &apos;s&apos;.app"
         );
+    }
+
+    #[test]
+    fn acp_fallback_title_fills_a_blank_thread_once() {
+        let root = std::env::temp_dir().join(format!("mina-acp-title-{}", uuid::Uuid::new_v4()));
+        let paths = crate::paths::Paths {
+            home: root.clone(),
+            support: root.clone(),
+            logs: root.clone(),
+        };
+        let chat = crate::chat::ChatStore::load(&paths);
+        let thread = chat.new_thread(None);
+        assert_eq!(chat.thread_title(&thread.id).as_deref(), Some(""));
+        let stored = ensure_acp_fallback_title(&chat, &thread.id, "帮我看看\n这个报错")
+            .expect("blank omp thread gets a fallback title");
+        assert_eq!(stored, crate::chat::fallback_title("帮我看看\n这个报错"));
+        assert!(!stored.is_empty());
+        assert_eq!(
+            chat.thread_title(&thread.id).as_deref(),
+            Some(stored.as_str())
+        );
+        assert_eq!(ensure_acp_fallback_title(&chat, &thread.id, "第二轮"), None);
+        assert_eq!(
+            chat.thread_title(&thread.id).as_deref(),
+            Some(stored.as_str())
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

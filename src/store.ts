@@ -5,6 +5,12 @@ import { create } from "zustand";
 
 import { api, errorMessage, on, type FullscreenMode } from "./lib/api";
 import {
+  clearThreadPermissions,
+  enqueuePermission,
+  findPermission,
+  removePermission,
+} from "./lib/acpPermissions";
+import {
   IMAGE_SLOT_SUFFIX,
   isImageModel,
   isSpeechModel,
@@ -211,7 +217,11 @@ interface AppStore {
   ) => Promise<boolean>;
   /// omp 编码会话发送：workspaceId 决定 omp 进程的工作目录。
   sendAcp: (text: string) => Promise<boolean>;
-  respondPermission: (requestId: number, optionId: string | null) => Promise<void>;
+  respondPermission: (
+    threadId: string,
+    requestId: number,
+    optionId: string | null,
+  ) => Promise<void>;
   generateVideo: (prompt: string, images?: string[]) => Promise<boolean>;
   stop: (turnId: string) => Promise<void>;
   toast: (kind: Toast["kind"], message: string) => void;
@@ -978,9 +988,7 @@ export const useApp = create<AppStore>((set, get) => ({
           },
           streaming: nextStreaming,
           chatPhase: null,
-          acpPermissions: acpPermissions.filter(
-            (request) => request.threadId !== payload.threadId,
-          ),
+          acpPermissions: clearThreadPermissions(acpPermissions, payload.threadId),
         });
         if (payload.interrupted) {
           get().toast("info", i18n.t("app.generationStopped"));
@@ -1011,9 +1019,7 @@ export const useApp = create<AppStore>((set, get) => ({
           },
           streaming: nextStreaming,
           chatPhase: null,
-          acpPermissions: acpPermissions.filter(
-            (request) => request.threadId !== payload.threadId,
-          ),
+          acpPermissions: clearThreadPermissions(acpPermissions, payload.threadId),
         });
         get().toast("error", payload.message);
       }),
@@ -1021,14 +1027,8 @@ export const useApp = create<AppStore>((set, get) => ({
         // threadId 在线上可能是数字，统一成字符串再用于事件关联与命令参数。
         const normalized = { ...request, threadId: String(request.threadId) };
         set((state) => {
-          if (
-            state.acpPermissions.some(
-              (item) => item.requestId === normalized.requestId,
-            )
-          ) {
-            return state;
-          }
-          return { acpPermissions: [...state.acpPermissions, normalized] };
+          const next = enqueuePermission(state.acpPermissions, normalized);
+          return next === state.acpPermissions ? state : { acpPermissions: next };
         });
       }),
       on<Payloads["chat://phase"]>("chat://phase", (payload) => {
@@ -1613,14 +1613,12 @@ export const useApp = create<AppStore>((set, get) => ({
     }
   },
 
-  respondPermission: async (requestId, optionId) => {
-    const pending = get().acpPermissions.find((item) => item.requestId === requestId);
+  respondPermission: async (threadId, requestId, optionId) => {
+    const pending = findPermission(get().acpPermissions, threadId, requestId);
     if (!pending) return;
     // 先摘下本地条目，避免重复点击把同一请求应答两次，并立即露出队列下一条。
     set({
-      acpPermissions: get().acpPermissions.filter(
-        (item) => item.requestId !== requestId,
-      ),
+      acpPermissions: removePermission(get().acpPermissions, threadId, requestId),
     });
     try {
       await api.acpRespondPermission(pending.threadId, requestId, optionId);

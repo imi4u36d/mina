@@ -316,6 +316,8 @@ fn parse_usage(usage: Option<&Value>) -> UsageTokens {
 struct SessionHandle {
     session_id: String,
     model: String,
+    /// 启动该 omp 会话时的工作目录；工作区切换后据此重建会话。
+    cwd: PathBuf,
     pid: Option<u32>,
     writer: mpsc::UnboundedSender<Value>,
     reader: JoinHandle<()>,
@@ -443,6 +445,23 @@ impl AcpManager {
         sessions.get(thread_id).map(SessionHandle::client)
     }
 
+    /// Returns the live session only when it was started in `cwd`; a workspace
+    /// switch changes the directory, so the old child must not be reused.
+    fn session_client_at(&self, thread_id: &str, cwd: &Path) -> Option<SessionClient> {
+        let sessions = self.sessions.lock();
+        let handle = sessions.get(thread_id)?;
+        (handle.cwd == cwd).then(|| handle.client())
+    }
+
+    /// 当前会话的工作目录（没有会话时返回 `None`），供命令与测试确认
+    /// 工作区切换后已经换成新的 omp 子进程。
+    pub fn session_cwd(&self, thread_id: &str) -> Option<PathBuf> {
+        self.sessions
+            .lock()
+            .get(thread_id)
+            .map(|handle| handle.cwd.clone())
+    }
+
     async fn resolve_binary(&self, home: &Path) -> Result<PathBuf, String> {
         if let Some(binary) = &self.binary_override {
             return Ok(binary.clone());
@@ -466,12 +485,36 @@ impl AcpManager {
         home: &Path,
         emitter: Arc<dyn AcpEmitter>,
     ) -> Result<SessionClient, String> {
-        if let Some(client) = self.session_client(thread_id) {
+        if let Some(client) = self.session_client_at(thread_id, cwd) {
             return Ok(client);
         }
         let _guard = self.create_lock.lock().await;
-        if let Some(client) = self.session_client(thread_id) {
+        if let Some(client) = self.session_client_at(thread_id, cwd) {
             return Ok(client);
+        }
+        // cwd 变了：旧 omp 子进程仍停在原工作区，必须停掉再按新目录重建。
+        // 线程此时还存在，正在进行的回合要给 UI 收尾，否则界面会一直转圈。
+        let stale = self.sessions.lock().remove(thread_id);
+        if let Some(handle) = stale {
+            if let Some(active) = self.teardown_session(handle) {
+                let reason = "工作区已切换，omp 会话已重启";
+                let turn_id = active.turn_id.clone();
+                let message = active.finalize_error(reason);
+                emitter.persist_message(thread_id, &message);
+                emitter.emit(
+                    "chat://error",
+                    json!({
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "message": reason,
+                        "assistant": message,
+                    }),
+                );
+            }
+            emitter.log(
+                "info",
+                &format!("工作区已切换，重启 omp 会话（{}）", cwd.display()),
+            );
         }
         let binary = self.resolve_binary(home).await?;
         emitter.log(
@@ -613,6 +656,7 @@ impl AcpManager {
         let handle = SessionHandle {
             session_id: session_id.clone(),
             model: model.clone(),
+            cwd: cwd.to_path_buf(),
             pid,
             writer: writer.clone(),
             reader: reader_task,
@@ -758,11 +802,8 @@ impl AcpManager {
         Ok(())
     }
 
-    pub fn stop(&self, thread_id: &str, emitter: Arc<dyn AcpEmitter>) -> Result<(), String> {
-        let handle = self.sessions.lock().remove(thread_id);
-        let Some(handle) = handle else {
-            return Ok(());
-        };
+    /// 结束一个会话句柄：停止进程树、取消挂起请求，返回被中断的回合。
+    fn teardown_session(&self, handle: SessionHandle) -> Option<ActiveTurn> {
         let active = handle.turn.lock().take();
         handle.running.store(false, Ordering::SeqCst);
         kill_process_group(handle.pid);
@@ -770,7 +811,15 @@ impl AcpManager {
         handle.cancel.cancel();
         handle.pending.lock().clear();
         handle.pending_permissions.lock().clear();
-        if let Some(active) = active {
+        active
+    }
+
+    pub fn stop(&self, thread_id: &str, emitter: Arc<dyn AcpEmitter>) -> Result<(), String> {
+        let handle = self.sessions.lock().remove(thread_id);
+        let Some(handle) = handle else {
+            return Ok(());
+        };
+        if let Some(active) = self.teardown_session(handle) {
             let turn_id = active.turn_id.clone();
             let message = active.finalize_error("已停止 omp 会话");
             emitter.persist_message(thread_id, &message);
@@ -786,6 +835,14 @@ impl AcpManager {
         }
         emitter.log("info", "已停止 omp 会话");
         Ok(())
+    }
+
+    /// 静默停止会话：线程即将删除或清理时使用，不再发 `chat://error`，
+    /// 避免已不存在的线程留下悬空错误事件。
+    pub fn stop_silent(&self, thread_id: &str) {
+        if let Some(handle) = self.sessions.lock().remove(thread_id) {
+            let _ = self.teardown_session(handle);
+        }
     }
 
     pub fn respond_permission(
@@ -1458,6 +1515,43 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    fn scripted_session_binary(root: &Path, log: &Path) -> PathBuf {
+        let script = root.join("omp");
+        let body = format!(
+            r#"LOG="{log}"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' "$PWD" >> "$LOG"
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"sess-scripted","configOptions":[{{"id":"model","currentValue":"scripted-model"}}]}}}}\n' "$id"
+      ;;
+  esac
+done"#,
+            log = log.display()
+        );
+        write_script(&script, &body);
+        script
+    }
+
+    fn pid_alive(pid: u32) -> bool {
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    async fn wait_pid_dead(pid: u32, limit: Duration) {
+        let deadline = tokio::time::Instant::now() + limit;
+        while pid_alive(pid) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "omp 子进程 {pid} 仍然存活"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     async fn wait_for_event(
         emitter: &TestEmitter,
         name: &str,
@@ -1804,6 +1898,99 @@ done"#,
         assert_eq!(persisted[0].content, "Hello");
         drop(persisted);
         manager.stop("thread-prompt", emitter).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn switching_workspace_restarts_omp_session_in_new_cwd() {
+        let root = temp_dir("switch-cwd");
+        let log = root.join("cwd.log");
+        let script = scripted_session_binary(&root, &log);
+        let cwd_a = root.join("workspace-a");
+        let cwd_b = root.join("workspace-b");
+        std::fs::create_dir_all(&cwd_a).unwrap();
+        std::fs::create_dir_all(&cwd_b).unwrap();
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+
+        manager
+            .ensure_session("thread-switch", &cwd_a, &root, emitter.clone())
+            .await
+            .unwrap();
+        let first_pid = manager
+            .sessions
+            .lock()
+            .get("thread-switch")
+            .and_then(|handle| handle.pid)
+            .expect("first scripted omp pid");
+        assert_eq!(
+            manager.session_cwd("thread-switch").as_deref(),
+            Some(cwd_a.as_path())
+        );
+
+        manager
+            .ensure_session("thread-switch", &cwd_b, &root, emitter)
+            .await
+            .unwrap();
+        wait_pid_dead(first_pid, Duration::from_secs(5)).await;
+        assert_eq!(
+            manager.session_cwd("thread-switch").as_deref(),
+            Some(cwd_b.as_path())
+        );
+        let second_pid = manager
+            .sessions
+            .lock()
+            .get("thread-switch")
+            .and_then(|handle| handle.pid)
+            .expect("second scripted omp pid");
+        assert_ne!(first_pid, second_pid);
+        // 每个子进程只在 session/new 时记录一次自己的 cwd。
+        let cwds: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            cwds,
+            vec![
+                cwd_a.canonicalize().unwrap().display().to_string(),
+                cwd_b.canonicalize().unwrap().display().to_string()
+            ]
+        );
+        manager.stop_silent("thread-switch");
+        wait_pid_dead(second_pid, Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn deleting_thread_stops_its_omp_session_silently() {
+        let root = temp_dir("delete-stop");
+        let log = root.join("cwd.log");
+        let script = scripted_session_binary(&root, &log);
+        let cwd = root.join("workspace");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        manager
+            .ensure_session("thread-delete", &cwd, &root, emitter)
+            .await
+            .unwrap();
+        let pid = manager
+            .sessions
+            .lock()
+            .get("thread-delete")
+            .and_then(|handle| handle.pid)
+            .expect("scripted omp pid");
+
+        // delete_chat 调用的单元：线程删除时静默停止会话。
+        manager.stop_silent("thread-delete");
+
+        assert!(manager.sessions.lock().get("thread-delete").is_none());
+        assert_eq!(manager.session_cwd("thread-delete"), None);
+        wait_pid_dead(pid, Duration::from_secs(5)).await;
+        assert!(collector.named("chat://error").is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
