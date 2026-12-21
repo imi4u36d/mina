@@ -523,6 +523,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_returns_when_a_grandchild_holds_the_pipes() {
+        let bin = temp_dir("grandchild").join("omp");
+        // 后台 sleep 继承两条管道并比子进程活得久；宽限加取消必须在它
+        // 结束之前就返回，否则就是「孙进程占管道导致挂死」的回归。
+        write_script(&bin, "echo tail-marker\nsleep 5 &\nexit 0");
+        let started = std::time::Instant::now();
+        let captured = run(&bin, &[], Duration::from_secs(5)).await.unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(captured.exit_code, Some(0));
+        assert!(captured.stdout.contains("tail-marker"));
+        assert!(elapsed >= Duration::from_secs(2));
+        assert!(elapsed < Duration::from_secs(4), "took {:?}", elapsed);
+        let _ = std::fs::remove_dir_all(bin.parent().unwrap());
+    }
+
+    #[tokio::test]
     async fn update_requires_a_detected_binary() {
         let status = detect_candidates(&[]).await;
         assert!(!status.installed);
