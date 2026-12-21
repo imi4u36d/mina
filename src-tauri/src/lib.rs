@@ -190,6 +190,7 @@ pub fn run() {
             commands::set_chat_persona,
             commands::set_chat_voice,
             commands::set_chat_agent,
+            commands::set_chat_permission_mode,
             commands::clear_chat,
             commands::send_message,
             commands::generate_video,

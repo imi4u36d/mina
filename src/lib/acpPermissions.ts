@@ -5,7 +5,7 @@
 // 起编号，因此 requestId 只在同一个 threadId 内唯一。队列的去重、查找与删除
 // 都以 (threadId, requestId) 复合键为准；见 acpPermissions.test.ts。
 
-import type { AcpPermissionRequest } from "./types";
+import type { AcpPermissionOption, AcpPermissionRequest } from "./types";
 
 /// 队列内定位一条权限请求用的复合键。
 export function permissionKey(threadId: string, requestId: number): string {
@@ -50,4 +50,15 @@ export function clearThreadPermissions(
   threadId: string,
 ): AcpPermissionRequest[] {
   return queue.filter((item) => item.threadId !== threadId);
+}
+
+/// 「完全访问」模式下自动应答用的选项：优先 allow_once（不在 omp 侧留下
+/// 持久授权规则），其次退到其它 allow* 类型；没有任何 allow 选项时返回
+/// null，由调用方回退为弹框人工确认。
+export function pickAutoAllowOption(
+  options: readonly AcpPermissionOption[],
+): string | null {
+  const allow = options.filter((option) => option.kind?.startsWith("allow"));
+  const once = allow.find((option) => option.kind === "allow_once");
+  return (once ?? allow[0])?.optionId ?? null;
 }

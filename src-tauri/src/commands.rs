@@ -810,6 +810,18 @@ pub fn set_chat_agent(state: Shared<'_>, thread_id: String, agent: String) -> Ch
 }
 
 #[tauri::command]
+pub fn set_chat_permission_mode(
+    state: Shared<'_>,
+    thread_id: String,
+    mode: String,
+) -> ChatSnapshot {
+    state.chat.set_permission_mode(&thread_id, &mode);
+    let snapshot = state.chat.snapshot();
+    state.emit("chat://threads", &snapshot);
+    snapshot
+}
+
+#[tauri::command]
 pub fn clear_chat(state: Shared<'_>) -> ChatSnapshot {
     // clear_conversation 只清空当前打开视图和 active_thread，不删除 threads
     // 中的线程及其消息；历史线程重新打开后 omp 会话上下文仍与消息记录一致，

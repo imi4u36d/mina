@@ -12,6 +12,7 @@ import {
   enqueuePermission,
   findPermission,
   permissionKey,
+  pickAutoAllowOption,
   removePermission,
 } from "./acpPermissions.ts";
 
@@ -62,4 +63,30 @@ test("clearThreadPermissions 只清掉指定线程的请求", () => {
     request("thread-a", 4),
   ];
   assert.deepEqual(clearThreadPermissions(queue, "thread-a"), [queue[1]]);
+});
+
+test("pickAutoAllowOption 优先 allow_once，其次退回其它 allow 类型", () => {
+  assert.equal(
+    pickAutoAllowOption([
+      { optionId: "always", name: "Always allow", kind: "allow_always" },
+      { optionId: "once", name: "Allow once", kind: "allow_once" },
+      { optionId: "no", name: "Reject", kind: "reject_once" },
+    ]),
+    "once",
+  );
+  assert.equal(
+    pickAutoAllowOption([
+      { optionId: "always", name: "Always allow", kind: "allow_always" },
+      { optionId: "no", name: "Reject", kind: "reject_once" },
+    ]),
+    "always",
+  );
+});
+
+test("pickAutoAllowOption 没有 allow 选项时返回 null", () => {
+  assert.equal(
+    pickAutoAllowOption([{ optionId: "no", name: "Reject", kind: "reject_once" }]),
+    null,
+  );
+  assert.equal(pickAutoAllowOption([]), null);
 });

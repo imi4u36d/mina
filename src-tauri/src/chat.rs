@@ -124,6 +124,10 @@ pub struct ChatThread {
     /// coding agent over ACP.
     #[serde(default = "default_agent")]
     pub agent: String,
+    /// omp 权限模式："ask" 逐条弹框确认工具权限请求；"full" 由前端自动
+    /// 放行该会话的全部权限请求（见前端 acp://permission 的处理）。
+    #[serde(default = "default_permission_mode")]
+    pub permission_mode: String,
     pub messages: Vec<ChatMessage>,
 }
 
@@ -140,6 +144,10 @@ fn normalized_agent(agent: Option<&str>) -> String {
     }
 }
 
+fn default_permission_mode() -> String {
+    "ask".into()
+}
+
 impl Default for ChatThread {
     fn default() -> Self {
         Self {
@@ -151,6 +159,7 @@ impl Default for ChatThread {
             persona_id: None,
             voice_replies: false,
             agent: default_agent(),
+            permission_mode: default_permission_mode(),
             messages: Vec::new(),
         }
     }
@@ -669,6 +678,23 @@ impl ChatStore {
             .find(|thread| thread.id == thread_id)
         {
             thread.agent = normalized.to_string();
+        }
+        let threads = state.threads.clone();
+        drop(state);
+        self.persist_threads(&threads);
+    }
+
+    /// Persist the omp permission mode of this conversation; unknown values
+    /// fall back to asking for every request.
+    pub fn set_permission_mode(&self, thread_id: &str, mode: &str) {
+        let normalized = if mode == "full" { "full" } else { "ask" };
+        let mut state = self.state.lock();
+        if let Some(thread) = state
+            .threads
+            .iter_mut()
+            .find(|thread| thread.id == thread_id)
+        {
+            thread.permission_mode = normalized.to_string();
         }
         let threads = state.threads.clone();
         drop(state);

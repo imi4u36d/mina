@@ -8,6 +8,7 @@ import {
   clearThreadPermissions,
   enqueuePermission,
   findPermission,
+  pickAutoAllowOption,
   removePermission,
 } from "./lib/acpPermissions";
 import {
@@ -1029,6 +1030,24 @@ export const useApp = create<AppStore>((set, get) => ({
       on<Payloads["acp://permission"]>("acp://permission", (request) => {
         // threadId 在线上可能是数字，统一成字符串再用于事件关联与命令参数。
         const normalized = { ...request, threadId: String(request.threadId) };
+        // 「完全访问」会话不弹框：直接以 allow 选项自动应答；没有可用的
+        // allow 选项时回退入队，仍走人工确认。
+        const mode = get().snapshot?.chat.threads.find(
+          (thread) => thread.id === normalized.threadId,
+        )?.permissionMode;
+        if (mode === "full") {
+          const optionId = pickAutoAllowOption(normalized.options);
+          if (optionId) {
+            api
+              .acpRespondPermission(
+                normalized.threadId,
+                normalized.requestId,
+                optionId,
+              )
+              .catch((error) => get().toast("error", errorMessage(error)));
+            return;
+          }
+        }
         set((state) => {
           const next = enqueuePermission(state.acpPermissions, normalized);
           return next === state.acpPermissions ? state : { acpPermissions: next };
