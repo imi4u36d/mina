@@ -1375,6 +1375,15 @@ pub async fn acp_send(
     if text.trim().is_empty() && images.is_empty() {
         return Err("消息是空的".into());
     }
+    // 附件按魔数在受理边界校验：不支持的格式在这里报错、前端弹 toast，
+    // 而不是引导阶段静默跳过让用户丢图。
+    for image in &images {
+        let bytes =
+            std::fs::read(image).map_err(|error| format!("无法读取附件 {image}: {error}"))?;
+        if crate::acp::sniff_image_mime(&bytes).is_none() {
+            return Err(format!("不支持的附件格式: {image}"));
+        }
+    }
     let thread = state.chat.ensure_thread(workspace_id.clone());
     state.chat.set_agent(&thread.id, "omp");
     // 纯图片回合没有正文可摘要：用附件计数兜底标题，侧栏不至于显示「…」。
@@ -1684,25 +1693,56 @@ fn write_pasted_image(
     directory: &std::path::Path,
     data_url: &str,
 ) -> Result<std::path::PathBuf, String> {
-    let (header, encoded) = data_url
+    let (_header, encoded) = data_url
         .split_once(',')
         .ok_or_else(|| "粘贴数据不是 data URL".to_string())?;
-    let mime = header
-        .strip_prefix("data:")
-        .and_then(|value| value.split(';').next())
-        .unwrap_or("image/png")
-        .to_ascii_lowercase();
-    let extension = match mime.as_str() {
-        "image/jpeg" | "image/jpg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "image/heic" | "image/heif" => "heic",
-        _ => "png",
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
+    let mut bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .map_err(|error| format!("粘贴图片解码失败：{error}"))?;
+    // 落盘格式按内容魔数判定，不信 data URL 的 mime：HEIC/TIFF 等白名单外
+    // 的内容先经 sips 转 PNG，保证附件扩展名与内容一致且落在后端白名单内。
+    let extension = match crate::acp::sniff_image_mime(&bytes) {
+        Some(mime) => match mime {
+            "image/jpeg" => "jpg",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            _ => "png",
+        },
+        None => {
+            bytes = convert_to_png_via_sips(&bytes)?;
+            "png"
+        }
+    };
     write_pasted_bytes(directory, &bytes, extension)
+}
+
+/// 白名单外的内容（HEIC、TIFF、BMP 等）：用 macOS 自带 sips 转成 PNG；转换
+/// 失败直接报错，让用户看到 toast 而不是附件静默消失。
+fn convert_to_png_via_sips(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let dir = std::env::temp_dir().join(format!(
+        "mina-image-convert-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let input = dir.join("input");
+    let output = dir.join("output.png");
+    std::fs::write(&input, bytes).map_err(|error| error.to_string())?;
+    let status = std::process::Command::new("sips")
+        .arg("-s")
+        .arg("format")
+        .arg("png")
+        .arg(&input)
+        .arg("--out")
+        .arg(&output)
+        .status()
+        .map_err(|error| format!("图片格式转换失败：{error}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err("图片格式不受支持且无法转换为 PNG".into());
+    }
+    let png = std::fs::read(&output).map_err(|error| error.to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+    png
 }
 
 fn write_pasted_bytes(
