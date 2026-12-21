@@ -277,8 +277,8 @@ export function ChatSidebar({
     }
   };
 
-  // 点组头选项目（新对话的归属目标），箭头单独控制折叠。
-  const selectProject = (path: string | null) => {
+  // 点组头选项目（新对话的归属目标），箭头单独控制折叠；「无项目」组不可选。
+  const selectProject = (path: string) => {
     setActiveWorkspaceId(path);
     setMenu(null);
   };
@@ -546,7 +546,7 @@ export function ChatSidebar({
                       <div className="group/pj relative flex h-[34px] items-center gap-1 pr-1">
                         <button
                           type="button"
-                          onClick={() => selectProject(path)}
+                          onClick={path === null ? undefined : () => selectProject(path)}
                           title={path ?? undefined}
                           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                         >

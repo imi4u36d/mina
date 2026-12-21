@@ -1894,13 +1894,16 @@ export const useApp = create<AppStore>((set, get) => ({
 
   startNewChat: async (workspaceId, agent) => {
     const { snapshot, activeWorkspaceId, chatMode } = get();
-    // undefined 才回退到选中项目；null 是明确无项目（Mina 会话与项目无关）。
-    const resolvedWorkspaceId =
-      workspaceId === undefined
-        ? validWorkspaceId(snapshot?.workspaces ?? [], activeWorkspaceId)
-        : workspaceId;
     // 引擎归属缺省跟随当前模式：code 视图新建的会话直接归 omp。
     const resolvedAgent = agent ?? chatMode;
+    // undefined 才回退到选中项目；null 是明确无项目。Mina 会话与项目无关：
+    // 归属为 mina 时强制无项目，⌘N / 命令面板的新建也不会带上项目。
+    const resolvedWorkspaceId =
+      resolvedAgent === "mina"
+        ? null
+        : workspaceId === undefined
+          ? validWorkspaceId(snapshot?.workspaces ?? [], activeWorkspaceId)
+          : workspaceId;
     try {
       const chat = await api.newChat(resolvedWorkspaceId, resolvedAgent);
       get().applyChat(chat);
