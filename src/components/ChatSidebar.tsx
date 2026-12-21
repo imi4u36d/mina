@@ -135,7 +135,7 @@ export function ChatSidebar({
       thread.title.toLowerCase().includes(needle),
     );
   }, [threads, query]);
-  const groups = useMemo(() => groupThreads(filtered), [filtered]);
+  const groups = useMemo(() => groupThreads(filtered), [filtered, t]);
 
   // Escape 关侧边栏；菜单或弹窗在栈顶时先由它们消费按键，侧边栏保持不动。
   // 切到其他页面后不再响应 Escape，免得在设置页按 Esc 把看不见的侧边栏收掉。

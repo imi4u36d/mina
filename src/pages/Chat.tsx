@@ -597,7 +597,7 @@ export function ChatPage() {
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
       />
-      <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas chat-stage-bg">
+      <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-[14px] bg-canvas chat-stage-bg">
         {/* 舞台圆角描边层：独立于舞台容器，盖得住顶部渐变层，圆角显形。 */}
         <div
           aria-hidden="true"
@@ -608,7 +608,7 @@ export function ChatPage() {
             纵向排列；整组绝对定位，滚动消息时仍留在页头。 */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-12 bg-gradient-to-b from-canvas via-canvas/90 to-transparent"
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-12 rounded-t-[14px] bg-gradient-to-b from-canvas via-canvas/90 to-transparent"
         />
         {threadTitle ? (
           <h2

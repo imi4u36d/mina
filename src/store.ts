@@ -1776,14 +1776,13 @@ export const useApp = create<AppStore>((set, get) => ({
   applyChat: (chat) => {
     const { snapshot, activeWorkspaceId } = get();
     if (!snapshot) return;
-    set({
-      snapshot: { ...snapshot, chat },
-      activeWorkspaceId: resolveWorkspaceForChat(
-        chat,
-        snapshot.workspaces,
-        activeWorkspaceId,
-      ),
-    });
+    // 项目选择只跟随对话切换（打开 / 新建 / 删除导致 activeThreadId 变化）；
+    // 普通快照回写（置顶、重命名、删除、移动）不得把用户手动选的项目弹回。
+    const selection =
+      snapshot.chat.activeThreadId === chat.activeThreadId
+        ? activeWorkspaceId
+        : resolveWorkspaceForChat(chat, snapshot.workspaces, activeWorkspaceId);
+    set({ snapshot: { ...snapshot, chat }, activeWorkspaceId: selection });
   },
 
   startNewChat: async (workspaceId) => {
