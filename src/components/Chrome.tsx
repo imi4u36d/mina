@@ -86,8 +86,9 @@ export function Topbar() {
       <header
         onMouseDown={handleHeaderMouseDown}
         className={cx(
-          "app-topbar flex h-[52px] shrink-0 items-center gap-3 pr-4",
-          // 非全屏时给红绿灯留出左上角；页名由各页自己画，顶栏不再重复。
+          // 伪顶部栏：透明占位槽——只给红绿灯让位、承载窗口拖拽与页签切换，
+          // 无背景无横线；侧边栏与舞台同色延伸到它，和顶部融为一体。
+          "flex h-[52px] shrink-0 items-center gap-3 pr-4",
           fullscreen ? "pl-6" : "pl-[84px]",
         )}
       >
@@ -349,7 +350,7 @@ export function BootScreen() {
   const { t } = useTranslation();
   const fatal = useApp((state) => state.fatal);
   return (
-    <div className="flex h-screen flex-col items-center justify-center gap-4 bg-canvas text-ink animate-fade-in">
+    <div className="flex h-screen flex-col items-center justify-center gap-4 bg-shell text-ink animate-fade-in">
       <div className="relative flex h-14 w-14 items-center justify-center">
         <AppMark size={54} className="animate-float-slow relative" />
       </div>

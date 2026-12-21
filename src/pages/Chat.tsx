@@ -19,7 +19,7 @@ import {
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 
-import { ChatHistoryPanel } from "../components/ChatHistoryPanel";
+import { ChatSidebar } from "../components/ChatSidebar";
 import { Icon } from "../components/Icon";
 import { MarkdownView } from "../components/Markdown";
 import { ModelThinkingPicker } from "../components/ModelThinkingPicker";
@@ -138,8 +138,9 @@ export function ChatPage() {
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [paramsOpen, setParamsOpen] = useState(false);
-  // 历史面板是页内状态：切走页面不保留，回到对话页从收起开始。
-  const [historyOpen, setHistoryOpen] = useState(false);
+  // 侧边栏是页内状态：默认展开；ChatPage 首次进入后常驻，切走页面时开关
+  // 状态保留，回来仍是离开时的样子。
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [images, setImages] = useState<string[]>([]);
   // 异步 handler（drop → 落盘）要读最新提交的 images 而不是事件闭包里的值，
   // 否则并发粘贴 / 拖放会算错配额；状态镜像进 ref。
@@ -184,8 +185,8 @@ export function ChatPage() {
     target: Persona | null;
     selectOnCreate: boolean;
   }>({ open: false, target: null, selectOnCreate: false });
-  // 对话页切走后仍常驻以复用已渲染的 DOM；挂在 body 上的弹层与历史面板
-  // 需要手动复位，维持原来「离开即关闭」的语义。
+  // 对话页切走后仍常驻以复用已渲染的 DOM；挂在 body 上的弹层需要手动
+  // 复位。侧边栏保持展开，它自己的菜单与弹窗在离开页面时自行复位。
   useEffect(() => {
     let prev = useApp.getState().page;
     return useApp.subscribe((state) => {
@@ -193,7 +194,6 @@ export function ChatPage() {
       const leftChat = prev === "chat" && state.page !== "chat";
       prev = state.page;
       if (!leftChat) return;
-      setHistoryOpen(false);
       setPickerOpen(false);
       setParamsOpen(false);
       setPersonaEditor((current) =>
@@ -590,14 +590,19 @@ export function ChatPage() {
   const threadTitle = activeThread?.title?.trim() || "";
 
   return (
-    // 历史面板贴着对话区左缘展开，和对话内容并排而不是盖在上面：
-    // 面板是页内控件，不是侧边栏，也不占全局布局。
+    // 侧边栏贴着对话区左缘展开，和对话内容并排而不是盖在上面：
+    // 侧边栏是页内控件，不占全局布局；收起时对话区顶满。
     <div className="relative flex h-full min-h-0">
-      <ChatHistoryPanel
-        open={historyOpen}
-        onClose={() => setHistoryOpen(false)}
+      <ChatSidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
       />
       <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas chat-stage-bg">
+        {/* 舞台圆角描边层：独立于舞台容器，盖得住顶部渐变层，圆角显形。 */}
+        <div
+          aria-hidden="true"
+          className="stage-ring pointer-events-none absolute inset-0 z-40"
+        />
         {/* 页内页头：标题居中；新建与历史合成左侧一组悬浮按钮组：与顶栏页面
             切换同款分段样式（凹槽底座、圆角胶囊、选中格一枚弹簧小药丸），只是
             纵向排列；整组绝对定位，滚动消息时仍留在页头。 */}
@@ -614,7 +619,7 @@ export function ChatPage() {
           </h2>
         ) : null}
         <div className="chat-toolbar-group absolute left-3 top-2.5 z-30 flex w-[32px] flex-col rounded-full p-[3px]">
-          {historyOpen ? (
+          {sidebarOpen ? (
             <span
               aria-hidden="true"
               className="chat-toolbar-thumb absolute left-[3px] top-[29px] h-[26px] w-[26px] rounded-full"
@@ -622,10 +627,7 @@ export function ChatPage() {
           ) : null}
           <button
             type="button"
-            onClick={() => {
-              setHistoryOpen(false);
-              void startNewChat();
-            }}
+            onClick={() => void startNewChat()}
             title={t("chat.newChatTooltip")}
             aria-label={t("chat.newChatAction")}
             className="relative z-10 flex h-[26px] w-[26px] items-center justify-center rounded-full text-ink3 transition-colors duration-[250ms] hover:text-ink2 tactile"
@@ -634,13 +636,13 @@ export function ChatPage() {
           </button>
           <button
             type="button"
-            onClick={() => setHistoryOpen((value) => !value)}
-            title={historyOpen ? t("chat.collapseHistory") : t("chat.history")}
-            aria-label={historyOpen ? t("chat.collapseHistory") : t("chat.history")}
-            aria-pressed={historyOpen}
+            onClick={() => setSidebarOpen((value) => !value)}
+            title={sidebarOpen ? t("chat.collapseSidebar") : t("chat.sidebar")}
+            aria-label={sidebarOpen ? t("chat.collapseSidebar") : t("chat.sidebar")}
+            aria-pressed={sidebarOpen}
             className={cx(
               "relative z-10 flex h-[26px] w-[26px] items-center justify-center rounded-full transition-colors duration-[250ms] tactile",
-              historyOpen ? "text-ink" : "text-ink3 hover:text-ink2",
+              sidebarOpen ? "text-ink" : "text-ink3 hover:text-ink2",
             )}
           >
             <Icon
@@ -648,7 +650,7 @@ export function ChatPage() {
               size={13}
               className={cx(
                 "shrink-0 transition-colors duration-[250ms]",
-                historyOpen ? "text-accent" : "opacity-75",
+                sidebarOpen ? "text-accent" : "opacity-75",
               )}
             />
           </button>

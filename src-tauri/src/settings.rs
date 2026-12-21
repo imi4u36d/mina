@@ -51,6 +51,8 @@ pub struct Settings {
     pub hf_token: String,
     pub hub_source: String,
     pub chat_column_width: f64,
+    /// 对话页侧边栏宽度（px）。右缘拖拽调整，读写都经过 clamp。
+    pub sidebar_width: f64,
     pub last_page: String,
     pub reduce_motion: bool,
     /// 资源目录里被标为成人内容（18+）的生成产物是否打码显示。默认开启；
@@ -90,6 +92,7 @@ impl Default for Settings {
             hf_token: String::new(),
             hub_source: "huggingFace".into(),
             chat_column_width: 780.0,
+            sidebar_width: 220.0,
             last_page: "chat".into(),
             reduce_motion: false,
             mosaic_adult: true,
@@ -175,6 +178,7 @@ impl Settings {
             self.reasoning_effort = "medium".into();
         }
         self.chat_column_width = self.chat_column_width.clamp(560.0, 1100.0);
+        self.sidebar_width = self.sidebar_width.clamp(180.0, 320.0);
         if self.hf_endpoint.trim().is_empty() {
             self.hf_endpoint = String::new();
         }
