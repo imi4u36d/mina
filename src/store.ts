@@ -12,6 +12,7 @@ import {
 import { copyText, shortModel } from "./lib/format";
 import i18n from "./i18n";
 import type {
+  AcpPermissionRequest,
   AdultFlag,
   AppSnapshot,
   ChatMessage,
@@ -46,6 +47,8 @@ export interface StreamState {
   /// player; `chat://done` carries the same list on the message.
   speech: { path: string; note: string | null }[];
   kind: "chat" | "video";
+  /// 产生这一轮的引擎标识；omp 会话为 "omp"，决定停止走 ACP 取消还是模型提供商。
+  engine: string;
   startedAt: number;
   firstTokenAt: number | null;
 }
@@ -116,6 +119,8 @@ interface Payloads {
   "chat://phase": { threadId: string; turnId: string; phase: string };
   "chat://thread-title": { threadId: string; title: string };
   "chat://threads": ChatSnapshot;
+  /// omp ACP 会话的工具调用权限请求，前端以模态框逐个应答。
+  "acp://permission": AcpPermissionRequest;
   /// 后端标记表变更（视觉模型检查命中、删除产物）推送的全表。
   "adult://flags": Record<string, AdultFlag>;
   "chat://speech": {
@@ -177,6 +182,8 @@ interface AppStore {
   /// 当前由后端原生播放器播放的语音文件；null 表示没有在播。
   speechPlayback: { path: string; playing: boolean } | null;
   toasts: Toast[];
+  /// 待应答的 omp 权限请求，按到达顺序排队；一次只展示第一条。
+  acpPermissions: AcpPermissionRequest[];
   fullscreenMode: FullscreenMode;
   activeWorkspaceId: string | null;
   composerDraft: string;
@@ -202,6 +209,9 @@ interface AppStore {
     personaId?: string | null,
     voiceReplies?: boolean,
   ) => Promise<boolean>;
+  /// omp 编码会话发送：workspaceId 决定 omp 进程的工作目录。
+  sendAcp: (text: string) => Promise<boolean>;
+  respondPermission: (requestId: number, optionId: string | null) => Promise<void>;
   generateVideo: (prompt: string, images?: string[]) => Promise<boolean>;
   stop: (turnId: string) => Promise<void>;
   toast: (kind: Toast["kind"], message: string) => void;
@@ -736,6 +746,7 @@ export const useApp = create<AppStore>((set, get) => ({
   chatPhase: null,
   speechPlayback: null,
   toasts: [],
+  acpPermissions: [],
   fullscreenMode: "none",
   activeWorkspaceId: null,
   composerDraft: "",
@@ -832,6 +843,10 @@ export const useApp = create<AppStore>((set, get) => ({
                 ? {
                     ...thread,
                     title: payload.title || thread.title,
+                    agent:
+                      payload.engine === "omp"
+                        ? "omp"
+                        : (thread.agent ?? "mina"),
                     messages: appendMessage(
                       appendMessage(thread.messages, payload.user),
                       payload.assistant,
@@ -848,6 +863,7 @@ export const useApp = create<AppStore>((set, get) => ({
                 workspaceId: payload.workspaceId ?? null,
                 personaId: payload.personaId ?? null,
                 voiceReplies: payload.voiceReplies ?? false,
+                agent: (payload.engine === "omp" ? "omp" : "mina") as "mina" | "omp",
                 messages: [payload.user, payload.assistant],
               },
               ...snapshot.chat.threads,
@@ -872,6 +888,7 @@ export const useApp = create<AppStore>((set, get) => ({
               tools: [],
               speech: [],
               kind: payload.kind ?? "chat",
+              engine: payload.engine,
               startedAt: Date.now(),
               firstTokenAt: null,
             },
@@ -937,7 +954,7 @@ export const useApp = create<AppStore>((set, get) => ({
       }),
       on<Payloads["chat://done"]>("chat://done", (payload) => {
         clearPendingDelta(payload.turnId);
-        const { snapshot, streaming } = get();
+        const { snapshot, streaming, acpPermissions } = get();
         if (!snapshot) return;
         const nextStreaming = { ...streaming };
         delete nextStreaming[payload.turnId];
@@ -961,6 +978,9 @@ export const useApp = create<AppStore>((set, get) => ({
           },
           streaming: nextStreaming,
           chatPhase: null,
+          acpPermissions: acpPermissions.filter(
+            (request) => request.threadId !== payload.threadId,
+          ),
         });
         if (payload.interrupted) {
           get().toast("info", i18n.t("app.generationStopped"));
@@ -969,7 +989,7 @@ export const useApp = create<AppStore>((set, get) => ({
       }),
       on<Payloads["chat://error"]>("chat://error", (payload) => {
         clearPendingDelta(payload.turnId);
-        const { snapshot, streaming } = get();
+        const { snapshot, streaming, acpPermissions } = get();
         if (!snapshot) return;
         const nextStreaming = { ...streaming };
         delete nextStreaming[payload.turnId];
@@ -991,8 +1011,25 @@ export const useApp = create<AppStore>((set, get) => ({
           },
           streaming: nextStreaming,
           chatPhase: null,
+          acpPermissions: acpPermissions.filter(
+            (request) => request.threadId !== payload.threadId,
+          ),
         });
         get().toast("error", payload.message);
+      }),
+      on<Payloads["acp://permission"]>("acp://permission", (request) => {
+        // threadId 在线上可能是数字，统一成字符串再用于事件关联与命令参数。
+        const normalized = { ...request, threadId: String(request.threadId) };
+        set((state) => {
+          if (
+            state.acpPermissions.some(
+              (item) => item.requestId === normalized.requestId,
+            )
+          ) {
+            return state;
+          }
+          return { acpPermissions: [...state.acpPermissions, normalized] };
+        });
       }),
       on<Payloads["chat://phase"]>("chat://phase", (payload) => {
         set({
@@ -1539,6 +1576,7 @@ export const useApp = create<AppStore>((set, get) => ({
               tools: [],
               speech: [],
               kind: "chat",
+              engine: selectedEngine,
               startedAt: Date.now(),
               firstTokenAt: null,
             },
@@ -1549,6 +1587,45 @@ export const useApp = create<AppStore>((set, get) => ({
     } catch (error) {
       get().toast("error", errorMessage(error));
       return false;
+    }
+  },
+
+  sendAcp: async (text) => {
+    const { snapshot } = get();
+    if (!snapshot) return false;
+    const activeThread = snapshot.chat.threads.find(
+      (thread) => thread.id === snapshot.chat.activeThreadId,
+    );
+    const workspaceId = validWorkspaceId(
+      snapshot.workspaces,
+      activeThread?.workspaceId ?? null,
+    );
+    if (!workspaceId) {
+      get().toast("warning", i18n.t("chat.ompNeedWorkspace"));
+      return false;
+    }
+    try {
+      await api.acpSend(workspaceId, text);
+      return true;
+    } catch (error) {
+      get().toast("error", errorMessage(error));
+      return false;
+    }
+  },
+
+  respondPermission: async (requestId, optionId) => {
+    const pending = get().acpPermissions.find((item) => item.requestId === requestId);
+    if (!pending) return;
+    // 先摘下本地条目，避免重复点击把同一请求应答两次，并立即露出队列下一条。
+    set({
+      acpPermissions: get().acpPermissions.filter(
+        (item) => item.requestId !== requestId,
+      ),
+    });
+    try {
+      await api.acpRespondPermission(pending.threadId, requestId, optionId);
+    } catch (error) {
+      get().toast("error", errorMessage(error));
     }
   },
 
@@ -1625,6 +1702,7 @@ export const useApp = create<AppStore>((set, get) => ({
               tools: [],
               speech: [],
               kind: "video",
+              engine: selectedEngine,
               startedAt: Date.now(),
               firstTokenAt: null,
             },
@@ -1639,8 +1717,17 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   stop: async (turnId) => {
+    const { snapshot, streaming } = get();
+    const stream = streaming[turnId];
+    const threadId = stream?.threadId ?? snapshot?.chat.activeThreadId ?? null;
+    const thread = snapshot?.chat.threads.find((item) => item.id === threadId);
+    const isAcp = stream ? stream.engine === "omp" : thread?.agent === "omp";
     try {
-      await api.stopMessage(turnId);
+      if (isAcp && threadId) {
+        await api.acpCancel(threadId);
+      } else {
+        await api.stopMessage(turnId);
+      }
     } catch (error) {
       get().toast("error", errorMessage(error));
     }
