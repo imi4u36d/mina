@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -65,6 +66,8 @@ pub struct PromptRequest {
     pub persona_id: Option<String>,
     pub title: Option<String>,
     pub text: String,
+    /// 本轮附件：图片路径，编成 ACP image 内容块随文本块一起发送。
+    pub images: Vec<String>,
     pub cwd: PathBuf,
     pub home: PathBuf,
 }
@@ -412,6 +415,7 @@ struct TurnRecord {
     busy: Arc<AtomicBool>,
     token: CancellationToken,
     text: String,
+    images: Vec<String>,
     cwd: PathBuf,
     home: PathBuf,
     assistant: ChatMessage,
@@ -770,10 +774,12 @@ impl AcpManager {
             persona_id,
             title,
             text,
+            images,
             cwd,
             home,
         } = request;
-        let user = ChatMessage::user(text.clone(), None, Vec::new());
+        // 用户消息带上附件路径：气泡缩略图与历史重载都和 Mina 链路一致。
+        let user = ChatMessage::user(text.clone(), None, images.clone());
         let mut assistant = ChatMessage::assistant(ACCEPTED_MODEL.to_string());
         assistant.persona_id = persona_id.clone();
         let turn_id = assistant.id.clone();
@@ -796,6 +802,7 @@ impl AcpManager {
                     busy: Arc::new(AtomicBool::new(true)),
                     token: CancellationToken::new(),
                     text,
+                    images,
                     cwd,
                     home,
                     assistant: assistant.clone(),
@@ -921,11 +928,20 @@ impl AcpManager {
         let ctx = client.context(self.sessions.clone(), thread_id, emitter.clone());
         let session_id = client.session_id.clone();
         let text = boot.text.clone();
+        let images = boot.images.clone();
         let token = boot.token.clone();
         let busy = boot.busy.clone();
         let turns = self.turns.clone();
         let dispatch_thread = thread_id.to_string();
         let dispatch_turn = boot.turn_id.clone();
+        // 附件编码放在派发前：spawn 的 async move 不能捕获借用的 emitter。
+        let mut prompt = vec![json!({"type": "text", "text": text})];
+        for image in &images {
+            match image_content_block(Path::new(image)) {
+                Ok(block) => prompt.push(block),
+                Err(error) => emitter.log("warn", &error),
+            }
+        }
         tokio::spawn(async move {
             // 派发前最后一道取消检查：记录仍是本回合时按「已取消」收尾而不
             // 放行 prompt；已被 stop 接管时终态已发射，静默中止。
@@ -949,7 +965,7 @@ impl AcpManager {
                 "session/prompt",
                 json!({
                     "sessionId": session_id,
-                    "prompt": [{"type": "text", "text": text}],
+                    "prompt": prompt,
                 }),
             )
             .await;
@@ -1120,6 +1136,36 @@ fn initialize_request() -> Value {
             "version": env!("CARGO_PKG_VERSION"),
         },
     })
+}
+
+/// 按魔数判定图片 MIME，不信扩展名：扩展名可能与内容不符（如 tiff 字节存成
+/// .png），错 MIME 会让 omp 解码失败或误认。白名单外返回 None。
+pub(crate) fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// 把图片附件编成 ACP image 内容块（`{type, data, mimeType}`，base64 实测
+/// omp 19.8.6 接受）；内容不在魔数白名单里时报错，由调用方记日志跳过。
+fn image_content_block(path: &Path) -> Result<Value, String> {
+    let bytes =
+        std::fs::read(path).map_err(|error| format!("无法读取附件 {}: {error}", path.display()))?;
+    let mime =
+        sniff_image_mime(&bytes).ok_or_else(|| format!("不支持的附件格式: {}", path.display()))?;
+    Ok(json!({
+        "type": "image",
+        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+        "mimeType": mime,
+    }))
 }
 
 fn parse_session_model(result: &Value) -> String {
@@ -2073,6 +2119,106 @@ done"#,
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn image_content_block_sniffs_content_and_rejects_unknown_bytes() {
+        let root = temp_dir("image-block");
+        let png = root.join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake-png").unwrap();
+        let block = image_content_block(&png).unwrap();
+        assert_eq!(block["type"], "image");
+        assert_eq!(block["mimeType"], "image/png");
+        assert_eq!(
+            block["data"],
+            base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nfake-png")
+        );
+        // MIME 由魔数判定：扩展名写错也按内容推断。
+        let mislabeled = root.join("photo.xyz");
+        std::fs::write(&mislabeled, b"\x89PNG\r\n\x1a\nfake-png").unwrap();
+        assert_eq!(
+            image_content_block(&mislabeled).unwrap()["mimeType"],
+            "image/png"
+        );
+        let webp = root.join("clip.webp");
+        std::fs::write(&webp, b"RIFF\x00\x00\x00\x00WEBPVP8 ").unwrap();
+        assert_eq!(
+            image_content_block(&webp).unwrap()["mimeType"],
+            "image/webp"
+        );
+        let txt = root.join("notes.txt");
+        std::fs::write(&txt, b"hi").unwrap();
+        assert!(image_content_block(&txt).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn send_prompt_assembles_image_blocks_and_skips_bad_attachments() {
+        let root = temp_dir("prompt-images");
+        let script = root.join("omp");
+        write_script(
+            &script,
+            r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"scripted","version":"0"},"authMethods":[],"agentCapabilities":{}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-img","configOptions":[{"id":"model","currentValue":"scripted-model"}]}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' "$line" >> prompt.jsonl
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-img","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1}}}\n' "$id"
+      ;;
+  esac
+done"#,
+        );
+        let png = root.join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nreal").unwrap();
+        let bad = root.join("notes.txt");
+        std::fs::write(&bad, b"not an image").unwrap();
+        let manager = Arc::new(AcpManager::with_binary(script));
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let receipt = manager
+            .clone()
+            .send_prompt(
+                PromptRequest {
+                    thread_id: "thread-img".into(),
+                    workspace_id: Some("ws".into()),
+                    persona_id: None,
+                    title: None,
+                    text: String::new(),
+                    images: vec![png.display().to_string(), bad.display().to_string()],
+                    cwd: root.clone(),
+                    home: root.clone(),
+                },
+                emitter.clone(),
+            )
+            .await
+            .unwrap();
+        // 纯图片回合：用户消息带附件路径，气泡缩略图与历史重载不丢图。
+        let starts = collector.named("chat://start");
+        assert_eq!(starts.len(), 1);
+        assert_eq!(
+            starts[0]["user"]["userImagePaths"],
+            json!([png.display().to_string(), bad.display().to_string()])
+        );
+        wait_for_event(&collector, "chat://done", 1, Duration::from_secs(5))
+            .await
+            .remove(0);
+        // 坏附件跳过但不中断回合；prompt 里只有 PNG 的 image 块。
+        let logged = collector.logs.lock().clone();
+        assert!(logged.iter().any(|line| line.contains("不支持的附件格式")));
+        let prompt_line = std::fs::read_to_string(root.join("prompt.jsonl")).unwrap();
+        assert!(prompt_line.contains("\"type\":\"image\""));
+        assert!(prompt_line.contains("\"mimeType\":\"image/png\""));
+        assert!(!prompt_line.contains("notes.txt"));
+        assert_eq!(receipt.user.content, "");
+        manager.stop("thread-img", emitter).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[tokio::test]
     async fn send_prompt_maps_updates_and_persists_tool_turns() {
         let root = temp_dir("prompt");
@@ -2112,6 +2258,7 @@ done"#,
                     persona_id: None,
                     title: Some("Prompt".into()),
                     text: "hello omp".into(),
+                    images: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2188,6 +2335,7 @@ done"#,
                     persona_id: None,
                     title: None,
                     text: "hello".into(),
+                    images: Vec::new(),
                     cwd: cwd.clone(),
                     home: root.clone(),
                 },
@@ -2209,6 +2357,7 @@ done"#,
                     persona_id: None,
                     title: None,
                     text: "again".into(),
+                    images: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2253,6 +2402,7 @@ done"#,
             persona_id: None,
             title: None,
             text: text.into(),
+            images: Vec::new(),
             cwd: cwd.clone(),
             home: root.clone(),
         };
@@ -2321,6 +2471,7 @@ done"#,
                     persona_id: None,
                     title: None,
                     text: "hello".into(),
+                    images: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2397,6 +2548,7 @@ done"#,
                     persona_id: None,
                     title: None,
                     text: "hello".into(),
+                    images: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2448,6 +2600,7 @@ done"#,
                     persona_id: None,
                     title: None,
                     text: "hello".into(),
+                    images: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2491,6 +2644,7 @@ done"#,
             persona_id: None,
             title: None,
             text: text.into(),
+            images: Vec::new(),
             cwd,
             home: root.clone(),
         };
@@ -2651,6 +2805,7 @@ done"#,
             persona_id: None,
             title: Some("smoke".into()),
             text: "Reply with exactly: OK".into(),
+            images: Vec::new(),
             cwd: std::env::temp_dir(),
             home,
         };

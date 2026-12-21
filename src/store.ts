@@ -216,8 +216,8 @@ interface AppStore {
     personaId?: string | null,
     voiceReplies?: boolean,
   ) => Promise<boolean>;
-  /// omp 编码会话发送：workspaceId 决定 omp 进程的工作目录。
-  sendAcp: (text: string) => Promise<boolean>;
+  /// omp 编码会话发送：workspaceId 决定 omp 进程的工作目录；images 为附件路径。
+  sendAcp: (text: string, images?: string[]) => Promise<boolean>;
   respondPermission: (
     threadId: string,
     requestId: number,
@@ -1612,7 +1612,7 @@ export const useApp = create<AppStore>((set, get) => ({
     }
   },
 
-  sendAcp: async (text) => {
+  sendAcp: async (text, images = []) => {
     const { snapshot } = get();
     if (!snapshot) return false;
     const activeThread = snapshot.chat.threads.find(
@@ -1627,7 +1627,7 @@ export const useApp = create<AppStore>((set, get) => ({
       return false;
     }
     try {
-      await api.acpSend(workspaceId, text);
+      await api.acpSend(workspaceId, text, images);
       return true;
     } catch (error) {
       get().toast("error", errorMessage(error));
