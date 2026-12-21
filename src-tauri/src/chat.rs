@@ -120,7 +120,15 @@ pub struct ChatThread {
     /// Per-conversation voice replies. The composer switch writes this, and
     /// every assistant turn in the thread speaks its final answer.
     pub voice_replies: bool,
+    /// Conversation engine: "mina" uses model providers; "omp" drives the omp
+    /// coding agent over ACP.
+    #[serde(default = "default_agent")]
+    pub agent: String,
     pub messages: Vec<ChatMessage>,
+}
+
+fn default_agent() -> String {
+    "mina".into()
 }
 
 impl Default for ChatThread {
@@ -133,6 +141,7 @@ impl Default for ChatThread {
             workspace_id: None,
             persona_id: None,
             voice_replies: false,
+            agent: default_agent(),
             messages: Vec::new(),
         }
     }
@@ -626,6 +635,23 @@ impl ChatStore {
             .find(|thread| thread.id == thread_id)
         {
             thread.voice_replies = enabled;
+        }
+        let threads = state.threads.clone();
+        drop(state);
+        self.persist_threads(&threads);
+    }
+
+    /// Persist which engine owns the next turns of this conversation; unknown
+    /// values fall back to the model-provider engine.
+    pub fn set_agent(&self, thread_id: &str, agent: &str) {
+        let normalized = if agent == "omp" { "omp" } else { "mina" };
+        let mut state = self.state.lock();
+        if let Some(thread) = state
+            .threads
+            .iter_mut()
+            .find(|thread| thread.id == thread_id)
+        {
+            thread.agent = normalized.to_string();
         }
         let threads = state.threads.clone();
         drop(state);

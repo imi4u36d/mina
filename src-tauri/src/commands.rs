@@ -794,6 +794,14 @@ pub fn set_chat_voice(state: Shared<'_>, thread_id: String, enabled: bool) -> Ch
 }
 
 #[tauri::command]
+pub fn set_chat_agent(state: Shared<'_>, thread_id: String, agent: String) -> ChatSnapshot {
+    state.chat.set_agent(&thread_id, &agent);
+    let snapshot = state.chat.snapshot();
+    state.emit("chat://threads", &snapshot);
+    snapshot
+}
+
+#[tauri::command]
 pub fn clear_chat(state: Shared<'_>) -> ChatSnapshot {
     state.chat.clear_conversation();
     let snapshot = state.chat.snapshot();
@@ -1287,6 +1295,90 @@ pub fn stop_message(state: Shared<'_>, turn_id: String) -> bool {
     // 停止生成同时掐掉正在说的语音；队列里还没播的分句也一并清掉。
     state.tts_player.stop(state.inner());
     state.chat.cancel(&turn_id)
+}
+
+// ── omp ACP 编码会话 ───────────────────────────────────────────────────────
+// 会话按草稿线程复用，和 `send_message` 一样由 active thread 承接；omp 自己
+// 维护上下文，这里只负责把 ACP 事件翻译成既有的 chat://* 通道。
+
+fn resolve_acp_cwd(state: &AppState, workspace_id: Option<&str>) -> std::path::PathBuf {
+    if let Some(id) = workspace_id {
+        if let Some(workspace) = state
+            .workspaces
+            .list()
+            .into_iter()
+            .find(|workspace| workspace.path == id)
+        {
+            let path = std::path::PathBuf::from(&workspace.path);
+            if path.is_dir() {
+                return path;
+            }
+        }
+    }
+    state.log_line(
+        "omp",
+        "warning",
+        "对话未绑定有效工作区，omp 将使用主目录作为工作目录",
+    );
+    state.paths.home.clone()
+}
+
+#[tauri::command]
+pub async fn acp_send(
+    state: Shared<'_>,
+    workspace_id: Option<String>,
+    text: String,
+) -> Result<SendReceipt, String> {
+    let state = state.inner().clone();
+    if text.trim().is_empty() {
+        return Err("消息是空的".into());
+    }
+    let thread = state.chat.ensure_thread(workspace_id.clone());
+    state.chat.set_agent(&thread.id, "omp");
+    let cwd = resolve_acp_cwd(
+        &state,
+        workspace_id.as_deref().or(thread.workspace_id.as_deref()),
+    );
+    let title = state
+        .chat
+        .thread_title(&thread.id)
+        .unwrap_or_else(|| thread.title.clone());
+    let request = crate::acp::PromptRequest {
+        thread_id: thread.id,
+        workspace_id: thread.workspace_id,
+        persona_id: thread.persona_id,
+        title: if title.is_empty() { None } else { Some(title) },
+        text,
+        cwd,
+        home: state.paths.home.clone(),
+    };
+    let emitter: Arc<dyn crate::acp::AcpEmitter> = state.clone();
+    state.acp.send_prompt(request, emitter).await
+}
+
+#[tauri::command]
+pub fn acp_cancel(state: Shared<'_>, thread_id: String) -> Result<(), String> {
+    state.acp.cancel(&thread_id)?;
+    state.log_line("omp", "info", "已请求取消 omp 当前回合");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn acp_stop(state: Shared<'_>, thread_id: String) -> Result<(), String> {
+    let emitter: Arc<dyn crate::acp::AcpEmitter> = state.inner().clone();
+    state.acp.stop(&thread_id, emitter)
+}
+
+#[tauri::command]
+pub fn acp_respond_permission(
+    state: Shared<'_>,
+    thread_id: String,
+    request_id: i64,
+    option_id: Option<String>,
+) -> Result<(), String> {
+    state
+        .acp
+        .respond_permission(&thread_id, request_id, option_id)
 }
 
 #[tauri::command]
