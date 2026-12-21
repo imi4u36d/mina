@@ -74,11 +74,13 @@ be stored and switched:
   navigating away and back cannot start a second writer.
 - Model sign-in belongs to omp itself: run `omp` in a terminal and then `/login`. It is
   independent of MINA's model provider settings.
-- Conversations can switch to the "omp coding" engine: the composer carries a Mina / omp
-  coding toggle (persisted per thread); omp runs as an ACP child process (`omp acp`) inside the
-  selected working directory, with replies, tool calls, and permission requests rendered in the
-  conversation and a stop control cancelling the turn. omp sessions are independent of MINA's
-  model provider settings.
+- Conversations can switch to the "code" engine: the sidebar top carries a Mina / code
+  toggle and the two modes keep fully independent conversation lists — the code sidebar groups
+  omp threads by their project (new threads attach under the selected project) while Mina
+  threads stay project-free; omp runs as an ACP child process (`omp acp`) inside the selected
+  project, with replies, tool calls, and permission requests rendered in the conversation and
+  a stop control cancelling the turn. Both modes share the same composer (voice and identity
+  stay Mina-only); omp sessions are independent of MINA's model provider settings.
 - When omp asks to perform a sensitive operation, a permission dialog appears in the
   conversation; the options come from omp (allow once, always allow, reject, ...).
 

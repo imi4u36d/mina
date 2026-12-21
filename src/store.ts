@@ -234,8 +234,11 @@ interface AppStore {
   setModelSquareOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   applyChat: (chat: ChatSnapshot) => void;
-  startNewChat: (workspaceId?: string | null) => Promise<void>;
-  selectPageForThread: (threadId: string) => Promise<void>;
+  startNewChat: (workspaceId?: string | null, agent?: "mina" | "omp") => Promise<void>;
+  selectPageForThread: (threadId: string) => Promise<boolean>;
+  /// 对话引擎视图：Mina / code 会话完全独立，切换只换会话列表与输入框引擎。
+  chatMode: "mina" | "omp";
+  setChatMode: (mode: "mina" | "omp") => void;
 }
 
 let initialized = false;
@@ -1889,12 +1892,20 @@ export const useApp = create<AppStore>((set, get) => ({
     set({ snapshot: { ...snapshot, chat }, activeWorkspaceId: selection });
   },
 
-  startNewChat: async (workspaceId) => {
-    const { snapshot, activeWorkspaceId } = get();
+  startNewChat: async (workspaceId, agent) => {
+    const { snapshot, activeWorkspaceId, chatMode } = get();
+    // 引擎归属缺省跟随当前模式：code 视图新建的会话直接归 omp。
+    const resolvedAgent = agent ?? chatMode;
+    // undefined 才回退到选中项目；null 是明确无项目。Mina 会话与项目无关：
+    // 归属为 mina 时强制无项目，⌘N / 命令面板的新建也不会带上项目。
     const resolvedWorkspaceId =
-      workspaceId ?? validWorkspaceId(snapshot?.workspaces ?? [], activeWorkspaceId);
+      resolvedAgent === "mina"
+        ? null
+        : workspaceId === undefined
+          ? validWorkspaceId(snapshot?.workspaces ?? [], activeWorkspaceId)
+          : workspaceId;
     try {
-      const chat = await api.newChat(resolvedWorkspaceId);
+      const chat = await api.newChat(resolvedWorkspaceId, resolvedAgent);
       get().applyChat(chat);
       set({ page: "chat" });
       requestAnimationFrame(() =>
@@ -1906,10 +1917,19 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   selectPageForThread: async (threadId) => {
-    const chat = await api.openChat(threadId);
-    get().applyChat(chat);
-    set({ page: "chat" });
+    try {
+      const chat = await api.openChat(threadId);
+      get().applyChat(chat);
+      set({ page: "chat" });
+      return true;
+    } catch (error) {
+      get().toast("error", errorMessage(error));
+      return false;
+    }
   },
+
+  chatMode: "mina",
+  setChatMode: (mode) => set({ chatMode: mode }),
 }));
 
 function validPage(page: string): page is PageId {

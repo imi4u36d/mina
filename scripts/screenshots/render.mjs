@@ -139,10 +139,11 @@ const SHOTS = [
     page: "chat",
     theme: "light",
     fixtures: { ompChat: true },
-    // omp 模式 composer：引擎切换与「取消本轮/工作目录」控件必须渲染。
+    // omp 模式：侧边栏顶部的引擎切换（Mina / code）与 composer 的「取消本轮/
+    // 工作目录」控件必须渲染。
     assert: async (page) => {
-      if ((await page.getByText("omp 编码").count()) === 0) {
-        throw new Error("omp 引擎切换未渲染");
+      if ((await page.locator("aside").getByText("code", { exact: true }).count()) === 0) {
+        throw new Error("code 引擎切换未渲染");
       }
     },
   },

@@ -135,6 +135,15 @@ fn default_agent() -> String {
     "mina".into()
 }
 
+/// 引擎归属归一化：只有显式 omp 归 omp，其余（含缺省）归 mina。
+fn normalized_agent(agent: Option<&str>) -> String {
+    if agent == Some("omp") {
+        "omp".into()
+    } else {
+        default_agent()
+    }
+}
+
 fn default_permission_mode() -> String {
     "ask".into()
 }
@@ -356,7 +365,7 @@ impl ChatStore {
         }
     }
 
-    pub fn new_thread(&self, workspace_id: Option<String>) -> ChatThread {
+    pub fn new_thread(&self, workspace_id: Option<String>, agent: Option<&str>) -> ChatThread {
         // A blank conversation is a draft, not a row. Clicking 「新建对话」 again
         // (or a stuck repeat) must reuse it instead of stacking empty sessions
         // that later land in history the moment any thread gets its first
@@ -372,6 +381,9 @@ impl ChatStore {
                     .find(|thread| thread.id == id && thread.messages.is_empty())
                 {
                     thread.workspace_id = workspace_id.clone();
+                    // 复用空白草稿时引擎归属也要改写：code 建的草稿切回
+                    // Mina 新建不能带着 omp 归属回来。
+                    thread.agent = normalized_agent(agent);
                     reused = Some(thread.clone());
                 }
             }
@@ -389,6 +401,7 @@ impl ChatStore {
             title: String::new(),
             updated_at: now_seconds(),
             workspace_id,
+            agent: normalized_agent(agent),
             ..ChatThread::default()
         };
         state.conversation.clear();
@@ -423,7 +436,7 @@ impl ChatStore {
         if let Some(thread) = existing {
             return thread;
         }
-        self.new_thread(workspace_id)
+        self.new_thread(workspace_id, None)
     }
 
     pub fn append(&self, thread_id: &str, message: ChatMessage) {
@@ -684,7 +697,6 @@ impl ChatStore {
         self.persist_threads(&threads);
     }
 
-    #[allow(dead_code)]
     pub fn clear_workspace(&self, workspace_id: &str) {
         let mut state = self.state.lock();
         for thread in state.threads.iter_mut() {
@@ -2499,11 +2511,27 @@ mod tests {
     }
 
     #[test]
+    fn new_thread_normalizes_agent_on_create_and_reuse() {
+        let paths = temp_paths();
+        let store = ChatStore::load(&paths);
+        let omp = store.new_thread(None, Some("omp"));
+        assert_eq!(omp.agent, "omp");
+        // 复用空白草稿时显式 mina 把归属拉回，不带着 omp 回来。
+        let mina = store.new_thread(None, Some("mina"));
+        assert_eq!(mina.id, omp.id);
+        assert_eq!(mina.agent, "mina");
+        // 缺省 agent 也归一化到 mina。
+        let plain = store.new_thread(None, None);
+        assert_eq!(plain.id, omp.id);
+        assert_eq!(plain.agent, "mina");
+    }
+
+    #[test]
     fn new_chat_reuses_the_blank_conversation() {
         let paths = temp_paths();
         let store = ChatStore::load(&paths);
-        let first = store.new_thread(None);
-        let second = store.new_thread(Some("/tmp/workspace".into()));
+        let first = store.new_thread(None, None);
+        let second = store.new_thread(Some("/tmp/workspace".into()), None);
         assert_eq!(first.id, second.id);
         assert_eq!(second.workspace_id.as_deref(), Some("/tmp/workspace"));
         assert_eq!(store.snapshot().threads.len(), 1);
@@ -2514,7 +2542,7 @@ mod tests {
     fn strip_media_path_clears_every_reference_and_persists() {
         let paths = temp_paths();
         let store = ChatStore::load(&paths);
-        let thread = store.new_thread(None);
+        let thread = store.new_thread(None, None);
         std::fs::create_dir_all(paths.support.join("images")).unwrap();
         std::fs::create_dir_all(paths.support.join("videos")).unwrap();
         let image = paths.support.join("images/a.png");
@@ -2557,7 +2585,7 @@ mod tests {
     fn strip_media_path_matches_a_symlinked_spelling() {
         let paths = temp_paths();
         let store = ChatStore::load(&paths);
-        let thread = store.new_thread(None);
+        let thread = store.new_thread(None, None);
         std::fs::create_dir_all(paths.support.join("images")).unwrap();
         let real = paths.support.join("images/real.png");
         let link = paths.support.join("images/link.png");
@@ -2579,7 +2607,7 @@ mod tests {
     fn a_new_thread_starts_without_a_placeholder_title() {
         let paths = temp_paths();
         let store = ChatStore::load(&paths);
-        let blank = store.new_thread(None);
+        let blank = store.new_thread(None, None);
         assert_eq!(blank.title, "");
         assert_eq!(store.thread_title(&blank.id).as_deref(), Some(""));
         let _ = std::fs::remove_dir_all(&paths.support);
@@ -2589,7 +2617,7 @@ mod tests {
     fn a_generated_title_only_fills_a_blank_title() {
         let paths = temp_paths();
         let store = ChatStore::load(&paths);
-        let thread = store.new_thread(None);
+        let thread = store.new_thread(None, None);
         store.append(
             &thread.id,
             ChatMessage::user("帮我看看这个报错".into(), None, Vec::new()),
@@ -2623,12 +2651,12 @@ mod tests {
     fn blank_conversations_never_reach_history() {
         let paths = temp_paths();
         let store = ChatStore::load(&paths);
-        let saved = store.new_thread(None);
+        let saved = store.new_thread(None, None);
         store.append(
             &saved.id,
             ChatMessage::user("你好".into(), None, Vec::new()),
         );
-        let blank = store.new_thread(None);
+        let blank = store.new_thread(None, None);
         assert_ne!(blank.id, saved.id);
         // Any persist flushes the whole in-memory table; the draft must not ride along.
         store.rename_thread(&saved.id, "改过的标题");
@@ -2719,12 +2747,12 @@ mod tests {
     fn a_background_turn_never_writes_into_the_open_thread() {
         let paths = temp_paths();
         let store = ChatStore::load(&paths);
-        let first = store.new_thread(None);
+        let first = store.new_thread(None, None);
         store.append(
             &first.id,
             ChatMessage::user("你好".into(), None, Vec::new()),
         );
-        let second = store.new_thread(None);
+        let second = store.new_thread(None, None);
         store.append(
             &second.id,
             ChatMessage::user("别的话题".into(), None, Vec::new()),

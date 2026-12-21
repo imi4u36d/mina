@@ -244,8 +244,11 @@ export const api = {
   engineThroughput: (engine: string) =>
     call<EngineThroughput | null>("engine_throughput", { engine }),
   chatSnapshot: () => call<ChatSnapshot>("chat_snapshot"),
-  newChat: (workspaceId?: string | null) =>
-    call<ChatSnapshot>("new_chat", { workspaceId: workspaceId ?? null }),
+  newChat: (workspaceId?: string | null, agent?: "mina" | "omp") =>
+    call<ChatSnapshot>("new_chat", {
+      workspaceId: workspaceId ?? null,
+      agent: agent ?? null,
+    }),
   openChat: (threadId: string) =>
     call<ChatSnapshot>("open_chat", { threadId }),
   deleteChat: (threadId: string) =>

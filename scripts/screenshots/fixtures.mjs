@@ -655,7 +655,7 @@ export function buildFixtures({ theme = "light", page = "chat", version = "dev",
     });
   }
 
-  // omp 编码会话：活跃线程处于 omp 模式，composer 显示引擎切换与工作目录。
+  // code 会话：活跃线程处于 omp 模式，侧边栏顶部显示引擎切换，composer 显示工作目录。
   const ompMessages = [
     message({ id: "o1", role: "user", content: "修一下登录页的 bug", createdAt: now - 60 }),
     message({
