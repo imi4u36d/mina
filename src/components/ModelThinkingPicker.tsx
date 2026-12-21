@@ -24,7 +24,8 @@ import {
 } from "../lib/thinking";
 import type { EngineView, ModelRow, Settings } from "../lib/types";
 import { Icon } from "./Icon";
-import { useClickOutside, useOverlayEscape, usePresence } from "./ui";
+import { SwitcherList } from "./SwitcherList";
+import { EngineMark, useClickOutside, useOverlayEscape, usePresence } from "./ui";
 import "./ModelThinkingPicker.css";
 
 const EDGE_PAD = 13;
@@ -80,12 +81,6 @@ const BURST_PARTICLES = Array.from({ length: 16 }, (_, index) => {
 interface MorphItem {
   value: string;
   label: string;
-}
-
-interface ModelOption {
-  engine: EngineView;
-  model: ModelRow;
-  loaded: boolean;
 }
 
 interface DragState {
@@ -269,48 +264,47 @@ export function ModelThinkingPicker({
   pendingIndexRef.current = pendingIndex;
   displayIndexRef.current = displayIndex;
 
-  const allModels = useMemo<ModelOption[]>(
-    () =>
-      engines.flatMap((engine) =>
-        engine.models
-          .filter((model) => !isImageModel(model) && !isSpeechModel(model))
+  const modelGroups = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return engines
+      .map((engine) => ({
+        engine,
+        models: engine.models
+          .filter(
+            (model) =>
+              !isImageModel(model) &&
+              !isSpeechModel(model) &&
+              (!needle ||
+                [model.id, model.name, engine.id, engine.name].some((field) =>
+                  field.toLowerCase().includes(needle),
+                )),
+          )
           .map((model) => ({
-            engine,
             model,
             loaded:
               engine.runtime.model === model.id ||
               engine.runtime.loadedModels.includes(model.id),
           })),
-      ),
-    [engines],
-  );
-
-  const filteredModels = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return allModels;
-    return allModels.filter(({ engine, model }) =>
-      [model.id, model.name, engine.id, engine.name].some((field) =>
-        field.toLowerCase().includes(needle),
-      ),
-    );
-  }, [allModels, query]);
+      }))
+      .filter((group) => group.models.length > 0);
+  }, [engines, query]);
 
   const modelMorphItems = useMemo<MorphItem[]>(() => {
     const labels = Array.from(
-      new Set([modelText, ...allModels.map(({ model }) => shortModel(model.id))]),
+      new Set([
+        modelText,
+        ...modelGroups.flatMap((group) =>
+          group.models.map(({ model }) => shortModel(model.id)),
+        ),
+      ]),
     );
     return labels.map((label) => ({ value: label, label }));
-  }, [allModels, modelText]);
+  }, [modelGroups, modelText]);
 
   const effortMorphItems: MorphItem[] = THINKING_LEVELS.map((level) => ({
     value: level.id,
     label: level.label,
   }));
-
-  const selectedVisible = filteredModels.some(
-    ({ engine, model }) =>
-      value === model.id && (!engineId || engine.id === engineId),
-  );
 
   const requestClose = useCallback(
     (restoreFocus: boolean) => {
@@ -773,7 +767,7 @@ export function ModelThinkingPicker({
 
   const focusModelRow = (nextIndex: number) => {
     const rows = Array.from(
-      modelListRef.current?.querySelectorAll<HTMLButtonElement>(".cmp-model-row") ?? [],
+      modelListRef.current?.querySelectorAll<HTMLButtonElement>("[data-switcher-row]") ?? [],
     );
     if (rows.length === 0) return;
     const bounded = clamp(nextIndex, 0, rows.length - 1);
@@ -782,7 +776,7 @@ export function ModelThinkingPicker({
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     const rows = Array.from(
-      modelListRef.current?.querySelectorAll<HTMLButtonElement>(".cmp-model-row") ?? [],
+      modelListRef.current?.querySelectorAll<HTMLButtonElement>("[data-switcher-row]") ?? [],
     );
     if (rows.length === 0) return;
     if (event.key === "ArrowDown") {
@@ -796,10 +790,10 @@ export function ModelThinkingPicker({
 
   const handleModelListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!(event.target instanceof Element)) return;
-    const row = event.target.closest<HTMLButtonElement>(".cmp-model-row");
+    const row = event.target.closest<HTMLButtonElement>("[data-switcher-row]");
     if (!row) return;
     const rows = Array.from(
-      modelListRef.current?.querySelectorAll<HTMLButtonElement>(".cmp-model-row") ?? [],
+      modelListRef.current?.querySelectorAll<HTMLButtonElement>("[data-switcher-row]") ?? [],
     );
     const current = rows.indexOf(row);
     if (event.key === "ArrowDown") {
@@ -871,8 +865,7 @@ export function ModelThinkingPicker({
       ? EDGE_PAD
       : EDGE_PAD +
         (hoverIndex / THINKING_MAX_INDEX) * Math.max(0, fieldWidth - EDGE_PAD * 2);
-  const noModels = allModels.length === 0 && !query.trim();
-  const visibleCount = filteredModels.length;
+  const noModels = modelGroups.length === 0 && !query.trim();
 
   return (
     <div
@@ -1078,120 +1071,89 @@ export function ModelThinkingPicker({
                 <button
                   type="button"
                   className="cmp-icon-button"
-                  aria-label={t("chat.thinkingLevel")}
-                  onClick={() => setView("slider")}
-                >
-                  <Icon name="sliders" size={16} strokeWidth={1.5} />
-                </button>
-              </div>
-              <div className="cmp-list-heading">
-                <span>{t("models.selectModel")}</span>
-                <span>{t("chat.localModelCount", { count: visibleCount })}</span>
-              </div>
-              <div
-                ref={modelListRef}
-                className="cmp-model-list"
-                role="menu"
-                aria-label={t("models.selectModel")}
-                onKeyDown={handleModelListKeyDown}
-              >
-                {visibleCount === 0 ? (
-                  <div className="cmp-empty" role="status">
-                    <strong>
-                      {noModels
-                        ? t("models.pickerNoWeights")
-                        : t("models.pickerNoMatches")}
-                    </strong>
-                    <span>
-                      {noModels
-                        ? t("models.pickerNoWeightsHint")
-                        : t("models.pickerNoMatchesHint")}
-                    </span>
-                    {onGoProviders ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          requestClose(false);
-                          onGoProviders();
-                        }}
-                      >
-                        {t("models.configureProviders")}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : (
-                  filteredModels.map(({ engine, model, loaded }, index) => {
-                    const selected =
-                      value === model.id && (!engineId || engine.id === engineId);
-                    const subtext = (
-                      engine.provider
-                        ? [
-                            engine.name,
-                            model.name && model.name !== model.id ? model.name : null,
-                            model.capabilities.includes("vision")
-                              ? t("models.capabilityVision")
-                              : null,
-                          ]
-                        : [
-                            engine.name,
-                            model.quantization ??
-                              model.family ??
-                              t("models.localWeights"),
-                            loaded ? t("models.resident") : null,
-                          ]
-                    )
-                      .filter(Boolean)
-                      .join(" · ");
-                    return (
-                      <button
-                        key={`${engine.id}:${model.id}`}
-                        type="button"
-                        className="cmp-model-row"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        data-model-selected={selected || undefined}
-                        tabIndex={selected || (!selectedVisible && index === 0) ? 0 : -1}
-                        onClick={() => handleSelectModel(engine, model)}
-                      >
-                        <span className="cmp-model-row-copy">
-                          <span className="cmp-model-row-title">
-                            {shortModel(model.id)}
-                          </span>
-                          <span className="cmp-model-row-sub">{subtext}</span>
-                        </span>
-                        <span className="cmp-model-row-check" aria-hidden="true">
-                          <Icon name="check" size={14} strokeWidth={1.85} />
-                        </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-              <div className="cmp-list-footer">
-                <button
-                  type="button"
-                  className="cmp-footer-action cmp-footer-action--start"
+                  aria-label={t("chat.generationParams")}
                   onClick={() => {
                     requestClose(false);
                     onOpenParams();
                   }}
                 >
-                  <Icon name="sliders" size={12} strokeWidth={1.5} />
-                  <span>{t("chat.generationParamsEllipsis")}</span>
+                  <Icon name="sliders" size={16} strokeWidth={1.5} />
                 </button>
-                {onGoProviders ? (
-                  <button
-                    type="button"
-                    className="cmp-footer-action"
-                    onClick={() => {
-                      requestClose(false);
-                      onGoProviders();
-                    }}
-                  >
-                    <span>{t("chat.manageModels")}</span>
-                    <Icon name="chevronRight" size={10} strokeWidth={1.5} />
-                  </button>
-                ) : null}
+              </div>
+              <div ref={modelListRef} onKeyDown={handleModelListKeyDown}>
+                <SwitcherList
+                  label={t("chat.switchTo")}
+                  groups={modelGroups.map((group) => ({
+                    key: group.engine.id,
+                    icon: (
+                      <EngineMark
+                        engine={group.engine.id}
+                        accent={group.engine.accent}
+                        size={12}
+                      />
+                    ),
+                    name: group.engine.name,
+                    badge:
+                      group.engine.id === engineId
+                        ? t("chat.current")
+                        : undefined,
+                    rows: group.models.map(({ model, loaded }) => {
+                      const metaParts = (
+                        group.engine.provider
+                          ? [
+                              model.name && model.name !== model.id
+                                ? model.name
+                                : null,
+                              model.capabilities.includes("vision")
+                                ? t("models.capabilityVision")
+                                : null,
+                            ]
+                          : [
+                              model.quantization ?? model.family ?? null,
+                              loaded ? t("models.resident") : null,
+                            ]
+                      ).filter(Boolean) as string[];
+                      return {
+                        key: `${group.engine.id}:${model.id}`,
+                        label: shortModel(model.id),
+                        meta: metaParts.length ? (
+                          <span className="num shrink-0 text-[10px] text-ink3">
+                            {metaParts.join(" · ")}
+                          </span>
+                        ) : undefined,
+                        selected:
+                          value === model.id &&
+                          (!engineId || group.engine.id === engineId),
+                        onSelect: () => handleSelectModel(group.engine, model),
+                      };
+                    }),
+                  }))}
+                  empty={
+                    <div className="cmp-empty" role="status">
+                      <strong>
+                        {noModels
+                          ? t("models.pickerNoWeights")
+                          : t("models.pickerNoMatches")}
+                      </strong>
+                      <span>
+                        {noModels
+                          ? t("models.pickerNoWeightsHint")
+                          : t("models.pickerNoMatchesHint")}
+                      </span>
+                      {onGoProviders ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            requestClose(false);
+                            onGoProviders();
+                          }}
+                        >
+                          {t("models.configureProviders")}
+                        </button>
+                      ) : null}
+                    </div>
+                  }
+                />
               </div>
             </section>
           </div>

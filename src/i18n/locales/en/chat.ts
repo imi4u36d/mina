@@ -134,9 +134,8 @@ export default {
   thinkingOff: "Off",
   thinkingLevelTitle: "Thinking level: {{label}} ({{detail}})",
   thinkingLevel: "Thinking level",
-  generationParamsEllipsis: "Generation params…",
   modelThinkingAria: "Model and thinking level: {{model}}, {{level}}",
   modelThinkingDialog: "Model and thinking level",
-  localModelCount: "{{count}} models available",
-  manageModels: "Manage model providers",
+  switchTo: "Switch to",
+  current: "Current",
 };

@@ -194,7 +194,6 @@ export default {
   configureProviders: "配置模型提供商",
   goDownloadModels: "去下载模型",
   resident: "常驻",
-  localWeights: "本地权重",
 
   // Hub sheet
   sortMostDownloads: "下载最多",
