@@ -364,6 +364,22 @@ export function ChatPage() {
     }
   };
 
+  /// 切换 omp 会话的权限模式："full" 后后续权限请求由 store 自动放行
+  /// （见 acp://permission 处理），开启时提示一次。
+  const handleSetPermissionMode = async (mode: "ask" | "full") => {
+    if (!activeThread) return;
+    if ((activeThread.permissionMode ?? "ask") === mode) return;
+    try {
+      const nextChat = await api.setChatPermissionMode(activeThread.id, mode);
+      applyChat(nextChat);
+      if (mode === "full") {
+        toast("info", t("chat.ompPermissionFullEnabled"));
+      }
+    } catch (error) {
+      toast("error", errorMessage(error));
+    }
+  };
+
   const handleSelectWorkspace = async (workspaceId: string) => {
     if (!activeThread) return;
     try {
@@ -823,6 +839,8 @@ export function ChatPage() {
               onStop={() => activeTurnId && void stop(activeTurnId)}
               agent={isOmp ? "omp" : "mina"}
               onAgentChange={(next) => void handleSetAgent(next)}
+              permissionMode={activeThread?.permissionMode ?? "ask"}
+              onPermissionModeChange={(mode) => void handleSetPermissionMode(mode)}
               workspaceId={activeThread?.workspaceId ?? null}
               workspaceName={workspaceName}
               workspaces={workspaces}
@@ -1959,6 +1977,8 @@ function Composer({
   onStop,
   agent,
   onAgentChange,
+  permissionMode,
+  onPermissionModeChange,
   workspaceId,
   workspaceName,
   workspaces,
@@ -2012,6 +2032,9 @@ function Composer({
   onStop: () => void;
   agent: "mina" | "omp";
   onAgentChange: (agent: "mina" | "omp") => void;
+  /// omp 权限模式："ask" 逐条弹框确认；"full" 自动放行全部权限请求。
+  permissionMode: "ask" | "full";
+  onPermissionModeChange: (mode: "ask" | "full") => void;
   workspaceId: string | null;
   workspaceName: string | null;
   workspaces: Workspace[];
@@ -2062,6 +2085,7 @@ function Composer({
   const { t } = useTranslation();
   const [personaOpen, setPersonaOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [permissionOpen, setPermissionOpen] = useState(false);
   // 对话页常驻后，键盘快捷键切走页面也要收起身份 / 工作目录弹层。
   useEffect(() => {
     let prev = useApp.getState().page;
@@ -2072,6 +2096,7 @@ function Composer({
       if (leftChat) {
         setPersonaOpen(false);
         setWorkspaceOpen(false);
+        setPermissionOpen(false);
       }
     });
   }, []);
@@ -2079,6 +2104,8 @@ function Composer({
   const personaRef = useClickOutside<HTMLDivElement>(closePersona);
   const closeWorkspace = useCallback(() => setWorkspaceOpen(false), []);
   const workspaceRef = useClickOutside<HTMLDivElement>(closeWorkspace);
+  const closePermission = useCallback(() => setPermissionOpen(false), []);
+  const permissionRef = useClickOutside<HTMLDivElement>(closePermission);
   const omp = agent === "omp";
   const canSend = omp
     ? value.trim().length > 0 && !sending && Boolean(workspaceName)
@@ -2513,6 +2540,87 @@ function Composer({
               </Popover>
             </div>
           )}
+          {omp ? (
+            <div className="relative" ref={permissionRef}>
+              <button
+                type="button"
+                onClick={() => setPermissionOpen((open) => !open)}
+                aria-label={t("chat.ompPermissionMode")}
+                aria-expanded={permissionOpen}
+                title={t("chat.ompPermissionModeTitle", {
+                  mode:
+                    permissionMode === "full"
+                      ? t("chat.ompPermissionFull")
+                      : t("chat.ompPermissionAsk"),
+                })}
+                className={cx(
+                  "inline-flex h-[30px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors duration-150 tactile",
+                  permissionMode === "full"
+                    ? "bg-[color-mix(in_oklab,var(--warn)_12%,transparent)] text-warn"
+                    : "text-ink3 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
+                )}
+              >
+                <Icon name="shield" size={13.5} className="shrink-0" />
+              </button>
+              <Popover
+                open={permissionOpen}
+                direction="up"
+                className="absolute bottom-[calc(100%+10px)] left-0 z-30 w-[236px] p-1.5"
+              >
+                <div className="space-y-0.5">
+                  {(
+                    [
+                      { mode: "ask", icon: "hand", label: t("chat.ompPermissionAsk") },
+                      { mode: "full", icon: "shield", label: t("chat.ompPermissionFull") },
+                    ] as const
+                  ).map((item) => {
+                    const selected = permissionMode === item.mode;
+                    const danger = item.mode === "full";
+                    return (
+                      <button
+                        key={item.mode}
+                        type="button"
+                        onClick={() => {
+                          onPermissionModeChange(item.mode);
+                          setPermissionOpen(false);
+                        }}
+                        className={cx(
+                          "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] transition-colors",
+                          selected
+                            ? danger
+                              ? "bg-[color-mix(in_oklab,var(--warn)_12%,transparent)] font-medium text-warn"
+                              : "bg-accent-soft/75 font-medium text-ink"
+                            : "text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
+                        )}
+                      >
+                        <Icon
+                          name={item.icon}
+                          size={14}
+                          className={cx(
+                            "shrink-0",
+                            selected ? (danger ? "text-warn" : "text-accent") : "text-ink3",
+                          )}
+                        />
+                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        {selected ? (
+                          <Icon
+                            name="check"
+                            size={13}
+                            className={cx("shrink-0", danger ? "text-warn" : "text-accent")}
+                          />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+                {permissionMode === "full" ? (
+                  <div className="mt-1 border-t border-line px-2.5 pb-0.5 pt-1.5 text-[11px] leading-4 text-warn">
+                    {t("chat.ompPermissionFullHint")}
+                  </div>
+                ) : null}
+              </Popover>
+            </div>
+          ) : null}
         </div>
 
         <div className="ml-auto flex min-w-0 items-center gap-1">

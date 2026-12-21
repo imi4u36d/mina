@@ -591,6 +591,8 @@ export interface ChatThread {
   voiceReplies: boolean;
   /// 会话使用的对话引擎："mina" 走模型提供商；"omp" 通过 ACP 驱动 omp 编码 agent。
   agent?: "mina" | "omp";
+  /// omp 权限模式："ask" 逐条弹框确认工具权限请求（默认）；"full" 自动放行全部请求。
+  permissionMode?: "ask" | "full";
   messages: ChatMessage[];
 }
 
