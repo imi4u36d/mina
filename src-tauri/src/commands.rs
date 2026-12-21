@@ -1376,11 +1376,14 @@ pub async fn acp_send(
         return Err("消息是空的".into());
     }
     // 附件按魔数在受理边界校验：不支持的格式在这里报错、前端弹 toast，
-    // 而不是引导阶段静默跳过让用户丢图。
+    // 而不是引导阶段静默跳过让用户丢图。嗅探只需文件头，不整读图片。
     for image in &images {
-        let bytes =
-            std::fs::read(image).map_err(|error| format!("无法读取附件 {image}: {error}"))?;
-        if crate::acp::sniff_image_mime(&bytes).is_none() {
+        let mut file =
+            std::fs::File::open(image).map_err(|error| format!("无法读取附件 {image}: {error}"))?;
+        let mut head = [0u8; 12];
+        let read = std::io::Read::read(&mut file, &mut head)
+            .map_err(|error| format!("无法读取附件 {image}: {error}"))?;
+        if crate::acp::sniff_image_mime(&head[..read]).is_none() {
             return Err(format!("不支持的附件格式: {image}"));
         }
     }
@@ -1582,10 +1585,17 @@ pub async fn image_data_url(path: String) -> Result<String, String> {
 
 /// 粘贴板里的截图：webview 只拿得到 data URL，落盘到支持目录后再走附件路径。
 /// 放在支持目录而不是系统 temp，发送前不会因为系统清理而丢。
+/// HEIC/TIFF 等转换要跑 sips 子进程，数百毫秒到数秒：spawn_blocking 离开
+/// 主线程，同步命令会卡住页面切换和输入（与 image_data_url 同因）。
 #[tauri::command]
-pub fn save_pasted_image(state: Shared<'_>, data_url: String) -> Result<String, String> {
-    let path = write_pasted_image(&state.paths.pasted_images_dir(), &data_url)?;
-    Ok(path.display().to_string())
+pub async fn save_pasted_image(state: Shared<'_>, data_url: String) -> Result<String, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = write_pasted_image(&state.paths.pasted_images_dir(), &data_url)?;
+        Ok(path.display().to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// 拖放的非图片文件：WebKit 的 DOM `File` 只暴露 name/type/size，没有路径
@@ -1723,26 +1733,28 @@ fn convert_to_png_via_sips(bytes: &[u8]) -> Result<Vec<u8>, String> {
         "mina-image-convert-{}",
         uuid::Uuid::new_v4().simple()
     ));
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let input = dir.join("input");
-    let output = dir.join("output.png");
-    std::fs::write(&input, bytes).map_err(|error| error.to_string())?;
-    let status = std::process::Command::new("sips")
-        .arg("-s")
-        .arg("format")
-        .arg("png")
-        .arg(&input)
-        .arg("--out")
-        .arg(&output)
-        .status()
-        .map_err(|error| format!("图片格式转换失败：{error}"))?;
-    if !status.success() {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err("图片格式不受支持且无法转换为 PNG".into());
-    }
-    let png = std::fs::read(&output).map_err(|error| error.to_string());
+    let outcome = (|| {
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let input = dir.join("input");
+        let output = dir.join("output.png");
+        std::fs::write(&input, bytes).map_err(|error| error.to_string())?;
+        let status = std::process::Command::new("sips")
+            .arg("-s")
+            .arg("format")
+            .arg("png")
+            .arg(&input)
+            .arg("--out")
+            .arg(&output)
+            .status()
+            .map_err(|error| format!("图片格式转换失败：{error}"))?;
+        if !status.success() {
+            return Err("图片格式不受支持且无法转换为 PNG".into());
+        }
+        std::fs::read(&output).map_err(|error| error.to_string())
+    })();
+    // 无条件清理临时目录：spawn 失败、写入失败、转换失败都不留泄漏。
     let _ = std::fs::remove_dir_all(&dir);
-    png
+    outcome
 }
 
 fn write_pasted_bytes(
