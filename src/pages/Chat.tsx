@@ -598,8 +598,9 @@ export function ChatPage() {
         onClose={() => setHistoryOpen(false)}
       />
       <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas chat-stage-bg">
-        {/* 页内页头：标题居中；新建与历史合成左侧一组悬浮按钮组：共用一层玻璃
-            外壳，中间发丝线分隔两格，整组绝对定位，滚动消息时仍留在页头。 */}
+        {/* 页内页头：标题居中；新建与历史合成左侧一组悬浮按钮组：与顶栏页面
+            切换同款分段样式（凹槽底座、圆角胶囊、选中格一枚弹簧小药丸），只是
+            纵向排列；整组绝对定位，滚动消息时仍留在页头。 */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 top-0 z-10 h-12 bg-gradient-to-b from-canvas via-canvas/90 to-transparent"
@@ -612,7 +613,13 @@ export function ChatPage() {
             {threadTitle}
           </h2>
         ) : null}
-        <div className="chat-toolbar-pill absolute left-3 top-2.5 z-30 flex flex-col rounded-[13px]">
+        <div className="chat-toolbar-group absolute left-3 top-2.5 z-30 flex w-[32px] flex-col rounded-full p-[3px]">
+          {historyOpen ? (
+            <span
+              aria-hidden="true"
+              className="chat-toolbar-thumb absolute left-[3px] top-[29px] h-[26px] w-[26px] rounded-full"
+            />
+          ) : null}
           <button
             type="button"
             onClick={() => {
@@ -621,11 +628,10 @@ export function ChatPage() {
             }}
             title={t("chat.newChatTooltip")}
             aria-label={t("chat.newChatAction")}
-            className="flex h-9 w-9 items-center justify-center rounded-t-[12px] text-ink2 transition-colors duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink tactile"
+            className="relative z-10 flex h-[26px] w-[26px] items-center justify-center rounded-full text-ink3 transition-colors duration-[250ms] hover:text-ink2 tactile"
           >
-            <Icon name="compose" size={14} />
+            <Icon name="compose" size={13} className="shrink-0 opacity-75" />
           </button>
-          <div className="h-px bg-line" aria-hidden="true" />
           <button
             type="button"
             onClick={() => setHistoryOpen((value) => !value)}
@@ -633,13 +639,18 @@ export function ChatPage() {
             aria-label={historyOpen ? t("chat.collapseHistory") : t("chat.history")}
             aria-pressed={historyOpen}
             className={cx(
-              "flex h-9 w-9 items-center justify-center rounded-b-[12px] transition-colors duration-150 tactile",
-              historyOpen
-                ? "bg-accent-soft text-accent"
-                : "text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
+              "relative z-10 flex h-[26px] w-[26px] items-center justify-center rounded-full transition-colors duration-[250ms] tactile",
+              historyOpen ? "text-ink" : "text-ink3 hover:text-ink2",
             )}
           >
-            <Icon name="clock" size={14} />
+            <Icon
+              name="clock"
+              size={13}
+              className={cx(
+                "shrink-0 transition-colors duration-[250ms]",
+                historyOpen ? "text-accent" : "opacity-75",
+              )}
+            />
           </button>
         </div>
         {isEmpty ? <div className="welcome-glow" aria-hidden="true" /> : null}
