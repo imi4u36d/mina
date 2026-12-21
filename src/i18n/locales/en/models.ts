@@ -194,7 +194,6 @@ export default {
   configureProviders: "Configure model providers",
   goDownloadModels: "Download models",
   resident: "Resident",
-  localWeights: "Local weights",
 
   // Hub sheet
   sortMostDownloads: "Most downloads",

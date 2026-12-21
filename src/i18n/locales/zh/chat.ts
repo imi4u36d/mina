@@ -134,9 +134,8 @@ export default {
   thinkingOff: "关",
   thinkingLevelTitle: "思考等级：{{label}}（{{detail}}）",
   thinkingLevel: "思考等级",
-  generationParamsEllipsis: "生成参数…",
   modelThinkingAria: "模型与思考等级：{{model}}，{{level}}",
   modelThinkingDialog: "模型与思考等级",
-  localModelCount: "{{count}} 个可用模型",
-  manageModels: "管理模型提供商",
+  switchTo: "切换到",
+  current: "当前",
 };
