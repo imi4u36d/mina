@@ -187,4 +187,30 @@ export default {
   // language
   language: "Language",
   languageDetail: "Interface display language",
+  // omp coding agent
+  navOmp: "Coding agent",
+  ompTitle: "omp coding agent",
+  ompNotInstalledDetail:
+    "omp was not detected; install it and MINA can handle detection and updates",
+  ompVersionUnknown: "Unknown version",
+  ompInstall: "Install omp",
+  ompInstalling: "Installing…",
+  ompInstallDone: "omp installed",
+  ompInstallMissing: "The installer finished but no runnable omp was detected",
+  ompRecheck: "Re-check",
+  ompUpdateTitle: "Update",
+  ompUpdateDetail:
+    "Updates are delegated to omp's own updater; installs managed by another tool stay managed by it. A new version takes effect the next time omp starts",
+  ompCheckUpdate: "Check for updates",
+  ompChecking: "Checking…",
+  ompUpdate: "Update",
+  ompUpdating: "Updating…",
+  ompCheckDone: "Check finished",
+  ompUpdateDone: "Update command finished",
+  ompOutputTitle: "Output",
+  ompOutputEmpty: "(No output)",
+  ompLoginTitle: "Model sign-in",
+  ompLoginDetail:
+    "omp uses its own model sign-in, independent of MINA's provider settings; run omp in a terminal and type /login",
+  ompCopyCommand: "Copy command",
 };

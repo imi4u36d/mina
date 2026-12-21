@@ -7,6 +7,22 @@ export type PageId = "chat" | "resources" | "settings";
 /// Where the app shows an icon outside its window.
 export type TrayIconMode = "dock" | "dock+menubar";
 
+/// Detection result for the omp coding-agent CLI (src-tauri/src/omp.rs).
+export interface OmpStatus {
+  installed: boolean;
+  path: string | null;
+  version: string | null;
+  /// Why an existing candidate failed to run; null when the scan was clean.
+  note: string | null;
+}
+
+/// Captured output of a delegated `omp update` / `omp update --check` run.
+export interface OmpOutput {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+}
+
 export interface Settings {
   appearance: "system" | "light" | "dark";
   accentPreset: string;

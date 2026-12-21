@@ -19,6 +19,8 @@ import type {
   ModelSettingField,
   OmlxModelSettings,
   OmlxSettingsResult,
+  OmpOutput,
+  OmpStatus,
   HubPage,
   HubRepo,
   PackIndexView,
@@ -380,6 +382,12 @@ export const api = {
         referenceImages: args.referenceImages ?? null,
       },
     ),
+
+  // omp coding-agent CLI: detection, one-shot install, delegated updates.
+  ompStatus: () => call<OmpStatus>("omp_status"),
+  ompInstall: () => call<OmpStatus>("omp_install"),
+  ompCheckUpdate: () => call<OmpOutput>("omp_check_update"),
+  ompUpdate: () => call<OmpOutput>("omp_update"),
 };
 
 export function on<T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn> {
