@@ -122,6 +122,18 @@ const SHOTS = [
   { name: "providers", page: "settings", theme: "light", section: "模型提供商" },
   { name: "personas", page: "settings", theme: "light", section: "身份预设" },
   { name: "voice", page: "settings", theme: "light", section: "语音" },
+  {
+    name: "omp",
+    page: "settings",
+    theme: "light",
+    section: "编码 Agent",
+    // 探测结果来自 mock 的 omp_status 路由：版本 pill 必须渲染出来。
+    assert: async (page) => {
+      if ((await page.getByText("v19.8.6").count()) === 0) {
+        throw new Error("omp 版本未渲染");
+      }
+    },
+  },
   { name: "chat-dark", page: "chat", theme: "dark" },
   { name: "settings-dark", page: "settings", theme: "dark" },
 ];
