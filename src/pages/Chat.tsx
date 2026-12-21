@@ -2447,13 +2447,15 @@ function Composer({
                       : t("chat.ompPermissionAsk"),
                 })}
                 className={cx(
-                  "inline-flex h-[30px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors duration-150 tactile",
+                  // 常量方形底座：请求批准模式下也要一眼可见（参考 omp CLI 的
+                  // 盾牌按钮），不再是一枚无底的描边图标。
+                  "inline-flex h-[30px] w-[30px] items-center justify-center rounded-[8px] border transition-colors duration-150 tactile",
                   permissionMode === "full"
-                    ? "bg-[color-mix(in_oklab,var(--warn)_12%,transparent)] text-warn"
-                    : "text-ink3 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
+                    ? "border-[color-mix(in_oklab,var(--warn)_24%,transparent)] bg-[color-mix(in_oklab,var(--warn)_12%,transparent)] text-warn"
+                    : "border-line/70 bg-well/80 text-ink2 hover:text-ink",
                 )}
               >
-                <Icon name="shield" size={13.5} className="shrink-0" />
+                <Icon name="shield" size={14} className="shrink-0" />
               </button>
               <Popover
                 open={permissionOpen}
