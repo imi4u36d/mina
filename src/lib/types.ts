@@ -52,6 +52,8 @@ export interface Settings {
   hfToken: string;
   hubSource: string;
   chatColumnWidth: number;
+  /// 对话页侧边栏宽度（px）；右缘拖拽调整，后端 clamp 到 180–320。
+  sidebarWidth: number;
   lastPage: PageId;
   reduceMotion: boolean;
   /// 资源目录里 18+ 标记产物是否打码显示；后端默认开启。

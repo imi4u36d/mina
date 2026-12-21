@@ -51,6 +51,8 @@ pub struct Settings {
     pub hf_token: String,
     pub hub_source: String,
     pub chat_column_width: f64,
+    /// 对话页侧边栏宽度（px）。右缘拖拽调整，读写都经过 clamp。
+    pub sidebar_width: f64,
     pub last_page: String,
     pub reduce_motion: bool,
     /// 资源目录里被标为成人内容（18+）的生成产物是否打码显示。默认开启；
@@ -90,6 +92,7 @@ impl Default for Settings {
             hf_token: String::new(),
             hub_source: "huggingFace".into(),
             chat_column_width: 780.0,
+            sidebar_width: 220.0,
             last_page: "chat".into(),
             reduce_motion: false,
             mosaic_adult: true,
@@ -175,6 +178,7 @@ impl Settings {
             self.reasoning_effort = "medium".into();
         }
         self.chat_column_width = self.chat_column_width.clamp(560.0, 1100.0);
+        self.sidebar_width = self.sidebar_width.clamp(180.0, 320.0);
         if self.hf_endpoint.trim().is_empty() {
             self.hf_endpoint = String::new();
         }
@@ -297,6 +301,26 @@ mod tests {
     fn mosaic_adult_defaults_on() {
         // 安全默认：18+ 标记产物默认打码，用户可在设置或资源目录关闭。
         assert!(Settings::default().mosaic_adult);
+    }
+
+    #[test]
+    fn sidebar_width_defaults_and_clamps() {
+        assert_eq!(Settings::default().sidebar_width, 220.0);
+        let mut low = Settings {
+            sidebar_width: 100.0,
+            ..Default::default()
+        };
+        low.clamp();
+        assert_eq!(low.sidebar_width, 180.0);
+        let mut high = Settings {
+            sidebar_width: 500.0,
+            ..Default::default()
+        };
+        high.clamp();
+        assert_eq!(high.sidebar_width, 320.0);
+        // 旧设置文件缺键时走容器级 serde 默认，而不是 0。
+        let parsed: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.sidebar_width, 220.0);
     }
 
     #[test]

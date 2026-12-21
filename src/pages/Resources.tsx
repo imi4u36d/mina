@@ -140,8 +140,8 @@ export function ResourcesPage() {
   ];
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-line px-6 py-3">
+    <div className="stage-ring flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 px-6 py-3">
         <div className="flex items-center gap-2">
           <Icon name="folder" size={15} className="shrink-0 text-ink3" />
           <h1 className="text-[13px] font-semibold text-ink">{t("resources.title")}</h1>

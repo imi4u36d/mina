@@ -370,7 +370,12 @@ export function SettingsPage() {
   const embedded = section === "providers";
 
   return (
-    <div className={cx("settings-scroll settings-stage", embedded ? "h-full min-h-0" : "h-full overflow-y-auto")}>
+    <div
+      className={cx(
+        "settings-scroll settings-stage stage-ring",
+        embedded ? "h-full min-h-0" : "h-full overflow-y-auto",
+      )}
+    >
       <div
         className={cx(
           "mx-auto flex w-full items-start",

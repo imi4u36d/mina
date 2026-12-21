@@ -131,9 +131,9 @@ export default function App() {
   }
 
   return (
-    <div className="relative flex h-screen min-h-0 bg-canvas text-ink">
+    <div className="relative flex h-screen min-h-0 bg-shell text-ink">
       <ThemeSync />
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-shell">
         <Topbar />
         <div className="flex min-h-0 flex-1">
           <main className="relative min-h-0 flex-1 overflow-hidden">
