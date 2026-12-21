@@ -95,6 +95,9 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub gateway: RwLock<GatewayView>,
     pub gateway_cancel: parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>,
+    /// Process-level lock for omp install / check / update: one writer at a
+    /// time against the omp binary, independent of which page is mounted.
+    pub omp_op: tokio::sync::Mutex<()>,
     pub downloads: Arc<DownloadManager>,
     pub packs_installer: Arc<crate::packs::PackInstaller>,
     pub providers: crate::providers::ProviderStore,
@@ -150,6 +153,7 @@ impl AppState {
                 failure: None,
             }),
             gateway_cancel: parking_lot::Mutex::new(None),
+            omp_op: tokio::sync::Mutex::new(()),
             downloads,
             packs_installer: Arc::new(crate::packs::PackInstaller::new()),
             providers,

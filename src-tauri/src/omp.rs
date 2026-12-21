@@ -13,13 +13,16 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use regex::Regex;
 use serde::Serialize;
 use tokio::process::Command;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 /// Official installer script; places the standalone binary at `~/.local/bin/omp`.
 pub const INSTALL_SCRIPT_URL: &str = "https://omp.sh/install";
@@ -33,6 +36,10 @@ const INSTALL_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const INSTALL_RUN_TIMEOUT: Duration = Duration::from_secs(900);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(1800);
+/// Short drain window after the child exits: a grandchild that inherited the
+/// pipes can hold them open for a moment; after it the readers are aborted
+/// and whatever tail they collected is kept, so the call still returns.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +47,9 @@ pub struct OmpStatus {
     pub installed: bool,
     pub path: Option<String>,
     pub version: Option<String>,
+    /// True while an install or update holds the process-level lock, so the
+    /// UI can show a running operation after a remount.
+    pub busy: bool,
     /// Set when a candidate existed but failed to run; explains why detection
     /// scanned past it.
     pub note: Option<String>,
@@ -96,6 +106,7 @@ pub async fn detect_candidates(candidates: &[PathBuf]) -> OmpStatus {
                     installed: true,
                     path: Some(path.display().to_string()),
                     version: parse_version(&format!("{}\n{}", captured.stdout, captured.stderr)),
+                    busy: false,
                     note: None,
                 };
             }
@@ -117,6 +128,7 @@ pub async fn detect_candidates(candidates: &[PathBuf]) -> OmpStatus {
         installed: false,
         path: None,
         version: None,
+        busy: false,
         note,
     }
 }
@@ -261,8 +273,21 @@ async fn run_with_home(
         .stderr
         .take()
         .ok_or_else(|| "stderr 未管道化".to_string())?;
-    let stdout_task = tokio::spawn(read_tail(stdout, OUTPUT_LIMIT));
-    let stderr_task = tokio::spawn(read_tail(stderr, OUTPUT_LIMIT));
+    let out_buffer = Arc::new(AsyncMutex::new(Vec::new()));
+    let err_buffer = Arc::new(AsyncMutex::new(Vec::new()));
+    let cancel = CancellationToken::new();
+    let stdout_task = tokio::spawn(read_tail(
+        stdout,
+        OUTPUT_LIMIT,
+        out_buffer.clone(),
+        cancel.clone(),
+    ));
+    let stderr_task = tokio::spawn(read_tail(
+        stderr,
+        OUTPUT_LIMIT,
+        err_buffer.clone(),
+        cancel.clone(),
+    ));
     let status = match timeout(limit, child.wait()).await {
         Ok(result) => {
             result.map_err(|error| format!("{} 执行失败：{}", program.display(), error))?
@@ -276,40 +301,63 @@ async fn run_with_home(
             }
             // Reap after the kill so the child does not linger as a zombie.
             let _ = child.wait().await;
+            // A grandchild holding the pipes must not keep the readers alive.
+            cancel.cancel();
             return Err(format!("{} 超时", program.display()));
         }
     };
-    let (stdout, stderr) = tokio::join!(stdout_task, stderr_task);
+    // Give the readers a short window to hit EOF (a grandchild may hold the
+    // pipes open for a moment), then cancel them and keep the collected tail
+    // so the call returns even when the pipes never close.
+    let _ = timeout(DRAIN_GRACE, async {
+        let _ = tokio::join!(stdout_task, stderr_task);
+    })
+    .await;
+    cancel.cancel();
     Ok(Captured {
         exit_code: status.code(),
-        stdout: stdout.unwrap_or_default(),
-        stderr: stderr.unwrap_or_default(),
+        stdout: take_tail(&out_buffer).await,
+        stderr: take_tail(&err_buffer).await,
     })
 }
 
-/// Streams a pipe into a tail buffer: at most `limit` bytes are kept (the head
-/// is dropped as it overflows) and the pipe keeps draining, so a chatty child
-/// neither grows MINA's memory nor blocks on a full pipe.
-async fn read_tail<R>(mut reader: R, limit: usize) -> String
-where
+/// Streams a pipe into a shared tail buffer: at most `limit` bytes are kept
+/// (the head is dropped as it overflows) and the pipe keeps draining, so a
+/// chatty child neither grows MINA's memory nor blocks on a full pipe. The
+/// buffer is shared so the caller can recover the tail after cancellation.
+async fn read_tail<R>(
+    mut reader: R,
+    limit: usize,
+    buffer: Arc<AsyncMutex<Vec<u8>>>,
+    cancel: CancellationToken,
+) where
     R: tokio::io::AsyncRead + Unpin,
 {
     use tokio::io::AsyncReadExt;
-    let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        match reader.read(&mut chunk).await {
+        let outcome = tokio::select! {
+            _ = cancel.cancelled() => break,
+            result = reader.read(&mut chunk) => result,
+        };
+        match outcome {
             Ok(0) => break,
             Ok(count) => {
-                buffer.extend_from_slice(&chunk[..count]);
-                if buffer.len() > limit {
-                    buffer.drain(..buffer.len() - limit);
+                let mut guard = buffer.lock().await;
+                guard.extend_from_slice(&chunk[..count]);
+                let len = guard.len();
+                if len > limit {
+                    guard.drain(..len - limit);
                 }
             }
             Err(_) => break,
         }
     }
-    String::from_utf8_lossy(&buffer).into_owned()
+}
+
+/// Takes the tail a read task collected into its shared buffer.
+async fn take_tail(buffer: &Arc<AsyncMutex<Vec<u8>>>) -> String {
+    String::from_utf8_lossy(&buffer.lock().await).into_owned()
 }
 
 /// Keeps the tail of oversized output: updaters print the interesting part
@@ -466,7 +514,9 @@ mod tests {
         let path = temp_dir("tail").join("big.bin");
         std::fs::write(&path, vec![b'x'; 200_000]).unwrap();
         let file = tokio::fs::File::open(&path).await.unwrap();
-        let text = read_tail(file, 64).await;
+        let buffer = Arc::new(AsyncMutex::new(Vec::new()));
+        read_tail(file, 64, buffer.clone(), CancellationToken::new()).await;
+        let text = take_tail(&buffer).await;
         assert_eq!(text.len(), 64);
         assert!(text.chars().all(|ch| ch == 'x'));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
