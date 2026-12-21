@@ -306,13 +306,18 @@ mod tests {
     #[test]
     fn sidebar_width_defaults_and_clamps() {
         assert_eq!(Settings::default().sidebar_width, 220.0);
-        let mut settings = Settings::default();
-        settings.sidebar_width = 100.0;
-        settings.clamp();
-        assert_eq!(settings.sidebar_width, 180.0);
-        settings.sidebar_width = 500.0;
-        settings.clamp();
-        assert_eq!(settings.sidebar_width, 320.0);
+        let mut low = Settings {
+            sidebar_width: 100.0,
+            ..Default::default()
+        };
+        low.clamp();
+        assert_eq!(low.sidebar_width, 180.0);
+        let mut high = Settings {
+            sidebar_width: 500.0,
+            ..Default::default()
+        };
+        high.clamp();
+        assert_eq!(high.sidebar_width, 320.0);
         // 旧设置文件缺键时走容器级 serde 默认，而不是 0。
         let parsed: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(parsed.sidebar_width, 220.0);
