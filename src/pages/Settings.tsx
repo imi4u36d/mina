@@ -25,6 +25,7 @@ import {
   Segmented,
   Select,
   Slider,
+  Spinner,
   Switch,
   Tag,
   Textarea,
@@ -39,7 +40,14 @@ import {
   DEFAULT_VOICE_ID,
   resolvePersonaId,
 } from "../lib/defaults";
-import type { Persona, Settings, TrayIconMode, VoicePreset } from "../lib/types";
+import type {
+  OmpOutput,
+  OmpStatus,
+  Persona,
+  Settings,
+  TrayIconMode,
+  VoicePreset,
+} from "../lib/types";
 import { ProvidersPage } from "./Providers";
 import { useApp } from "../store";
 import { changeLanguage, currentLanguage, type LanguageId } from "../i18n";
@@ -63,6 +71,7 @@ const sections = [
   { id: "chat", label: "settings.navChat", icon: "chat" },
   { id: "voice", label: "settings.navVoice", icon: "speaker" },
   { id: "personas", label: "settings.navPersonas", icon: "persona" },
+  { id: "omp", label: "settings.navOmp", icon: "terminal" },
   { id: "about", label: "settings.navAbout", icon: "info" },
 ] as const;
 
@@ -90,6 +99,7 @@ const navGroups: Array<{
   {
     label: "settings.navGroupApp",
     items: [
+      { id: "omp", label: "settings.navOmp", icon: "terminal" },
       { id: "about", label: "settings.navAbout", icon: "info" },
     ],
   },
@@ -136,6 +146,13 @@ export function SettingsPage() {
   const [confirmVoiceDeleteId, setConfirmVoiceDeleteId] = useState<string | null>(
     null,
   );
+  // omp 状态只属于本页：探测是一次性动作，不是全局应用状态。
+  const [ompStatus, setOmpStatus] = useState<OmpStatus | null>(null);
+  const [ompBusy, setOmpBusy] = useState<
+    "detect" | "install" | "check" | "update" | null
+  >(null);
+  const [ompOutput, setOmpOutput] = useState<OmpOutput | null>(null);
+  const ompProbed = useRef(false);
 
   // draft 是全部分区共享的一份编辑副本，而保存或外部 settings://changed 都会换掉
   // settings 引用。这里只覆盖用户没改过的键：其它分区尚未保存的编辑不会被整体回退，
@@ -160,6 +177,32 @@ export function SettingsPage() {
     localStorage.setItem("mina.uiFontPx", String(fontPx));
     document.documentElement.style.fontSize = `${fontPx}px`;
   }, [fontPx]);
+
+  // 首次进入本分区才探测 omp：探测会 spawn `--version` 子进程，不能在启动
+  // 或每次切换分区时跑。失败也不自动重试，交给「重新检测」按钮。
+  useEffect(() => {
+    if (section !== "omp" || ompProbed.current) return;
+    ompProbed.current = true;
+    setOmpBusy("detect");
+    api
+      .ompStatus()
+      .then((status) => setOmpStatus(status))
+      .catch((error) => toast("error", errorMessage(error)))
+      .finally(() => setOmpBusy(null));
+  }, [section, toast]);
+
+  // 后端报告操作在进行时轮询：重挂载的探测若拿到 busy，操作结束后没有
+  // 回调清状态，界面会永久停在「进行中」；轮询到 busy 变 false 即自清。
+  useEffect(() => {
+    if (section !== "omp" || !ompStatus?.busy) return;
+    const timer = window.setInterval(() => {
+      api
+        .ompStatus()
+        .then((status) => setOmpStatus(status))
+        .catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [section, ompStatus?.busy]);
 
   // 数字框允许先输入再提交：输入过程中不强行夹取，失焦或回车时落到 12–18。
   const commitFontPx = () => {
@@ -262,6 +305,64 @@ export function SettingsPage() {
       toast("success", enabled ? t("settings.launchAdded") : t("settings.launchRemoved"));
     } catch (error) {
       toast("error", errorMessage(error));
+    }
+  };
+
+  const recheckOmp = async () => {
+    if (ompBusy !== null) return;
+    setOmpBusy("detect");
+    try {
+      setOmpStatus(await api.ompStatus());
+    } catch (error) {
+      toast("error", errorMessage(error));
+    } finally {
+      setOmpBusy(null);
+    }
+  };
+
+  const installOmp = async () => {
+    if (ompBusy !== null) return;
+    setOmpBusy("install");
+    setOmpOutput(null);
+    try {
+      const status = await api.ompInstall();
+      setOmpStatus(status);
+      toast(
+        status.installed ? "success" : "warning",
+        status.installed
+          ? t("settings.ompInstallDone")
+          : t("settings.ompInstallMissing"),
+      );
+    } catch (error) {
+      toast("error", errorMessage(error));
+    } finally {
+      setOmpBusy(null);
+    }
+  };
+
+  const updateOmp = async (checkOnly: boolean) => {
+    if (ompBusy !== null) return;
+    setOmpBusy(checkOnly ? "check" : "update");
+    try {
+      const output = checkOnly ? await api.ompCheckUpdate() : await api.ompUpdate();
+      setOmpOutput(output);
+      toast(
+        output.exitCode === 0 ? "success" : "warning",
+        checkOnly ? t("settings.ompCheckDone") : t("settings.ompUpdateDone"),
+      );
+      if (!checkOnly) {
+        // 新二进制只在下次启动时生效；重新探测让卡片显示下次会话会用的版本。
+        // 单独 try/catch：探测失败不能把已完成更新的成功提示盖掉。
+        try {
+          setOmpStatus(await api.ompStatus());
+        } catch {
+          // 探测只是信息性的，更新已经结束。
+        }
+      }
+    } catch (error) {
+      toast("error", errorMessage(error));
+    } finally {
+      setOmpBusy(null);
     }
   };
 
@@ -1209,6 +1310,139 @@ export function SettingsPage() {
             </div>
           ) : null}
 
+          {section === "omp" ? (
+            <div className="space-y-4">
+              <SettingsCard className="divide-y divide-line/70">
+                <SettingRow
+                  title={t("settings.ompTitle")}
+                  detail={
+                    ompStatus?.installed ? (
+                      <span>
+                        <span className="break-all font-mono text-[10px]">
+                          {ompStatus.path}
+                        </span>
+                        {ompStatus.busy ? (
+                          <span className="mt-0.5 block text-[10px] text-ink3">
+                            {t("settings.ompOpRunning")}
+                          </span>
+                        ) : null}
+                      </span>
+                    ) : (
+                      <span>
+                        {t("settings.ompNotInstalledDetail")}
+                        {ompStatus?.busy ? (
+                          <span className="mt-0.5 block text-[10px] text-ink3">
+                            {t("settings.ompOpRunning")}
+                          </span>
+                        ) : null}
+                        {ompStatus?.note ? (
+                          <span className="mt-0.5 block break-all text-[10px] text-ink3">
+                            {ompStatus.note}
+                          </span>
+                        ) : null}
+                      </span>
+                    )
+                  }
+                  control={
+                    <div className="flex items-center gap-1.5">
+                      {ompBusy === "detect" ? (
+                        <Spinner />
+                      ) : ompStatus?.installed ? (
+                        <>
+                          <Pill tone="accent">
+                            {ompStatus.version
+                              ? `v${ompStatus.version}`
+                              : t("settings.ompVersionUnknown")}
+                          </Pill>
+                          {/* 后端互斥占用时显示进行中，替代重新检测 */}
+                          {ompBusy !== null || ompStatus.busy ? (
+                            <Spinner />
+                          ) : (
+                            <IconButton
+                              icon="refresh"
+                              label={t("settings.ompRecheck")}
+                              onClick={() => void recheckOmp()}
+                            />
+                          )}
+                        </>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          icon="download"
+                          disabled={ompBusy !== null || ompStatus?.busy === true}
+                          onClick={() => void installOmp()}
+                        >
+                          {ompBusy === "install"
+                            ? t("settings.ompInstalling")
+                            : t("settings.ompInstall")}
+                        </Button>
+                      )}
+                      {/* 重新检测在未安装/探测失败状态仍可用 */}
+                      {!ompStatus?.installed && ompBusy !== "detect" ? (
+                        <IconButton
+                          icon="refresh"
+                          label={t("settings.ompRecheck")}
+                          disabled={ompBusy !== null}
+                          onClick={() => void recheckOmp()}
+                        />
+                      ) : null}
+                    </div>
+                  }
+                />
+                <SettingRow
+                  title={t("settings.ompUpdateTitle")}
+                  detail={t("settings.ompUpdateDetail")}
+                  control={
+                    <div className="flex gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon="refresh"
+                        disabled={
+                          ompBusy !== null || ompStatus?.busy === true || !ompStatus?.installed
+                        }
+                        onClick={() => void updateOmp(true)}
+                      >
+                        {ompBusy === "check"
+                          ? t("settings.ompChecking")
+                          : t("settings.ompCheckUpdate")}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={
+                          ompBusy !== null || ompStatus?.busy === true || !ompStatus?.installed
+                        }
+                        onClick={() => void updateOmp(false)}
+                      >
+                        {ompBusy === "update"
+                          ? t("settings.ompUpdating")
+                          : t("settings.ompUpdate")}
+                      </Button>
+                    </div>
+                  }
+                />
+                <SettingRow
+                  title={t("settings.ompLoginTitle")}
+                  detail={t("settings.ompLoginDetail")}
+                  control={<CopyButton text="omp" label={t("settings.ompCopyCommand")} />}
+                />
+              </SettingsCard>
+              {ompOutput ? (
+                <SettingsCard>
+                  <div className="text-[13px] font-semibold text-ink">
+                    {t("settings.ompOutputTitle")}
+                  </div>
+                  <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-[10px] border border-line/70 p-3 font-mono text-[11px] leading-4 text-ink2">
+                    {[ompOutput.stdout, ompOutput.stderr]
+                      .filter((part) => part.trim().length > 0)
+                      .join("\n") || t("settings.ompOutputEmpty")}
+                  </pre>
+                </SettingsCard>
+              ) : null}
+            </div>
+          ) : null}
           {section === "about" ? (
             <div className="space-y-4">
               <SettingsCard>

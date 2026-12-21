@@ -2213,6 +2213,75 @@ fn estimate_tokens(text: &str) -> u64 {
     (text.chars().count() as u64).div_ceil(3).max(1)
 }
 
+// ── omp 编码 agent ─────────────────────────────────────────────────────────
+// MINA 只探测、一次性安装，并把更新委托给 omp 自带的更新器；永远不做
+// 第二个更新器，避免和其他宿主（如 Tern）争写同一个二进制。
+
+/// One omp operation at a time. The lock lives on AppState, so unmounting
+/// SettingsPage (page switch) cannot release it and a second install or
+/// update can never start against the same binary.
+fn omp_op_lock(state: &AppState) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+    state
+        .omp_op
+        .try_lock()
+        .map_err(|_| "已有 omp 安装或更新在进行，请稍后再试".to_string())
+}
+
+#[tauri::command]
+pub async fn omp_status(state: Shared<'_>) -> Result<crate::omp::OmpStatus, String> {
+    // Read-only probe; report whether an operation holds the lock so the UI
+    // can show a running operation after a remount.
+    let busy = state.omp_op.try_lock().is_err();
+    let mut status = crate::omp::detect(&state.paths.home).await;
+    status.busy = busy;
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn omp_install(state: Shared<'_>) -> Result<crate::omp::OmpStatus, String> {
+    let _guard = omp_op_lock(state.inner())?;
+    state.log_line("omp", "info", "开始安装 omp");
+    let status = crate::omp::install(&state.paths.home).await?;
+    state.log_line(
+        "omp",
+        if status.installed { "info" } else { "warning" },
+        &if status.installed {
+            format!("omp 已安装：{}", status.path.as_deref().unwrap_or("?"))
+        } else {
+            "安装器已结束，但未检测到可执行的 omp".to_string()
+        },
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn omp_check_update(state: Shared<'_>) -> Result<crate::omp::OmpOutput, String> {
+    let _guard = omp_op_lock(state.inner())?;
+    crate::omp::delegated_update(&state.paths.home, true).await
+}
+
+#[tauri::command]
+pub async fn omp_update(state: Shared<'_>) -> Result<crate::omp::OmpOutput, String> {
+    let _guard = omp_op_lock(state.inner())?;
+    let output = crate::omp::delegated_update(&state.paths.home, false).await?;
+    state.log_line(
+        "omp",
+        if output.exit_code == Some(0) {
+            "info"
+        } else {
+            "warning"
+        },
+        &format!(
+            "omp update 退出：{}",
+            output
+                .exit_code
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "被信号终止".to_string())
+        ),
+    );
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

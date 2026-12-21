@@ -58,6 +58,14 @@
     workspaces: () => snapshot.workspaces ?? [],
     download_tasks: () => snapshot.downloads ?? [],
     pack_tasks: () => [],
+    // 编码 Agent 分区：omp 探测结果，演示值与 OmpStatus 形状一致。
+    omp_status: () => ({
+      installed: true,
+      path: "/Users/demo/.local/bin/omp",
+      version: "19.8.6",
+      busy: false,
+      note: null,
+    }),
     pack_index: () => ({
       engines: {},
       installed: {},

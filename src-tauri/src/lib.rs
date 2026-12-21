@@ -20,6 +20,7 @@ mod images;
 mod logs;
 mod metrics;
 mod models;
+mod omp;
 mod packs;
 mod paths;
 mod personas;
@@ -224,6 +225,10 @@ pub fn run() {
             commands::save_identity_image,
             commands::set_identity_reference,
             commands::generate_identity_portrait,
+            commands::omp_status,
+            commands::omp_install,
+            commands::omp_check_update,
+            commands::omp_update,
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" {

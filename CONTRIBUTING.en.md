@@ -99,7 +99,7 @@ opens the Tauri window with frontend hot reload and incremental Rust builds.
   do not introduce a second palette, radius scale or motion curve.
 - **Comments: design notes are written in Chinese; interface docs for outside contributors are
   written in English.** Do not mix within a file. Comments explain "why", not "what".
-- Add new settings under the existing six sections; keep the page count minimal and focused on
+- Add new settings under the existing seven sections; keep the page count minimal and focused on
   current agent capabilities.
 
 ## Tests

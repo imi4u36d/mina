@@ -187,4 +187,30 @@ export default {
   // language
   language: "语言",
   languageDetail: "界面显示语言",
+  // omp coding agent
+  navOmp: "编码 Agent",
+  ompTitle: "omp 编码 Agent",
+  ompNotInstalledDetail: "未检测到 omp；安装后 MINA 可以帮你探测与更新",
+  ompVersionUnknown: "版本未知",
+  ompInstall: "安装 omp",
+  ompInstalling: "安装中…",
+  ompInstallDone: "omp 安装完成",
+  ompInstallMissing: "安装器已结束，但未检测到可执行的 omp",
+  ompRecheck: "重新检测",
+  ompUpdateTitle: "更新",
+  ompUpdateDetail:
+    "更新委托给 omp 自带的更新器；由其他工具托管的安装仍由它们负责更新。新版本在下次启动 omp 时生效",
+  ompCheckUpdate: "检查更新",
+  ompChecking: "检查中…",
+  ompUpdate: "更新",
+  ompUpdating: "更新中…",
+  ompCheckDone: "检查完成",
+  ompUpdateDone: "更新命令已结束",
+  ompOpRunning: "已有安装或更新在进行",
+  ompOutputTitle: "输出",
+  ompOutputEmpty: "（无输出）",
+  ompLoginTitle: "模型登录",
+  ompLoginDetail:
+    "omp 使用自己的模型登录，与 MINA 的提供商设置无关；在终端运行 omp 后输入 /login 完成登录",
+  ompCopyCommand: "复制命令",
 };
