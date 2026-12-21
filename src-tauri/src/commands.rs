@@ -1399,7 +1399,9 @@ pub async fn acp_send(
         home: state.paths.home.clone(),
     };
     let emitter: Arc<dyn crate::acp::AcpEmitter> = state.clone();
-    state.acp.send_prompt(request, emitter).await
+    // 受理与引导解耦：receipt 与 chat://start 同步返回（输入框即时清空、气泡
+    // 即时上屏），omp 子进程启动与 ACP 握手在后台完成，失败按回合错误收尾。
+    state.acp.clone().send_prompt(request, emitter).await
 }
 
 #[tauri::command]
