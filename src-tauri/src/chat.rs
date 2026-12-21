@@ -365,11 +365,7 @@ impl ChatStore {
         }
     }
 
-    pub fn new_thread(
-        &self,
-        workspace_id: Option<String>,
-        agent: Option<&str>,
-    ) -> ChatThread {
+    pub fn new_thread(&self, workspace_id: Option<String>, agent: Option<&str>) -> ChatThread {
         // A blank conversation is a draft, not a row. Clicking 「新建对话」 again
         // (or a stuck repeat) must reuse it instead of stacking empty sessions
         // that later land in history the moment any thread gets its first
