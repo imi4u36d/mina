@@ -715,12 +715,8 @@ pub fn new_chat(
     workspace_id: Option<String>,
     agent: Option<String>,
 ) -> ChatSnapshot {
-    let thread = state.chat.new_thread(workspace_id);
-    // 会话引擎归属由输入框模式决定：code 模式的新会话直接归 omp，
-    // 否则前端只能事后靠默认 mina 猜，视图会被拽走。
-    if agent.as_deref() == Some("omp") {
-        state.chat.set_agent(&thread.id, "omp");
-    }
+    // 引擎归属由输入框模式决定，并在 new_thread 里归一化（含空白草稿复用）。
+    let thread = state.chat.new_thread(workspace_id, agent.as_deref());
     if let Some(default_persona) =
         crate::personas::default_persona(state.inner()).map(|persona| persona.id)
     {
@@ -1471,6 +1467,11 @@ pub async fn choose_workspace(state: Shared<'_>) -> Result<Option<Vec<Workspace>
 #[tauri::command]
 pub fn remove_workspace(state: Shared<'_>, id: String) -> Vec<Workspace> {
     state.workspaces.remove(&id);
+    // 归属该项目的会话变成无项目：侧边栏仍能把它放进「无项目」组，
+    // 也可从对话菜单再移动——与移除确认文案一致。
+    state.chat.clear_workspace(&id);
+    let snapshot = state.chat.snapshot();
+    state.emit("chat://threads", &snapshot);
     let list = state.workspaces.list();
     state.emit("workspaces://changed", &list);
     list
@@ -2457,7 +2458,7 @@ mod tests {
             logs: root.clone(),
         };
         let chat = crate::chat::ChatStore::load(&paths);
-        let thread = chat.new_thread(None);
+        let thread = chat.new_thread(None, None);
         assert_eq!(chat.thread_title(&thread.id).as_deref(), Some(""));
         let stored = ensure_acp_fallback_title(&chat, &thread.id, "帮我看看\n这个报错")
             .expect("blank omp thread gets a fallback title");

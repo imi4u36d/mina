@@ -148,10 +148,12 @@ export function ChatSidebar({
   // code 模式的项目分组：会话挂在归属项目组下、按更新时间倒序；无线程归属
   // 工作区的会话进「无项目」组，排最后。
   const projectGroups = useMemo(() => {
+    const known = new Set(projects.map((workspace) => workspace.path));
     const byPath = new Map<string, ChatThread[]>();
     const orphans: ChatThread[] = [];
     for (const thread of filtered) {
-      if (thread.workspaceId) {
+      // 指向已移除项目的线程也进「无项目」，不变成找不回的幽灵。
+      if (thread.workspaceId && known.has(thread.workspaceId)) {
         const bucket = byPath.get(thread.workspaceId);
         if (bucket) bucket.push(thread);
         else byPath.set(thread.workspaceId, [thread]);
@@ -172,7 +174,7 @@ export function ChatSidebar({
         path: workspace.path,
         label: workspace.name,
         threads: [...(byPath.get(workspace.path) ?? [])].sort(
-          (a, b) => b.updatedAt - a.updatedAt,
+          (a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.updatedAt - a.updatedAt,
         ),
       });
     }
@@ -181,7 +183,9 @@ export function ChatSidebar({
         key: "__none",
         path: null,
         label: t("chat.noProject"),
-        threads: [...orphans].sort((a, b) => b.updatedAt - a.updatedAt),
+        threads: [...orphans].sort(
+          (a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.updatedAt - a.updatedAt,
+        ),
       });
     }
     return rows;
@@ -510,28 +514,29 @@ export function ChatSidebar({
                 if (menu) setMenu(null);
               }}
             >
-              {projectGroups.length === 0 ? (
-                query ? (
-                  <div className="px-2 py-8 text-center">
-                    <div className="text-[11.5px] text-ink3">{t("chat.noMatchingChats")}</div>
-                    <button
-                      type="button"
-                      onClick={() => setQuery("")}
-                      className="mt-1.5 text-[11.5px] font-medium text-accent hover:underline"
-                    >
-                      {t("chat.clearSearch")}
-                    </button>
-                  </div>
-                ) : (
-                  <Empty
-                    icon="chat"
-                    title={t("chat.noChatsYet")}
-                    detail={t("chat.noChatsDetail")}
-                    className="!px-4 !py-14"
-                  />
-                )
+              {query && filtered.length === 0 ? (
+                <div className="px-2 py-8 text-center">
+                  <div className="text-[11.5px] text-ink3">{t("chat.noMatchingChats")}</div>
+                  <button
+                    type="button"
+                    onClick={() => setQuery("")}
+                    className="mt-1.5 text-[11.5px] font-medium text-accent hover:underline"
+                  >
+                    {t("chat.clearSearch")}
+                  </button>
+                </div>
+              ) : projectGroups.length === 0 ? (
+                <Empty
+                  icon="chat"
+                  title={t("chat.noChatsYet")}
+                  detail={t("chat.noChatsDetail")}
+                  className="!px-4 !py-14"
+                />
               ) : (
-                projectGroups.map((group) => {
+                (query
+                  ? projectGroups.filter((group) => group.threads.length > 0)
+                  : projectGroups
+                ).map((group) => {
                   const path = group.path;
                   const collapsed = collapsedGroups.has(group.key);
                   return (

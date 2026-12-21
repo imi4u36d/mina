@@ -234,7 +234,10 @@ interface AppStore {
   setCommandPaletteOpen: (open: boolean) => void;
   applyChat: (chat: ChatSnapshot) => void;
   startNewChat: (workspaceId?: string | null, agent?: "mina" | "omp") => Promise<void>;
-  selectPageForThread: (threadId: string) => Promise<void>;
+  selectPageForThread: (threadId: string) => Promise<boolean>;
+  /// 对话引擎视图：Mina / code 会话完全独立，切换只换会话列表与输入框引擎。
+  chatMode: "mina" | "omp";
+  setChatMode: (mode: "mina" | "omp") => void;
 }
 
 let initialized = false;
@@ -1871,11 +1874,16 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   startNewChat: async (workspaceId, agent) => {
-    const { snapshot, activeWorkspaceId } = get();
+    const { snapshot, activeWorkspaceId, chatMode } = get();
+    // undefined 才回退到选中项目；null 是明确无项目（Mina 会话与项目无关）。
     const resolvedWorkspaceId =
-      workspaceId ?? validWorkspaceId(snapshot?.workspaces ?? [], activeWorkspaceId);
+      workspaceId === undefined
+        ? validWorkspaceId(snapshot?.workspaces ?? [], activeWorkspaceId)
+        : workspaceId;
+    // 引擎归属缺省跟随当前模式：code 视图新建的会话直接归 omp。
+    const resolvedAgent = agent ?? chatMode;
     try {
-      const chat = await api.newChat(resolvedWorkspaceId, agent);
+      const chat = await api.newChat(resolvedWorkspaceId, resolvedAgent);
       get().applyChat(chat);
       set({ page: "chat" });
       requestAnimationFrame(() =>
@@ -1887,10 +1895,19 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   selectPageForThread: async (threadId) => {
-    const chat = await api.openChat(threadId);
-    get().applyChat(chat);
-    set({ page: "chat" });
+    try {
+      const chat = await api.openChat(threadId);
+      get().applyChat(chat);
+      set({ page: "chat" });
+      return true;
+    } catch (error) {
+      get().toast("error", errorMessage(error));
+      return false;
+    }
   },
+
+  chatMode: "mina",
+  setChatMode: (mode) => set({ chatMode: mode }),
 }));
 
 function validPage(page: string): page is PageId {

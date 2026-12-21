@@ -125,15 +125,10 @@ export function ChatPage() {
   const conversation = chat?.conversation ?? [];
   const activeThreadId = chat?.activeThreadId ?? null;
   const activeThread = chat?.threads.find((thread) => thread.id === activeThreadId) ?? null;
-  // 对话引擎是视图级状态：Mina 与 code 的会话完全独立，切换只换看哪份会话
-  // 列表、输入框走哪个引擎，不再改写会话归属。
-  const [mode, setMode] = useState<"mina" | "omp">(() => {
-    const snapshot = useApp.getState().snapshot;
-    const thread = snapshot?.chat.threads.find(
-      (row) => row.id === snapshot?.chat.activeThreadId,
-    );
-    return (thread?.agent ?? "mina") === "omp" ? "omp" : "mina";
-  });
+  // 对话引擎是 store 级视图状态：Mina 与 code 的会话完全独立，切换只换看
+  // 哪份会话列表、输入框走哪个引擎，不再改写会话归属。
+  const mode = useApp((state) => state.chatMode);
+  const setMode = useApp((state) => state.setChatMode);
   // 快照异步到达、会话被外部切换或引擎归属被改写时，模式跟随活跃会话校正。
   useEffect(() => {
     if (!activeThread) return;
@@ -274,14 +269,14 @@ export function ChatPage() {
   useEffect(() => {
     if (!chat || activeThreadId || ensuringDraftRef.current) return;
     ensuringDraftRef.current = true;
-    void api
-      .newChat(null)
-      .then((next) => applyChat(next))
-      .catch((error) => toast("error", errorMessage(error)))
+    // null = 明确无项目；agent 缺省跟随当前模式，草稿不会把视图拽回 Mina。
+    void useApp
+      .getState()
+      .startNewChat(null)
       .finally(() => {
         ensuringDraftRef.current = false;
       });
-  }, [chat, activeThreadId, applyChat, toast]);
+  }, [chat, activeThreadId]);
 
   useEffect(() => {
     if (stickRef.current) scrollToBottom(scrollRef);
@@ -359,9 +354,11 @@ export function ChatPage() {
   };
 
   // 模式切换 = 视图切换：落到目标模式列表里最近更新的一条会话；没有就回
-  // 空态。流式会话不中断——它留在自己的列表里继续跑。
-  const handleSetMode = (next: "mina" | "omp") => {
+  // 空态并清空 conversation（草稿 effect 会按当前模式建草稿）。流式会话
+  // 不中断——它留在自己的列表里继续跑；打开失败回滚模式。
+  const handleSetMode = async (next: "mina" | "omp") => {
     if (next === mode) return;
+    const prev = mode;
     setMode(next);
     const chat = useApp.getState().snapshot?.chat;
     if (!chat) return;
@@ -372,10 +369,11 @@ export function ChatPage() {
       )
       .sort((a, b) => b.updatedAt - a.updatedAt)[0];
     if (latest) {
-      void useApp.getState().selectPageForThread(latest.id);
-    } else {
-      applyChat({ ...chat, activeThreadId: null });
+      const ok = await useApp.getState().selectPageForThread(latest.id);
+      if (!ok) setMode(prev);
+      return;
     }
+    applyChat({ ...chat, activeThreadId: null, conversation: [] });
   };
 
 
@@ -698,12 +696,11 @@ export function ChatPage() {
           ) : null}
           <button
             type="button"
-            // Mina 会话与项目无关：新建显式不带工作区；code 模式跟随活跃会话
-            // 的项目，没有会话时留空交给横幅引导选择。
+            // Mina 会话与项目无关：新建显式不带工作区。code 模式新建目标 =
+            // 侧边栏选中的项目 > 活跃会话的项目 > 留空交给横幅引导。
             onClick={() =>
               void startNewChat(
-                isOmp ? (activeThread?.workspaceId ?? activeWorkspaceId ?? null) : null,
-                mode,
+                isOmp ? (activeWorkspaceId ?? activeThread?.workspaceId ?? null) : null,
               )
             }
             title={t("chat.newChatTooltip")}
