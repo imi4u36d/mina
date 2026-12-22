@@ -1623,14 +1623,11 @@ export const useApp = create<AppStore>((set, get) => ({
     const activeThread = snapshot.chat.threads.find(
       (thread) => thread.id === snapshot.chat.activeThreadId,
     );
+    // code 模式不需要先选项目：没有归属时后端会让 omp 直接在主目录运行。
     const workspaceId = validWorkspaceId(
       snapshot.workspaces,
       activeThread?.workspaceId ?? null,
     );
-    if (!workspaceId) {
-      get().toast("warning", i18n.t("chat.ompNeedWorkspace"));
-      return false;
-    }
     try {
       await api.acpSend(workspaceId, text, images);
       return true;

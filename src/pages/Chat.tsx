@@ -441,10 +441,6 @@ export function ChatPage() {
     if (!text && images.length === 0) return;
     if (streaming) return;
     if (isOmp) {
-      if (!activeThread?.workspaceId) {
-        toast("warning", t("chat.ompNeedWorkspace"));
-        return;
-      }
       await doSend(text, images);
       return;
     }
@@ -2129,10 +2125,8 @@ function Composer({
   const [projectOpen, setProjectOpen] = useState(false);
   const closeProject = useCallback(() => setProjectOpen(false), []);
   const projectRef = useClickOutside<HTMLDivElement>(closeProject);
-  const canSend = omp
-    ? (value.trim().length > 0 || images.length > 0) && !sending &&
-      Boolean(workspaceName)
-    : (value.trim().length > 0 || images.length > 0) && !sending;
+  // code 模式免项目：发送按钮与 Enter 走同一条件，不再因未选项目而禁用。
+  const canSend = (value.trim().length > 0 || images.length > 0) && !sending;
   const startingEngine =
     !omp &&
     !streaming &&
@@ -2172,7 +2166,7 @@ function Composer({
             <>
               <Icon name="folder" size={12.5} className="shrink-0 text-accent" />
               <span className="min-w-0 flex-1 truncate">
-                {t("chat.ompNeedWorkspace")}
+                {t("chat.ompWorkspaceOptional")}
               </span>
               <button
                 type="button"
@@ -2954,14 +2948,6 @@ function toolDisplayName(name: string): string {
       return i18n.t("chat.toolVoicePreview");
     case "generate_speech":
       return i18n.t("chat.toolSendSpeech");
-    case "read_text_file":
-      return i18n.t("chat.toolReadTextFile");
-    case "write_text_file":
-      return i18n.t("chat.toolWriteTextFile");
-    case "list_directory":
-      return i18n.t("chat.toolListDirectory");
-    case "run_shell_command":
-      return i18n.t("chat.toolRunShellCommand");
     default:
       return name;
   }

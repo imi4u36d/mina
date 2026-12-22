@@ -1364,11 +1364,7 @@ fn resolve_acp_cwd(state: &AppState, workspace_id: Option<&str>) -> std::path::P
             }
         }
     }
-    state.log_line(
-        "omp",
-        "warning",
-        "对话未绑定有效工作区，omp 将使用主目录作为工作目录",
-    );
+    state.log_line("omp", "info", "对话未绑定项目，omp 使用主目录作为工作目录");
     state.paths.home.clone()
 }
 
