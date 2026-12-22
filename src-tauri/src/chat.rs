@@ -1534,8 +1534,9 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
         tool_definitions.extend(crate::voices::tool_definitions());
         tool_definitions.extend(crate::personas::identity_tool_definitions());
         // 文件与命令工具不依赖任何模型能力：装好应用就在，和身份/音色工具一样。
+        // 命令工具的描述只在配置了图像模型时才提 generate_images。
         tool_definitions.extend(crate::files::tool_definitions());
-        tool_definitions.extend(crate::shell::tool_definitions());
+        tool_definitions.extend(crate::shell::tool_definitions(image_tool.is_some()));
         let tools_enabled = !tool_definitions.is_empty();
         let mut blocks = vec![current_time_context()];
         if let Some(identity_block) = active_identity.prompt_block(
@@ -1556,8 +1557,8 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
         blocks.push(crate::personas::guidance(tool_capable));
         blocks.push(crate::voices::guidance(tool_capable));
         blocks.push(crate::personas::identity_guidance(tool_capable));
-        blocks.push(crate::files::guidance(tool_capable));
-        blocks.push(crate::shell::guidance(tool_capable));
+        blocks.push(crate::files::guidance(tool_capable, image_tool.is_some()));
+        blocks.push(crate::shell::guidance(tool_capable, image_tool.is_some()));
         if !blocks.is_empty() {
             settings.system_prompt = merge_prompt(&settings.system_prompt, &blocks);
         }

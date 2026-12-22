@@ -5,8 +5,9 @@
 //!
 //! 边界：所有路径先做 `~` 展开；读取、写入与列目录都有字节/条目上限，
 //! 因为工具结果会随会话历史在每一轮重放，无上限的大文件会撑爆上下文。
-//! 结果一律是纯文本，模型可以直接引用；破坏性操作由系统提示引导模型
-//! 先与用户确认，本模块只做机械限制，不做审批。
+//! 读取按上限限量读取（`take`），几 GB 的日志或权重文件也只会进内存
+//! 前 256KB。结果一律是纯文本，模型可以直接引用；破坏性操作由系统提示
+//! 引导模型先与用户确认，本模块只做机械限制，不做审批。
 
 use std::path::PathBuf;
 
@@ -95,18 +96,22 @@ pub fn tool_definitions() -> Vec<Value> {
 
 /// 系统提示块。原生引擎拿到上面的 schema，但目录行仍负责在用户开口前
 /// 告诉模型这些能力存在；没有 `tool-use` 的引擎还需要 ```tool 线格式。
-pub fn guidance(native: bool) -> String {
+/// `images` 表示当前是否配置了图像模型：没有时不能在提示里承诺
+/// generate_images，否则模型会调用一个不存在的工具。
+pub fn guidance(native: bool, images: bool) -> String {
     let mut lines = vec![
         "本地文件能力（read_text_file / write_text_file / list_directory）：".to_string(),
         "- 你可以直接读写用户电脑上的文本文件、浏览目录：修改已有文件前先用 read_text_file 读原文，写新文件前用 list_directory 确认目标目录，避免覆盖。"
             .to_string(),
         "- 用户要你写小说、长文、报告等需要保存的内容时，用 write_text_file 把成品写入文件（Markdown 优先），写完在回复里告知完整路径。保存位置：用户指定目录优先；未指定时在 ~/Documents/MINA/ 下按主题建子目录（如 ~/Documents/MINA/小说/<书名>/）。长篇可按章分文件，或用 append: true 续写同一文件。"
             .to_string(),
-        "- 写小说等需要插画/封面的作品时：正文用 write_text_file 保存；封面与插图调用 generate_images 生成，需要随作品保存时，用 run_shell_command 把 generate_images 返回的成图路径复制进作品目录。"
-            .to_string(),
-        "- 路径支持 ~ 开头；单次读取最多返回 256KB（超出截断并注明，需要更长的内容可用 run_shell_command 分段读取），单次写入上限 4MB。"
-            .to_string(),
     ];
+    if images {
+        lines.push("- 写小说等需要插画/封面的作品时：正文用 write_text_file 保存；封面与插图调用 generate_images 生成，需要随作品保存时，用 run_shell_command 把 generate_images 返回的成图路径复制进作品目录。".to_string());
+    } else {
+        lines.push("- 写小说等需要插画/封面的作品时：正文用 write_text_file 保存；当前没有可用的图像模型，封面无法生成——如实告诉用户需要先在设置里配置图像模型，不要承诺画不了的事。".to_string());
+    }
+    lines.push("- 路径支持 ~ 开头；单次读取最多返回 256KB（超出截断并注明，需要更长的内容可用 run_shell_command 分段读取），单次写入上限 4MB。".to_string());
     if !native {
         lines.push(
             "需要调用文件工具时输出一个 ```tool 代码块：\n```tool\n{\"name\":\"write_text_file\",\"arguments\":{\"path\":\"~/Documents/MINA/小说/第一章.md\",\"content\":\"# 第一章\\n…\"}}\n```"
@@ -162,35 +167,50 @@ fn read_text_file(paths: &Paths, args: &Value) -> String {
     if !path.is_file() {
         return format!("读取失败：文件不存在或不是普通文件：{}", path.display());
     }
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
+    let metadata = match std::fs::metadata(&path) {
+        Ok(metadata) => metadata,
         Err(error) => return format!("读取失败：{}", error),
     };
-    if bytes.is_empty() {
+    if metadata.len() == 0 {
         return format!("{} 是空文件（0 字节）。", path.display());
     }
-    // 前 8KB 里有 NUL 字节即判定为二进制，避免把图片/模型权重当文本灌进上下文。
-    if bytes.iter().take(8192).any(|byte| *byte == 0) {
+    // 限量读取：最多 MAX_READ_BYTES+1 字节，多出的 1 字节只用于判断是否需要
+    // 截断。几 GB 的日志或权重文件绝不整体进内存——工具结果还会随会话历史
+    // 在每一轮重放。
+    use std::io::Read;
+    let mut buf = Vec::new();
+    if let Err(error) = std::fs::File::open(&path)
+        .and_then(|file| file.take((MAX_READ_BYTES + 1) as u64).read_to_end(&mut buf))
+    {
+        return format!("读取失败：{}", error);
+    }
+    // 前 8KB 里有 NUL 字节即判定为二进制；判定只依赖已限量读入的头部。
+    if buf.iter().take(8192).any(|byte| *byte == 0) {
         return format!(
             "读取失败：{} 不是文本文件（含二进制内容），请用 run_shell_command 处理。",
             path.display()
         );
     }
-    let text = match String::from_utf8(bytes) {
+    if buf.len() <= MAX_READ_BYTES {
+        return match String::from_utf8(buf) {
+            Ok(text) => text,
+            Err(error) => {
+                return format!("读取失败：{} 不是 UTF-8 文本（{error}）。", path.display())
+            }
+        };
+    }
+    // 截断点回退到字符边界再校验 UTF-8；总量以 metadata 为准，不是读取量。
+    let mut end = MAX_READ_BYTES;
+    while end > 0 && (buf[end] & 0xC0) == 0x80 {
+        end -= 1;
+    }
+    let text = match String::from_utf8(buf[..end].to_vec()) {
         Ok(text) => text,
         Err(error) => return format!("读取失败：{} 不是 UTF-8 文本（{error}）。", path.display()),
     };
-    if text.len() <= MAX_READ_BYTES {
-        return text;
-    }
-    let mut end = MAX_READ_BYTES;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
     format!(
-        "{}\n\n[已截断：文件共 {} 字节，只返回前 {} 字节；需要后续内容可用 run_shell_command 分段读取]",
-        &text[..end],
-        text.len(),
+        "{text}\n\n[已截断：文件共 {} 字节，只返回前 {} 字节；需要后续内容可用 run_shell_command 分段读取]",
+        metadata.len(),
         end
     )
 }
@@ -383,6 +403,39 @@ mod tests {
     }
 
     #[test]
+    fn read_caps_large_files_instead_of_buffering_them() {
+        let (paths, root) = temp_paths("large");
+        // 40MB 重复文本：结果必须有界，且截断说明里的总量来自 metadata
+        // 而不是实际读取量——整读大文件的旧行为会直接撑爆内存。
+        let chunk = "小说正文。".repeat(64);
+        let chunks = (40 * 1024 * 1024) / chunk.len() + 1;
+        let total = chunk.len() * chunks;
+        {
+            use std::io::Write;
+            let mut file = std::fs::File::create(root.join("huge.md")).unwrap();
+            for _ in 0..chunks {
+                file.write_all(chunk.as_bytes()).unwrap();
+            }
+        }
+        let result = execute_tool(&paths, &call(TOOL_READ, json!({"path": "~/huge.md"})));
+        assert!(result.contains("[已截断"), "{result}");
+        assert!(result.contains(&format!("文件共 {total} 字节")), "{result}");
+        let head = result.split("\n\n[已截断").next().unwrap();
+        assert!(head.len() <= MAX_READ_BYTES);
+
+        // 大二进制文件：前 8KB 的 NUL 即拒绝，与文件大小无关。
+        {
+            use std::io::Write;
+            let mut file = std::fs::File::create(root.join("huge.bin")).unwrap();
+            file.write_all(&[0u8; 8192]).unwrap();
+            file.write_all(&vec![b'a'; 4 * 1024 * 1024]).unwrap();
+        }
+        let binary = execute_tool(&paths, &call(TOOL_READ, json!({"path": "~/huge.bin"})));
+        assert!(binary.contains("不是文本文件"), "{binary}");
+        cleanup(&root);
+    }
+
+    #[test]
     fn write_creates_parents_overwrites_and_appends() {
         let (paths, root) = temp_paths("write");
         let first = execute_tool(
@@ -467,7 +520,7 @@ mod tests {
             .map(|tool| tool["function"]["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, vec![TOOL_READ, TOOL_WRITE, TOOL_LIST]);
-        let block = guidance(true);
+        let block = guidance(true, true);
         for name in [TOOL_READ, TOOL_WRITE, TOOL_LIST] {
             assert!(block.contains(name), "{name} missing from guidance");
         }
@@ -475,6 +528,10 @@ mod tests {
             block.contains("小说"),
             "guidance should cover the novel workflow"
         );
-        assert!(guidance(false).contains("```tool"));
+        assert!(guidance(false, true).contains("```tool"));
+        // 未配置图像模型时不承诺 generate_images，避免调用不存在的工具。
+        let without_images = guidance(true, false);
+        assert!(!without_images.contains("generate_images"));
+        assert!(without_images.contains("图像模型"));
     }
 }
