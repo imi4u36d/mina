@@ -401,15 +401,25 @@ export function TypedTextarea({
     const area = textareaRef.current;
     if (!area || typeof ResizeObserver === "undefined") return;
     let lastWidth = area.getBoundingClientRect().width;
+    let raf = 0;
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width;
       if (width === undefined || Math.abs(width - lastWidth) < 0.5) return;
       lastWidth = width;
-      grow();
-      scheduleScrollSync();
+      // 合并到下一帧再读写高度：避免在 ResizeObserver 回调里同步
+      // 「写 height → 读 scrollHeight → 写 height」强制重排。
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        grow();
+        scheduleScrollSync();
+      });
     });
     observer.observe(area);
-    return () => observer.disconnect();
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

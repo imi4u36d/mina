@@ -239,6 +239,7 @@ interface AppStore {
   /// 对话引擎视图：Mina / code 会话完全独立，切换只换会话列表与输入框引擎。
   chatMode: "mina" | "omp";
   setChatMode: (mode: "mina" | "omp") => void;
+  switchChatMode: (mode: "mina" | "omp") => Promise<void>;
 }
 
 let initialized = false;
@@ -1333,11 +1334,7 @@ export const useApp = create<AppStore>((set, get) => ({
         snapshot,
         selectedEngine: engine?.id ?? null,
         selectedModel: model,
-        activeWorkspaceId: resolveWorkspaceForChat(
-          snapshot.chat,
-          snapshot.workspaces,
-          activeWorkspaceId,
-        ),
+        activeWorkspaceId: validWorkspaceId(snapshot.workspaces, activeWorkspaceId),
       });
       discoverEmptyProviderModels(snapshot);
     } catch (error) {
@@ -1881,15 +1878,11 @@ export const useApp = create<AppStore>((set, get) => ({
     set({ settingsSection, page: "settings" }),
 
   applyChat: (chat) => {
-    const { snapshot, activeWorkspaceId } = get();
+    const { snapshot } = get();
     if (!snapshot) return;
-    // 项目选择只跟随对话切换（打开 / 新建 / 删除导致 activeThreadId 变化）；
-    // 普通快照回写（置顶、重命名、删除、移动）不得把用户手动选的项目弹回。
-    const selection =
-      snapshot.chat.activeThreadId === chat.activeThreadId
-        ? activeWorkspaceId
-        : resolveWorkspaceForChat(chat, snapshot.workspaces, activeWorkspaceId);
-    set({ snapshot: { ...snapshot, chat }, activeWorkspaceId: selection });
+    // 项目选择是用户态（侧边栏组头 / composer 选择器 / 行内「+」）；对话切换
+    // 与快照回写都不再移动它，避免视图把选择弹回。
+    set({ snapshot: { ...snapshot, chat } });
   },
 
   startNewChat: async (workspaceId, agent) => {
@@ -1907,6 +1900,11 @@ export const useApp = create<AppStore>((set, get) => ({
     try {
       const chat = await api.newChat(resolvedWorkspaceId, resolvedAgent);
       get().applyChat(chat);
+      // omp 会话创建后同步目标项目（行内「+」、composer 选择器）；Mina 会话
+      // 与项目无关，显式 null 与 mina 草稿不移动选择态。
+      if (resolvedAgent === "omp" && workspaceId !== null) {
+        set({ activeWorkspaceId: resolvedWorkspaceId });
+      }
       set({ page: "chat" });
       requestAnimationFrame(() =>
         window.dispatchEvent(new Event("mina:focus-composer")),
@@ -1930,6 +1928,30 @@ export const useApp = create<AppStore>((set, get) => ({
 
   chatMode: "mina",
   setChatMode: (mode) => set({ chatMode: mode }),
+
+  // 模式切换 = 视图切换：落到目标模式列表里最近更新的一条会话；没有就回
+  // 空态并清空 conversation（草稿 effect 会按当前模式建草稿）。流式会话
+  // 不中断——它留在自己的列表里继续跑；打开失败回滚模式。
+  switchChatMode: async (next) => {
+    const { chatMode, snapshot } = get();
+    if (next === chatMode) return;
+    const prev = chatMode;
+    set({ chatMode: next });
+    const chat = snapshot?.chat;
+    if (!chat) return;
+    const latest = chat.threads
+      .filter(
+        (thread) =>
+          threadHasContent(thread) && (next === "omp") === (thread.agent === "omp"),
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    if (latest) {
+      const ok = await get().selectPageForThread(latest.id);
+      if (!ok) set({ chatMode: prev });
+      return;
+    }
+    get().applyChat({ ...chat, activeThreadId: null, conversation: [] });
+  },
 }));
 
 function validPage(page: string): page is PageId {

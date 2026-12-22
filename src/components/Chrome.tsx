@@ -18,10 +18,12 @@ import type { PageId } from "../lib/types";
 import { applyAccent } from "../lib/accent";
 import type { IconName } from "./Icon";
 import { Icon } from "./Icon";
-import { AppMark, Button, Spinner } from "./ui";
+import { AppMark, Button, Segmented, Spinner } from "./ui";
 
 export function Topbar() {
+  const { t } = useTranslation();
   const page = useApp((state) => state.page);
+  const chatMode = useApp((state) => state.chatMode);
   const setPage = useApp((state) => state.setPage);
   const fullscreenMode = useApp((state) => state.fullscreenMode);
   const fullscreen = fullscreenMode !== "none";
@@ -92,6 +94,18 @@ export function Topbar() {
           fullscreen ? "pl-6" : "pl-[84px]",
         )}
       >
+        {page === "chat" ? (
+          <Segmented
+            size="sm"
+            className="shrink-0"
+            value={chatMode}
+            options={[
+              { value: "mina", label: t("chat.agentMina") },
+              { value: "omp", label: t("chat.agentOmp") },
+            ]}
+            onChange={(next) => void useApp.getState().switchChatMode(next)}
+          />
+        ) : null}
         <div className="ml-auto flex shrink-0 items-center gap-3">
           <PageSwitch page={page} onChange={setPage} />
         </div>

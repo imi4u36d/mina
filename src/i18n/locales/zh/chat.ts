@@ -24,6 +24,7 @@ export default {
   removeProjectThreads: "将一并删除 {{count}} 个对话，不可恢复。",
   moveToProject: "移动到项目",
   noProject: "无项目",
+  projectTarget: "新会话项目",
   modelPickerHint: "选择模型后会直接使用已配置的模型提供商；本地 mimi 与云端服务都可以在模型提供商里配置。",
   confirmSwitch: "确认切换",
   cancel: "取消",
