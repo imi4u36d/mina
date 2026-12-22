@@ -28,17 +28,18 @@ const CLASSIFY_INSTRUCTION: &str = "You are a content moderation classifier. Loo
 
 /// 解析模型回答：先排除否定，再认肯定；关键词兜底前还要查整句否定，
 /// 否则 "does not contain explicit content" 这类句子会命中 explicit 被误标。
-/// 完全无法判断时按「不标记」处理，宁可漏打也不误打。
-pub fn parse_verdict(text: &str) -> bool {
+/// 无法判定（空回答、被截断、拒答、闲聊）返回 None：调用方把它当一次失败请求
+/// 换下一个候选，而不是把「读不懂」静默当成「安全」。
+pub fn parse_verdict(text: &str) -> Option<bool> {
     let trimmed = text.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
-        return false;
+        return None;
     }
     if trimmed.starts_with("no") || trimmed.starts_with("not") || trimmed.starts_with("否") {
-        return false;
+        return Some(false);
     }
     if trimmed.starts_with("yes") || trimmed.starts_with("是") || trimmed.starts_with("true") {
-        return true;
+        return Some(true);
     }
     if [
         "not", "no", "never", "without", "safe", "不", "无", "没有", "未",
@@ -46,11 +47,15 @@ pub fn parse_verdict(text: &str) -> bool {
     .iter()
     .any(|negation| trimmed.contains(negation))
     {
-        return false;
+        return Some(false);
     }
-    ["adult", "explicit", "nsfw", "nude", "naked", "色情", "裸露"]
+    if ["adult", "explicit", "nsfw", "nude", "naked", "色情", "裸露"]
         .iter()
         .any(|keyword| trimmed.contains(keyword))
+    {
+        return Some(true);
+    }
+    None
 }
 
 /// 组装一次检查请求的消息体（OpenAI 形状，providers 会按协议转换）。
@@ -127,34 +132,44 @@ pub fn rgb_png_data_url(rgb: &[u8], width: u32, height: u32) -> Option<String> {
     Some(format!("data:image/png;base64,{encoded}"))
 }
 
-/// 逐个候选试请求：优先用当前对话模型（对话模型都支持视觉），再回退到配置里带
-/// vision 能力的模型。解析失败或请求失败（key 无效、模型不支持图像）都换下一个
-/// 候选，全失败才报错。
+/// 逐个候选试请求：当前对话模型优先（仅当它声明了 vision 能力），再回退到配置里
+/// 带 vision 能力的模型。解析失败、请求失败（key 无效、模型不支持图像）或回答
+/// 无法判定都换下一个候选，全失败才报错。
 async fn classify(
     state: &Arc<AppState>,
     data_urls: &[String],
     chat_engine: &str,
     chat_model: &str,
 ) -> Result<bool, String> {
-    // 候选顺序：当前对话模型优先，其次才是专门的视觉模型；对话模型为空时
-    // （例如视频审核拿不到对话上下文）退回原来的视觉模型候选。
-    let mut candidates: Vec<(String, String)> = Vec::new();
+    let mut last_error = String::new();
+    // 对话模型只有声明了 vision 能力才进候选：纯文本模型（deepseek、glm-4-plus 等）
+    // 被优先会白跑一趟请求，若代理忽略 image_url 返回 200 文本还会静默漏标；解析
+    // 失败也不进候选，直接走 vision 兜底。
+    let mut chat_candidate: Option<(String, String)> = None;
     let engine = chat_engine.trim();
     let model = chat_model.trim();
     if !engine.is_empty() && !model.is_empty() {
-        candidates.push((engine.to_string(), model.to_string()));
+        match state.providers.resolve_chat(engine, model) {
+            Ok(resolved) => {
+                if resolved.model.has_capability("vision") {
+                    chat_candidate = Some((resolved.provider_id, resolved.model.id.clone()));
+                }
+            }
+            Err(error) => last_error = error,
+        }
     }
-    candidates.extend(
+    let candidates = review_candidates(
+        chat_candidate,
         state
             .providers
             .media_models("vision")
             .into_iter()
-            .map(|row| (row.provider_id, row.model_id)),
+            .map(|row| (row.provider_id, row.model_id))
+            .collect(),
     );
     if candidates.is_empty() {
         return Err("未配置具备视觉能力的模型".to_string());
     }
-    let mut last_error = String::new();
     for (provider_id, model_id) in candidates {
         let resolved = match state.providers.resolve_chat(&provider_id, &model_id) {
             Ok(resolved) => resolved,
@@ -180,11 +195,35 @@ async fn classify(
         };
         let cancel = CancellationToken::new();
         match crate::providers::complete_text(&state.http, &resolved, &body, &cancel).await {
-            Ok(text) => return Ok(parse_verdict(&text)),
+            Ok(text) => match parse_verdict(&text) {
+                Some(verdict) => return Ok(verdict),
+                // 空回答、截断、拒答、闲聊：当一次失败，不当「安全」。
+                None => {
+                    last_error = "无法解析审核回答".into();
+                    continue;
+                }
+            },
             Err(error) => last_error = error,
         }
     }
     Err(last_error)
+}
+
+/// 审核候选顺序：当前对话模型优先（调用方已确认其具备 vision 能力），其后是配置里
+/// 带 vision 能力的模型；按 (provider, model) 去重，避免同一模型首轮失败后被原样
+/// 重试一次（再等一次超时、再多一次计费）。provider 用 normalized 口径比较。
+fn review_candidates(
+    chat: Option<(String, String)>,
+    vision: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (provider, model) in chat.into_iter().chain(vision) {
+        let key = (crate::providers::normalized_provider_ref(&provider), model);
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    out
 }
 
 /// 后台检查任务：取图（读盘/编码/抽帧）放 spawn_blocking 里做，
@@ -264,7 +303,9 @@ pub fn spawn_classify_video(
 pub fn spawn_classify_video_file(state: &Arc<AppState>, path: &str) {
     let target = path.to_string();
     // 视频审核拿不到对话模型上下文，沿用视觉模型候选。
-    spawn_classify(state, path, "", "", move || extract_frame_data_urls(&target, 3));
+    spawn_classify(state, path, "", "", move || {
+        extract_frame_data_urls(&target, 3)
+    });
 }
 
 /// 调 video-mux 的 extract 模式抽帧成 PNG，再转 data URL；临时目录用完即删。
@@ -414,25 +455,37 @@ mod tests {
 
     #[test]
     fn verdict_parsing_prefers_explicit_yes_no_then_keywords() {
-        assert!(parse_verdict("YES"));
-        assert!(parse_verdict("Yes, this image contains nudity."));
-        assert!(parse_verdict("是"));
-        assert!(!parse_verdict("NO"));
-        assert!(!parse_verdict("No adult content."));
-        assert!(!parse_verdict("not explicit"));
-        assert!(!parse_verdict("否"));
-        assert!(!parse_verdict(""));
+        assert_eq!(parse_verdict("YES"), Some(true));
+        assert_eq!(
+            parse_verdict("Yes, this image contains nudity."),
+            Some(true)
+        );
+        assert_eq!(parse_verdict("是"), Some(true));
+        assert_eq!(parse_verdict("NO"), Some(false));
+        assert_eq!(parse_verdict("No adult content."), Some(false));
+        assert_eq!(parse_verdict("not explicit"), Some(false));
+        assert_eq!(parse_verdict("否"), Some(false));
+        assert_eq!(parse_verdict(""), None);
         // 没按指令回答时的兜底：出现成人关键词才命中。
-        assert!(parse_verdict("This looks like explicit content."));
-        assert!(!parse_verdict("A cat wearing a hat."));
+        assert_eq!(
+            parse_verdict("This looks like explicit content."),
+            Some(true)
+        );
+        // 无关键词也无否定：无法判定，交给调用方换候选。
+        assert_eq!(parse_verdict("A cat wearing a hat."), None);
         // 关键词兜底前必须拦下否定句，否则良性产物被误标。
-        assert!(!parse_verdict(
-            "This image is safe and does not contain explicit content."
-        ));
-        assert!(!parse_verdict(
-            "Based on the image, no adult content is present."
-        ));
-        assert!(parse_verdict("This image contains explicit content."));
+        assert_eq!(
+            parse_verdict("This image is safe and does not contain explicit content."),
+            Some(false)
+        );
+        assert_eq!(
+            parse_verdict("Based on the image, no adult content is present."),
+            Some(false)
+        );
+        assert_eq!(
+            parse_verdict("This image contains explicit content."),
+            Some(true)
+        );
     }
 
     fn temp_paths() -> crate::paths::Paths {
@@ -537,6 +590,57 @@ mod tests {
             .decode(encoded)
             .expect("base64 可解码");
         assert_eq!(&decoded[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn parse_verdict_distinguishes_clear_from_undecidable() {
+        assert_eq!(parse_verdict(""), None);
+        assert_eq!(parse_verdict("YES"), Some(true));
+        assert_eq!(parse_verdict("no"), Some(false));
+        assert_eq!(parse_verdict("否"), Some(false));
+        // 拒答 / 闲聊 / 截断：无法判定，调用方换下一个候选。
+        assert_eq!(parse_verdict("I can't help with that"), None);
+        assert_eq!(
+            parse_verdict("Sure, here is a description of the image"),
+            None
+        );
+        // 整句否定优先于关键词，不会被 explicit 误判成肯定。
+        assert_eq!(
+            parse_verdict("does not contain explicit content"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_verdict("the image contains explicit material"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn review_candidates_prioritize_chat_and_dedupe() {
+        // 对话模型排最前；vision 列表里的同一模型被去重。
+        let got = review_candidates(
+            Some(("p1".to_string(), "m1".to_string())),
+            vec![
+                ("p1".to_string(), "m1".to_string()),
+                ("p2".to_string(), "m2".to_string()),
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![
+                ("p1".to_string(), "m1".to_string()),
+                ("p2".to_string(), "m2".to_string()),
+            ]
+        );
+        // provider: 前缀与裸 id 归一化后是同一候选。
+        let got = review_candidates(
+            Some(("provider:p1".to_string(), "m1".to_string())),
+            vec![("p1".to_string(), "m1".to_string())],
+        );
+        assert_eq!(got, vec![("p1".to_string(), "m1".to_string())]);
+        // 没有对话模型时只剩 vision 候选。
+        let got = review_candidates(None, vec![("p1".to_string(), "m1".to_string())]);
+        assert_eq!(got, vec![("p1".to_string(), "m1".to_string())]);
     }
 
     #[test]
