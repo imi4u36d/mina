@@ -208,7 +208,6 @@ interface AppStore {
   selectModel: (model: string) => void;
   switchModel: (engineId: string, model: string) => Promise<void>;
   setFullscreenMode: (mode: FullscreenMode) => void;
-  setActiveWorkspaceId: (id: string | null) => void;
   updateSettings: (patch: Partial<Settings>) => Promise<void>;
   send: (
     text: string,
@@ -239,6 +238,7 @@ interface AppStore {
   /// 对话引擎视图：Mina / code 会话完全独立，切换只换会话列表与输入框引擎。
   chatMode: "mina" | "omp";
   setChatMode: (mode: "mina" | "omp") => void;
+  switchChatMode: (mode: "mina" | "omp") => Promise<void>;
 }
 
 let initialized = false;
@@ -741,6 +741,20 @@ function resolveWorkspaceForChat(
     return validWorkspaceId(workspaces, active.workspaceId);
   }
   return validWorkspaceId(workspaces, fallback);
+}
+
+/// 项目选择（composer 选择器 / 新建目标）：活跃 omp 会话的项目优先；
+/// 没有活跃 omp 会话（或当前是 Mina 会话）时保留现有选择。
+function selectedWorkspaceForChat(
+  chat: ChatSnapshot,
+  workspaces: Workspace[],
+  current: string | null,
+): string | null {
+  const active = chat.threads.find((thread) => thread.id === chat.activeThreadId);
+  if (active && active.agent === "omp") {
+    return validWorkspaceId(workspaces, active.workspaceId);
+  }
+  return validWorkspaceId(workspaces, current);
 }
 
 export const useApp = create<AppStore>((set, get) => ({
@@ -1333,7 +1347,7 @@ export const useApp = create<AppStore>((set, get) => ({
         snapshot,
         selectedEngine: engine?.id ?? null,
         selectedModel: model,
-        activeWorkspaceId: resolveWorkspaceForChat(
+        activeWorkspaceId: selectedWorkspaceForChat(
           snapshot.chat,
           snapshot.workspaces,
           activeWorkspaceId,
@@ -1469,15 +1483,6 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   setFullscreenMode: (fullscreenMode) => set({ fullscreenMode }),
-
-  setActiveWorkspaceId: (id) => {
-    const { snapshot } = get();
-    if (!snapshot) {
-      set({ activeWorkspaceId: id });
-      return;
-    }
-    set({ activeWorkspaceId: validWorkspaceId(snapshot.workspaces, id) });
-  },
 
   updateSettings: async (patch) => {
     const { snapshot } = get();
@@ -1883,13 +1888,16 @@ export const useApp = create<AppStore>((set, get) => ({
   applyChat: (chat) => {
     const { snapshot, activeWorkspaceId } = get();
     if (!snapshot) return;
-    // 项目选择只跟随对话切换（打开 / 新建 / 删除导致 activeThreadId 变化）；
-    // 普通快照回写（置顶、重命名、删除、移动）不得把用户手动选的项目弹回。
-    const selection =
-      snapshot.chat.activeThreadId === chat.activeThreadId
-        ? activeWorkspaceId
-        : resolveWorkspaceForChat(chat, snapshot.workspaces, activeWorkspaceId);
-    set({ snapshot: { ...snapshot, chat }, activeWorkspaceId: selection });
+    // 项目选择 = 活跃 omp 会话的项目：composer 选择器显示的就是它，新建会话
+    // 也用它。打开/新建/移动会话后同步，界面不再出现「显示 A、发往 B」。
+    set({
+      snapshot: { ...snapshot, chat },
+      activeWorkspaceId: selectedWorkspaceForChat(
+        chat,
+        snapshot.workspaces,
+        activeWorkspaceId,
+      ),
+    });
   },
 
   startNewChat: async (workspaceId, agent) => {
@@ -1906,6 +1914,7 @@ export const useApp = create<AppStore>((set, get) => ({
           : workspaceId;
     try {
       const chat = await api.newChat(resolvedWorkspaceId, resolvedAgent);
+      // applyChat 把项目选择同步到新 omp 会话的项目（含显式「无项目」）。
       get().applyChat(chat);
       set({ page: "chat" });
       requestAnimationFrame(() =>
@@ -1930,6 +1939,30 @@ export const useApp = create<AppStore>((set, get) => ({
 
   chatMode: "mina",
   setChatMode: (mode) => set({ chatMode: mode }),
+
+  // 模式切换 = 视图切换：落到目标模式列表里最近更新的一条会话；没有就回
+  // 空态并清空 conversation（草稿 effect 会按当前模式建草稿）。流式会话
+  // 不中断——它留在自己的列表里继续跑；打开失败回滚模式。
+  switchChatMode: async (next) => {
+    const { chatMode, snapshot } = get();
+    if (next === chatMode) return;
+    const prev = chatMode;
+    set({ chatMode: next });
+    const chat = snapshot?.chat;
+    if (!chat) return;
+    const latest = chat.threads
+      .filter(
+        (thread) =>
+          threadHasContent(thread) && (next === "omp") === (thread.agent === "omp"),
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    if (latest) {
+      const ok = await get().selectPageForThread(latest.id);
+      if (!ok) set({ chatMode: prev });
+      return;
+    }
+    get().applyChat({ ...chat, activeThreadId: null, conversation: [] });
+  },
 }));
 
 function validPage(page: string): page is PageId {

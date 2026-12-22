@@ -1111,21 +1111,17 @@ button.btn-primary:active {
   overflow-anchor: none;
 }
 
-/* 对话页内容列与输入框同宽：非全屏约 820px，全屏随窗口展开到 1248px，
-   两侧始终留出对称白边，消息和输入框的左右边缘永远对齐。 */
+/* 对话页内容列与输入框同宽：按窗口宽度等比（vw）取 clamp(820px, 75vw, 1248px)。
+   不跟舞台/侧边栏宽度走——窗口化与全屏比例一致，全屏自然更宽，且 macOS 全屏
+   缩放快照的首尾对得上（固定 px 会让非全屏占比更大、快照首帧跳一下）。
+   不做 max-width 过渡：尺寸变化瞬时落位，快照取到的就是最终布局。
+   窗口窄到列放不下时由 width:100% 兜底收缩。 */
 .chat-column,
 .composer-column {
   width: 100%;
-  max-width: clamp(820px, 75%, 1248px);
+  max-width: clamp(820px, 75vw, 1248px);
   margin-inline: auto;
   padding-inline: 24px;
-  transition: max-width 420ms var(--ease-spring);
-}
-
-/* 滚动区的内容盒比输入框的容器窄 16px（8px 滚动条 + 8px 左侧补偿），
-   换算到 75% 正好是 12px；补回来两条列宽的公式才完全一致。 */
-.chat-column {
-  max-width: clamp(820px, calc(75% + 12px), 1248px);
 }
 
 /* 空态输入框更紧凑，进入对话后微展到 820px。 */

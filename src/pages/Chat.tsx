@@ -60,7 +60,7 @@ import type {
   Persona,
   Settings,
 } from "../lib/types";
-import { threadHasContent, useApp, type StreamState } from "../store";
+import { useApp, type StreamState } from "../store";
 
 /// 输入框一次最多几张附件：与原生版的视觉输入上限一致。
 const MAX_ATTACHMENTS = 4;
@@ -282,6 +282,20 @@ export function ChatPage() {
     if (stickRef.current) scrollToBottom(scrollRef);
   }, [visibleMessages.length, activeThreadId]);
 
+  // 视口尺寸变化（全屏/缩放窗口、侧边栏开合引起重排）后，原本贴底就保持贴底：
+  // 内容随底部输入框一起落位，不出现「内容浮上去、底部留空」的上下位移。
+  // 没贴底（在翻历史）时不动，保持阅读位置。
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (!stickRef.current) return;
+      element.scrollTop = element.scrollHeight;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
     const focusComposer = () => textareaRef.current?.focus();
     window.addEventListener("mina:focus-composer", focusComposer);
@@ -353,29 +367,6 @@ export function ChatPage() {
     }
   };
 
-  // 模式切换 = 视图切换：落到目标模式列表里最近更新的一条会话；没有就回
-  // 空态并清空 conversation（草稿 effect 会按当前模式建草稿）。流式会话
-  // 不中断——它留在自己的列表里继续跑；打开失败回滚模式。
-  const handleSetMode = async (next: "mina" | "omp") => {
-    if (next === mode) return;
-    const prev = mode;
-    setMode(next);
-    const chat = useApp.getState().snapshot?.chat;
-    if (!chat) return;
-    const latest = chat.threads
-      .filter(
-        (thread) =>
-          threadHasContent(thread) && (next === "omp") === (thread.agent === "omp"),
-      )
-      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    if (latest) {
-      const ok = await useApp.getState().selectPageForThread(latest.id);
-      if (!ok) setMode(prev);
-      return;
-    }
-    applyChat({ ...chat, activeThreadId: null, conversation: [] });
-  };
-
   /// 切换 omp 会话的权限模式："full" 后后续权限请求由 store 自动放行
   /// （见 acp://permission 处理），开启时提示一次。
   const handleSetPermissionMode = async (mode: "ask" | "full") => {
@@ -404,6 +395,20 @@ export function ChatPage() {
         applyChat(nextChat);
       } else {
         await startNewChat(added.path);
+      }
+    } catch (error) {
+      toast("error", errorMessage(error));
+    }
+  };
+
+  // composer 项目选择器作用于当前 omp 会话：切换项目即把会话移到该项目
+  // （空草稿同样适用），发送目录、归属提示与选择器始终一致。
+  const handleSelectWorkspace = async (path: string | null) => {
+    try {
+      if (activeThread) {
+        applyChat(await api.moveChat(activeThread.id, path));
+      } else {
+        await startNewChat(path, "omp");
       }
     } catch (error) {
       toast("error", errorMessage(error));
@@ -665,9 +670,11 @@ export function ChatPage() {
   }, [isEmpty, activeThreadId]);
 
   if (!settings) return null;
-  const workspaceName = activeThread?.workspaceId
-    ? workspaces.find((workspace) => workspace.path === activeThread.workspaceId)?.name ?? null
+  const activeWorkspace = activeThread?.workspaceId
+    ? workspaces.find((workspace) => workspace.path === activeThread.workspaceId) ?? null
     : null;
+  const workspaceName = activeWorkspace?.name ?? null;
+  const workspacePath = activeWorkspace?.path ?? null;
   // 标题只在首轮对话结束后由模型生成；会话开始前页头留空。
   const threadTitle = activeThread?.title?.trim() || "";
 
@@ -679,7 +686,6 @@ export function ChatPage() {
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
         agent={isOmp ? "omp" : "mina"}
-        onAgentChange={(next) => void handleSetMode(next)}
       />
       <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-[14px] bg-canvas chat-stage-bg">
         {/* 舞台圆角描边层：独立于舞台容器，盖得住顶部渐变层，圆角显形。 */}
@@ -712,12 +718,8 @@ export function ChatPage() {
           <button
             type="button"
             // Mina 会话与项目无关：新建显式不带工作区。code 模式新建目标 =
-            // 侧边栏选中的项目 > 活跃会话的项目 > 留空交给横幅引导。
-            onClick={() =>
-              void startNewChat(
-                isOmp ? (activeWorkspaceId ?? activeThread?.workspaceId ?? null) : null,
-              )
-            }
+            // 当前 omp 会话的项目（composer 选择器所显示的值）。
+            onClick={() => void startNewChat(isOmp ? activeWorkspaceId : null)}
             title={t("chat.newChatTooltip")}
             aria-label={t("chat.newChatAction")}
             className="relative z-10 flex h-[26px] w-[26px] items-center justify-center rounded-full text-ink3 transition-colors duration-[250ms] hover:text-ink2 tactile"
@@ -845,6 +847,8 @@ export function ChatPage() {
               permissionMode={activeThread?.permissionMode ?? "ask"}
               onPermissionModeChange={(mode) => void handleSetPermissionMode(mode)}
               workspaceName={workspaceName}
+              workspacePath={workspacePath}
+              onSelectWorkspace={(path) => void handleSelectWorkspace(path)}
               onChooseWorkspace={() => void handleChooseWorkspace()}
               onPaste={pasteImages}
               dropActive={dropActive}
@@ -1998,6 +2002,8 @@ function Composer({
   permissionMode,
   onPermissionModeChange,
   workspaceName,
+  workspacePath,
+  onSelectWorkspace,
   onChooseWorkspace,
   onPaste,
   dropActive,
@@ -2050,6 +2056,9 @@ function Composer({
   permissionMode: "ask" | "full";
   onPermissionModeChange: (mode: "ask" | "full") => void;
   workspaceName: string | null;
+  /// 当前 omp 会话的项目路径（选择器选中项）；null = 无项目。
+  workspacePath: string | null;
+  onSelectWorkspace: (path: string | null) => void;
   onChooseWorkspace: () => void;
   onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   dropActive: boolean;
@@ -2107,6 +2116,7 @@ function Composer({
       if (leftChat) {
         setPersonaOpen(false);
         setPermissionOpen(false);
+        setProjectOpen(false);
       }
     });
   }, []);
@@ -2115,6 +2125,10 @@ function Composer({
   const closePermission = useCallback(() => setPermissionOpen(false), []);
   const permissionRef = useClickOutside<HTMLDivElement>(closePermission);
   const omp = agent === "omp";
+  const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
+  const [projectOpen, setProjectOpen] = useState(false);
+  const closeProject = useCallback(() => setProjectOpen(false), []);
+  const projectRef = useClickOutside<HTMLDivElement>(closeProject);
   const canSend = omp
     ? (value.trim().length > 0 || images.length > 0) && !sending &&
       Boolean(workspaceName)
@@ -2453,6 +2467,7 @@ function Composer({
             </>
           ) : null}
           {omp ? (
+            <>
             <div className="relative" ref={permissionRef}>
               <button
                 type="button"
@@ -2534,6 +2549,98 @@ function Composer({
                 ) : null}
               </Popover>
             </div>
+            <div className="relative" ref={projectRef}>
+              <button
+                type="button"
+                onClick={() => setProjectOpen((open) => !open)}
+                aria-expanded={projectOpen}
+                aria-label={t("chat.projectTarget")}
+                title={t("chat.projectTarget")}
+                className={cx(
+                  "inline-flex h-[30px] max-w-[140px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors duration-150 tactile",
+                  workspacePath
+                    ? "bg-accent-soft text-accent"
+                    : "text-ink3 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
+                )}
+              >
+                <Icon name="folder" size={12.5} className="shrink-0" />
+                <span className="truncate">
+                  {workspaceName ?? t("chat.noProject")}
+                </span>
+                <Icon
+                  name="chevronDown"
+                  size={10}
+                  className={cx(
+                    "shrink-0 opacity-75 transition-transform duration-150",
+                    projectOpen && "rotate-180",
+                  )}
+                />
+              </button>
+              <Popover
+                open={projectOpen}
+                direction="up"
+                className="absolute bottom-[calc(100%+10px)] left-0 z-30 w-[220px] p-1.5"
+              >
+                <div className="max-h-[260px] space-y-0.5 overflow-y-auto">
+                  {workspaces.map((workspace) => {
+                    const selected = workspace.path === workspacePath;
+                    return (
+                      <button
+                        key={workspace.path}
+                        type="button"
+                        onClick={() => {
+                          onSelectWorkspace(workspace.path);
+                          setProjectOpen(false);
+                        }}
+                        className={cx(
+                          "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] transition-colors",
+                          selected
+                            ? "bg-accent-soft/75 font-medium text-ink"
+                            : "text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
+                        )}
+                      >
+                        <Icon
+                          name="folder"
+                          size={13}
+                          className={cx("shrink-0", selected ? "text-accent" : "text-ink3")}
+                        />
+                        <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
+                        {selected ? (
+                          <Icon name="check" size={13} className="shrink-0 text-accent" />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectWorkspace(null);
+                      setProjectOpen(false);
+                    }}
+                    className={cx(
+                      "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] transition-colors",
+                      workspacePath === null
+                        ? "bg-accent-soft/75 font-medium text-ink"
+                        : "text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
+                    )}
+                  >
+                    <Icon
+                      name="folder"
+                      size={13}
+                      className={cx(
+                        "shrink-0",
+                        workspacePath === null ? "text-accent" : "text-ink3",
+                      )}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{t("chat.noProject")}</span>
+                    {workspacePath === null ? (
+                      <Icon name="check" size={13} className="shrink-0 text-accent" />
+                    ) : null}
+                  </button>
+                </div>
+              </Popover>
+            </div>
+            </>
           ) : null}
         </div>
 

@@ -29,13 +29,12 @@ import {
   MenuLabel,
   Modal,
   SearchInput,
-  Segmented,
   useOverlayEscape,
 } from "./ui";
 
 /// 对话侧边栏，两种形态按模式切换：Mina 模式的会话列表与项目无关（平铺全部、
 /// 按日期分组）；code 模式会话与 Mina 完全独立，omp 会话按归属项目分组平铺
-/// （组头即项目，点选组头即选中该项目，新对话挂在它下面）。侧边栏贴着对话页
+/// （组头即项目，点组头折叠/展开，行内 + 在项目内新建）。侧边栏贴着对话页
 /// 左缘展开，推动（而不是盖住）对话内容；收起后对话区顶满。
 ///
 /// 项目（后端 workspaces.json 的本地目录）只属于 code 模式：新增走原生目录
@@ -50,6 +49,23 @@ const SIDEBAR_MIN_WIDTH = 180;
 const SIDEBAR_MAX_WIDTH = 320;
 const SIDEBAR_DEFAULT_WIDTH = 220;
 
+/// 侧边栏目标宽度：设置值（拖拽期间用本地值跟手），clamp 到边界。
+export function resolveSidebarWidth(
+  storedWidth: number | undefined,
+  dragWidth: number | null,
+): number {
+  return Math.min(
+    Math.max(
+      dragWidth ??
+        (typeof storedWidth === "number" && Number.isFinite(storedWidth)
+          ? storedWidth
+          : SIDEBAR_DEFAULT_WIDTH),
+      SIDEBAR_MIN_WIDTH,
+    ),
+    SIDEBAR_MAX_WIDTH,
+  );
+}
+
 /// 浮层菜单状态：kind 区分三种菜单，id 为会话 id 或项目路径，left/top 是
 /// 锚点坐标（视口系）。
 type SidebarMenu = {
@@ -63,18 +79,14 @@ export function ChatSidebar({
   open,
   onClose,
   agent,
-  onAgentChange,
 }: {
   open: boolean;
   onClose: () => void;
   agent: "mina" | "omp";
-  onAgentChange: (agent: "mina" | "omp") => void;
 }) {
   const { t } = useTranslation();
   const chat = useApp((state) => state.snapshot?.chat);
   const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
-  const activeWorkspaceId = useApp((state) => state.activeWorkspaceId);
-  const setActiveWorkspaceId = useApp((state) => state.setActiveWorkspaceId);
   const applyChat = useApp((state) => state.applyChat);
   const toast = useApp((state) => state.toast);
   const page = useApp((state) => state.page);
@@ -84,17 +96,7 @@ export function ChatSidebar({
   // 宽度：设置里存的目标值；拖拽期间用本地值跟手，松手才落盘。
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const storedWidth = settings?.sidebarWidth;
-  const width = Math.min(
-    Math.max(
-      dragWidth ??
-        (typeof storedWidth === "number" && Number.isFinite(storedWidth)
-          ? storedWidth
-          : SIDEBAR_DEFAULT_WIDTH),
-      SIDEBAR_MIN_WIDTH,
-    ),
-    SIDEBAR_MAX_WIDTH,
-  );
+  const width = resolveSidebarWidth(settings?.sidebarWidth, dragWidth);
 
   // 只订阅原始值：流式分片不再逐帧带动侧边栏重渲染。
   const streamingKey = useApp((state) =>
@@ -277,13 +279,7 @@ export function ChatSidebar({
     }
   };
 
-  // 点组头选项目（新对话的归属目标），箭头单独控制折叠；「无项目」组不可选。
-  const selectProject = (path: string) => {
-    setActiveWorkspaceId(path);
-    setMenu(null);
-  };
-
-  // 项目组折叠态：箭头点击收起/展开线程列表。
+  // 项目组折叠态：点行或箭头收起/展开线程列表。
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
     new Set(),
   );
@@ -437,6 +433,7 @@ export function ChatSidebar({
   );
 
   return (
+    // 宽度滑动 260ms spring，推动式布局（与最初版本一致）。
     <aside
       className={cx(
         "relative h-full shrink-0 overflow-hidden bg-shell",
@@ -455,23 +452,6 @@ export function ChatSidebar({
         aria-hidden={!open || undefined}
         inert={!open}
       >
-        {/* 对话引擎切换：Mina 走模型提供商；code 走 omp 编码 agent（ACP）。 */}
-        <div
-          className="flex h-[42px] shrink-0 items-center border-b border-line/70 px-2.5"
-          title={t("chat.agentMode")}
-        >
-          <Segmented
-            size="sm"
-            className="w-full [&>button]:flex-1 [&>button]:justify-center"
-            value={agent}
-            options={[
-              { value: "mina", label: t("chat.agentMina") },
-              { value: "omp", label: t("chat.agentOmp") },
-            ]}
-            onChange={onAgentChange}
-          />
-        </div>
-
         {agent === "omp" ? (
           <>
             {/* 项目区头：标题即「项目」（侧边栏列的就是项目组），搜索与添加
@@ -544,38 +524,25 @@ export function ChatSidebar({
                 (query
                   ? projectGroups.filter((group) => group.threads.length > 0)
                   : projectGroups
-                ).map((group) => {
+                ).map((group, groupIndex) => {
                   const path = group.path;
                   const collapsed = collapsedGroups.has(group.key);
+                  const listId = `pj-group-${groupIndex}`;
                   return (
                     <div key={group.key} className="mb-2">
-                      {/* 组头对齐参考布局：左＝图标磁贴 + 大名字（点击选为
-                          新对话目标），右＝折叠箭头、项目操作、组内新建。 */}
-                      <div className="group/pj relative flex h-[34px] items-center gap-1 pr-1">
+                      {/* 项目行与会话行同物种：纯文本 + 小文件夹图标，无选中样式；
+                          当前 omp 会话的项目由 composer 选择器显示与切换。 */}
+                      <div className="group/pj relative flex h-[34px] items-center gap-1 rounded-[8px] pl-2.5 pr-1">
                         <button
                           type="button"
-                          onClick={path === null ? undefined : () => selectProject(path)}
+                          onClick={() => toggleGroup(group.key)}
+                          aria-expanded={!collapsed}
+                          aria-controls={collapsed ? undefined : listId}
                           title={path ?? undefined}
-                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
-                          <span
-                            className={cx(
-                              "flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[8px]",
-                              path !== null && path === activeWorkspaceId
-                                ? "bg-accent-soft text-accent"
-                                : "bg-well text-ink3 dark:bg-raised",
-                            )}
-                          >
-                            <Icon name="folder" size={13} />
-                          </span>
-                          <span
-                            className={cx(
-                              "truncate text-[13.5px] font-semibold tracking-[-0.01em]",
-                              path !== null && path === activeWorkspaceId
-                                ? "text-accent"
-                                : "text-ink",
-                            )}
-                          >
+                          <Icon name="folder" size={16} className="shrink-0 text-ink3" />
+                          <span className="truncate text-[14px] font-semibold tracking-[-0.01em] text-ink">
                             {group.label}
                           </span>
                         </button>
@@ -585,9 +552,8 @@ export function ChatSidebar({
                           aria-expanded={!collapsed}
                           aria-label={group.label}
                           className={cx(
-                            "flex h-[26px] w-[28px] shrink-0 items-center justify-center rounded-[8px] text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
-                            collapsed &&
-                              "bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] text-ink2",
+                            "flex h-[26px] w-[28px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100",
+                            collapsed && "text-ink2",
                           )}
                         >
                           <Icon
@@ -607,7 +573,7 @@ export function ChatSidebar({
                             onClick={(event) =>
                               openMenuAt(event, { kind: "project", id: path }, false)
                             }
-                            className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink"
+                            className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100"
                           >
                             <Icon name="more" size={13} />
                           </button>
@@ -617,33 +583,39 @@ export function ChatSidebar({
                           onClick={() => void useApp.getState().startNewChat(path, "omp")}
                           title={t("chat.newChatAction")}
                           aria-label={t("chat.newChatAction")}
-                          className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink"
+                          className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100"
                         >
                           <Icon name="plus" size={13} strokeWidth={1.8} />
                         </button>
                       </div>
-                      {collapsed ? null : group.threads.length === 0 ? (
-                        <div className="px-6 py-1 text-[11px] text-ink3/70">
-                          {t("chat.noChatsYet")}
+                      {collapsed ? null : (
+                        <div id={listId}>
+                          {group.threads.length === 0 ? (
+                            <div className="px-6 py-1 text-[11px] text-ink3/70">
+                              {t("chat.noChatsYet")}
+                            </div>
+                          ) : (
+                            <div className="mt-1 space-y-1 pl-2.5">
+                              {group.threads.map((thread) => (
+                                <ThreadRow
+                                  key={thread.id}
+                                  thread={thread}
+                                  active={activeThreadId === thread.id}
+                                  streaming={streamingThreadIds.has(thread.id)}
+                                  menuOpen={menu?.kind === "thread" && menu.id === thread.id}
+                                  onOpen={() => void openThread(thread)}
+                                  onMenu={(event, fromContextMenu) =>
+                                    openMenuAt(
+                                      event,
+                                      { kind: "thread", id: thread.id },
+                                      fromContextMenu,
+                                    )
+                                  }
+                                />
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      ) : (
-                        group.threads.map((thread) => (
-                            <ThreadRow
-                              key={thread.id}
-                              thread={thread}
-                              active={activeThreadId === thread.id}
-                              streaming={streamingThreadIds.has(thread.id)}
-                              menuOpen={menu?.kind === "thread" && menu.id === thread.id}
-                              onOpen={() => void openThread(thread)}
-                              onMenu={(event, fromContextMenu) =>
-                                openMenuAt(
-                                  event,
-                                  { kind: "thread", id: thread.id },
-                                  fromContextMenu,
-                                )
-                              }
-                            />
-                          ))
                       )}
                     </div>
                   );
@@ -685,7 +657,7 @@ export function ChatSidebar({
               )
             ) : (
               groups.map((group) => (
-                <div key={group.label} className="mb-2">
+                <div key={group.label} className="mb-2 space-y-1">
                   <div className="flex h-[24px] items-center pl-2.5 text-[10.5px] font-semibold tracking-[0.03em] text-ink3/85">
                     {group.label}
                   </div>
