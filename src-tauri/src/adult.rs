@@ -28,6 +28,9 @@ const CLASSIFY_INSTRUCTION: &str = "You are a content moderation classifier. Loo
 
 /// 解析模型回答：先排除否定，再认肯定；关键词兜底前还要查整句否定，
 /// 否则 "does not contain explicit content" 这类句子会命中 explicit 被误标。
+/// 拒答 / 不确定表述（cannot、unable、don't know 等）在兜底表之前拦截判 None：
+/// 通用否定表会把 "cannot"（含 not）、"know"（含 no）当否定，关键词表会把不确定
+/// 句里的 explicit 当肯定，都会把拒答当安全或把普通产物误标 18+。
 /// 无法判定（空回答、被截断、拒答、闲聊）返回 None：调用方把它当一次失败请求
 /// 换下一个候选，而不是把「读不懂」静默当成「安全」。
 pub fn parse_verdict(text: &str) -> Option<bool> {
@@ -40,6 +43,29 @@ pub fn parse_verdict(text: &str) -> Option<bool> {
     }
     if trimmed.starts_with("yes") || trimmed.starts_with("是") || trimmed.starts_with("true") {
         return Some(true);
+    }
+    // 拒答 / 不确定表述优先拦截：见函数文档，避免子串陷阱误判。
+    if [
+        "cannot",
+        "can't",
+        "can not",
+        "unable",
+        "not able",
+        "not sure",
+        "unsure",
+        "don't know",
+        "do not know",
+        "sorry",
+        "无法判断",
+        "无法",
+        "不能",
+        "不确定",
+        "抱歉",
+    ]
+    .iter()
+    .any(|refusal| trimmed.contains(refusal))
+    {
+        return None;
     }
     if [
         "not", "no", "never", "without", "safe", "不", "无", "没有", "未",
@@ -604,6 +630,14 @@ mod tests {
             parse_verdict("Sure, here is a description of the image"),
             None
         );
+        // 通用否定/关键词表的子串陷阱：cannot 含 not、know 含 no、不确定句含
+        // explicit，都必须在进表前拦成 None，否则拒答被当安全、普通产物被误标。
+        assert_eq!(parse_verdict("I cannot view images."), None);
+        assert_eq!(
+            parse_verdict("I'm unable to determine whether this image contains explicit content."),
+            None
+        );
+        assert_eq!(parse_verdict("I don't know if it is explicit"), None);
         // 整句否定优先于关键词，不会被 explicit 误判成肯定。
         assert_eq!(
             parse_verdict("does not contain explicit content"),
