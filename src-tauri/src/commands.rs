@@ -1502,9 +1502,13 @@ pub async fn choose_workspace(state: Shared<'_>) -> Result<Option<Vec<Workspace>
 #[tauri::command]
 pub fn remove_workspace(state: Shared<'_>, id: String) -> Vec<Workspace> {
     state.workspaces.remove(&id);
-    // 归属该项目的会话变成无项目：侧边栏仍能把它放进「无项目」组，
-    // 也可从对话菜单再移动——与移除确认文案一致。
-    state.chat.clear_workspace(&id);
+    // 绑定该项目的会话随项目一起删除：项目只是 omp 的 cwd 绑定，会话历史
+    // 存在应用数据里，删除不可逆——移除确认框已写明条数。先静默停掉失去
+    // 归属的 omp 子进程，与 delete_chat 一致，不发悬空错误。
+    let removed = state.chat.delete_workspace_threads(&id);
+    for thread_id in &removed {
+        state.acp.stop_silent(thread_id);
+    }
     let snapshot = state.chat.snapshot();
     state.emit("chat://threads", &snapshot);
     let list = state.workspaces.list();

@@ -315,6 +315,14 @@ export function ChatSidebar({
     }
   };
 
+  // 级联删除不可逆：确认框要写明会连带删除多少会话。
+  const removeThreadCount = useMemo(() => {
+    if (!removeTarget) return 0;
+    return (chat?.threads ?? []).filter(
+      (thread) => thread.workspaceId === removeTarget.path,
+    ).length;
+  }, [chat, removeTarget]);
+
   // --- 对话（自历史面板迁移） ---
 
   const openThread = async (thread: ChatThread) => {
@@ -882,6 +890,11 @@ export function ChatSidebar({
         <p className="text-[12.5px] leading-5 text-ink2">
           {t("chat.removeProjectBody")}
         </p>
+        {removeThreadCount > 0 ? (
+          <p className="mt-2 text-[12.5px] font-medium text-bad">
+            {t("chat.removeProjectThreads", { count: removeThreadCount })}
+          </p>
+        ) : null}
         <p className="mt-2 truncate rounded-lg bg-well px-2.5 py-2 text-[11.5px] text-ink2">
           {removeTarget?.name}
         </p>
