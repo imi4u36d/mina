@@ -44,6 +44,11 @@ be stored and switched:
   any reply can also be read aloud or stopped.
 - Models can call tools to generate images, videos and speech. All generation routes through
   configured provider models, and results appear directly in the conversation.
+- Models can also call local tools to read and write text files on your machine, browse
+  directories and run bash commands (`read_text_file` / `write_text_file` /
+  `list_directory` / `run_shell_command`): novels, reports and other artifacts are saved
+  straight to files, covers are drawn with `generate_images` and can be copied into the work
+  folder; files and commands carry mechanical limits such as timeouts and output caps.
 
 ### Identity and voice
 

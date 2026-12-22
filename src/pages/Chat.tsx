@@ -2954,6 +2954,14 @@ function toolDisplayName(name: string): string {
       return i18n.t("chat.toolVoicePreview");
     case "generate_speech":
       return i18n.t("chat.toolSendSpeech");
+    case "read_text_file":
+      return i18n.t("chat.toolReadTextFile");
+    case "write_text_file":
+      return i18n.t("chat.toolWriteTextFile");
+    case "list_directory":
+      return i18n.t("chat.toolListDirectory");
+    case "run_shell_command":
+      return i18n.t("chat.toolRunShellCommand");
     default:
       return name;
   }

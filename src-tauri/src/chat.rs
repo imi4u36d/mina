@@ -1533,6 +1533,10 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
         tool_definitions.extend(crate::personas::tool_definitions());
         tool_definitions.extend(crate::voices::tool_definitions());
         tool_definitions.extend(crate::personas::identity_tool_definitions());
+        // 文件与命令工具不依赖任何模型能力：装好应用就在，和身份/音色工具一样。
+        // 命令工具的描述只在配置了图像模型时才提 generate_images。
+        tool_definitions.extend(crate::files::tool_definitions());
+        tool_definitions.extend(crate::shell::tool_definitions(image_tool.is_some()));
         let tools_enabled = !tool_definitions.is_empty();
         let mut blocks = vec![current_time_context()];
         if let Some(identity_block) = active_identity.prompt_block(
@@ -1553,6 +1557,8 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
         blocks.push(crate::personas::guidance(tool_capable));
         blocks.push(crate::voices::guidance(tool_capable));
         blocks.push(crate::personas::identity_guidance(tool_capable));
+        blocks.push(crate::files::guidance(tool_capable, image_tool.is_some()));
+        blocks.push(crate::shell::guidance(tool_capable, image_tool.is_some()));
         if !blocks.is_empty() {
             settings.system_prompt = merge_prompt(&settings.system_prompt, &blocks);
         }
@@ -2334,6 +2340,12 @@ async fn execute_call(
             turn_images,
             call,
         ));
+    }
+    if crate::files::is_file_tool(&call.name) {
+        return CallOutcome::text(crate::files::execute_tool(&state.paths, call));
+    }
+    if crate::shell::is_shell_tool(&call.name) {
+        return CallOutcome::text(crate::shell::execute_tool(&state.paths, call, cancel).await);
     }
     // 工具箱配方是之前唯一的兜底分支；它随插件能力一起移除了。没有工具认领的
     // 调用要说清楚，不能让模型以为调用成功了。

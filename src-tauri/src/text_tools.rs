@@ -102,17 +102,44 @@ pub fn parse(text: &str) -> ParsedText {
 
 fn blocks(text: &str) -> Vec<(usize, usize, String)> {
     let mut found = Vec::new();
-    for pattern in [
-        r"(?s)<tool_call>\s*(.*?)\s*</tool_call>",
-        r"(?s)```(?:tool|tool_call)[ \t]*\r?\n(.*?)```",
-    ] {
-        let Ok(regex) = regex::Regex::new(pattern) else {
-            continue;
-        };
+    if let Ok(regex) = regex::Regex::new(r"(?s)<tool_call>\s*(.*?)\s*</tool_call>") {
         for capture in regex.captures_iter(text) {
             let (Some(whole), Some(inner)) = (capture.get(0), capture.get(1)) else {
                 continue;
             };
+            found.push((whole.start(), whole.end(), inner.as_str().to_string()));
+        }
+    }
+    // ```tool 围栏：JSON 字符串内容（小说正文、文档里的 markdown 代码块）
+    // 自身可以包含 ```，非贪婪匹配到第一个 ``` 会把调用 JSON 截断、整条调用
+    // 被静默丢弃。先用 first_json_value（字符串感知，跟踪引号与转义）定位
+    // 第一个完整 JSON 并连同收尾围栏一起吞掉；扫描失败（畸形内容）的围栏
+    // 回退旧的非贪婪捕获，保持「wire 格式不进可见文本」的旧语义。
+    let mut scanned: Vec<usize> = Vec::new();
+    if let Ok(opening) = regex::Regex::new(r"(?s)```(?:tool|tool_call)[ \t]*\r?\n") {
+        for open in opening.find_iter(text) {
+            let rest = &text[open.end()..];
+            let Some((_, consumed)) = first_json_value(rest) else {
+                continue;
+            };
+            scanned.push(open.start());
+            let mut end = open.end() + consumed;
+            let tail = &text[end..];
+            let trimmed = tail.trim_start_matches([' ', '\t', '\r', '\n']);
+            if trimmed.starts_with("```") {
+                end += tail.len() - trimmed.len() + 3;
+            }
+            found.push((open.start(), end, rest[..consumed].to_string()));
+        }
+    }
+    if let Ok(regex) = regex::Regex::new(r"(?s)```(?:tool|tool_call)[ \t]*\r?\n(.*?)```") {
+        for capture in regex.captures_iter(text) {
+            let (Some(whole), Some(inner)) = (capture.get(0), capture.get(1)) else {
+                continue;
+            };
+            if scanned.contains(&whole.start()) {
+                continue;
+            }
             found.push((whole.start(), whole.end(), inner.as_str().to_string()));
         }
     }
@@ -324,6 +351,7 @@ fn first_json_value(text: &str) -> Option<(Value, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn hermes_block_is_parsed_and_removed() {
@@ -400,6 +428,52 @@ mod tests {
         let parsed = parse("答案是 B[utools:tools_result_deadbeef]，不是 A。");
         assert!(parsed.calls.is_empty());
         assert_eq!(parsed.visible, "答案是 B，不是 A。");
+    }
+
+    #[test]
+    fn fenced_tool_call_with_backticks_inside_json_string_is_parsed() {
+        // 小说正文里的 markdown 代码块：JSON 字符串自带 ```，旧的非贪婪
+        // 围栏匹配会在此截断，整条 write_text_file 调用被静默丢弃。
+        let content = "# 第一章\n\n正文里有个代码块：\n\n```rust\nfn main() {}\n```\n\n完。";
+        let call = json!({
+            "name": "write_text_file",
+            "arguments": {"path": "~/a.md", "content": content}
+        });
+        let text = format!("好的，我来写。\n```tool\n{call}\n```\n写好了。");
+        let parsed = parse(&text);
+        assert_eq!(parsed.calls.len(), 1);
+        assert_eq!(parsed.calls[0].name, "write_text_file");
+        let args: Value = serde_json::from_str(&parsed.calls[0].arguments).unwrap();
+        assert_eq!(args["content"], content);
+        assert_eq!(args["path"], "~/a.md");
+        assert!(!parsed.visible.contains("```tool"));
+        assert_eq!(parsed.visible, "好的，我来写。\n\n写好了。");
+    }
+
+    #[test]
+    fn fenced_array_of_calls_is_parsed() {
+        let text = "```tool\n[{\"name\":\"a.list\",\"arguments\":{}},{\"name\":\"b.run\",\"arguments\":{\"cmd\":\"ls\"}}]\n```";
+        let parsed = parse(text);
+        assert_eq!(parsed.calls.len(), 2);
+        assert_eq!(parsed.calls[0].name, "a.list");
+        assert_eq!(parsed.calls[1].name, "b.run");
+    }
+
+    #[test]
+    fn malformed_fenced_block_is_still_swallowed() {
+        // 扫描失败的畸形围栏回退旧行为：仍按 wire 格式吞掉，不进可见文本。
+        let text = "看看\n```tool\n{\"name\": broken\n```\n回答";
+        let parsed = parse(text);
+        assert!(parsed.calls.is_empty());
+        assert!(!parsed.visible.contains("```tool"));
+    }
+
+    #[test]
+    fn fenced_block_with_prose_before_json_falls_back_to_swallow() {
+        let text = "```tool\n马上调用：{\"name\":\"a.list\",\"arguments\":{}}\n```";
+        let parsed = parse(text);
+        assert!(parsed.calls.is_empty());
+        assert!(!parsed.visible.contains("```tool"));
     }
 
     #[test]
