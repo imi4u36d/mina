@@ -1114,7 +1114,16 @@ pub async fn send_chat_impl(
                 }
             }
             Err(error) => {
-                message.content = String::new();
+                // Keep whatever the turn checkpointed before the failure: a
+                // mid-stream read error must not wipe the reasoning, tool
+                // calls and partial answer already on screen — same semantics
+                // as 停止, which keeps the streamed prefix.
+                if let Some(stored) = task_state.chat.message(&thread_id, &turn_for_task) {
+                    message.content = stored.content;
+                    message.reasoning = stored.reasoning;
+                    message.tool_calls = stored.tool_calls;
+                    message.tool_results = stored.tool_results;
+                }
                 message.streaming = false;
                 message.interrupted = true;
                 message.error = Some(error.clone());

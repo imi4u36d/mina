@@ -210,6 +210,7 @@ struct ActiveTurn {
     tool_results: Vec<ToolResult>,
     started_at: f64,
     first_token_at: Option<f64>,
+    last_checkpoint: Option<std::time::Instant>,
 }
 
 impl ActiveTurn {
@@ -223,6 +224,7 @@ impl ActiveTurn {
             tool_results: Vec::new(),
             started_at: now_seconds(),
             first_token_at: None,
+            last_checkpoint: None,
         }
     }
 
@@ -273,6 +275,23 @@ impl ActiveTurn {
         let mut message = self.finished_base();
         message.interrupted = true;
         message.error = Some(error.to_string());
+        message
+    }
+
+    /// Whether a mid-turn checkpoint is due (throttled; see
+    /// `crate::chat::CHECKPOINT_INTERVAL`).
+    fn checkpoint_due(&self) -> bool {
+        self.last_checkpoint
+            .map(|at| at.elapsed() >= crate::chat::CHECKPOINT_INTERVAL)
+            .unwrap_or(true)
+    }
+
+    /// In-flight snapshot for storage: keeps `streaming` set so a restart
+    /// still marks the turn interrupted. Stamps the throttle window.
+    fn checkpoint_message(&mut self) -> ChatMessage {
+        let mut message = self.finished_base();
+        message.streaming = true;
+        self.last_checkpoint = Some(std::time::Instant::now());
         message
     }
 }
@@ -1533,7 +1552,7 @@ fn handle_permission_request(id: Value, params: Value, ctx: &TaskContext) {
 fn apply_chat_out(out: ChatOut, ctx: &TaskContext) {
     match out {
         ChatOut::Delta { content, reasoning } => {
-            let turn_id = {
+            let (turn_id, checkpoint) = {
                 let mut guard = ctx.turn.lock();
                 let Some(active) = guard.as_mut() else {
                     return;
@@ -1544,7 +1563,12 @@ fn apply_chat_out(out: ChatOut, ctx: &TaskContext) {
                 }
                 active.content.push_str(&content);
                 active.reasoning.push_str(&reasoning);
-                active.turn_id.clone()
+                let checkpoint = if content.is_empty() && reasoning.is_empty() {
+                    None
+                } else {
+                    active.checkpoint_due().then(|| active.checkpoint_message())
+                };
+                (active.turn_id.clone(), checkpoint)
             };
             if content.is_empty() && reasoning.is_empty() {
                 return;
@@ -1559,6 +1583,11 @@ fn apply_chat_out(out: ChatOut, ctx: &TaskContext) {
                     "toolCalls": [],
                 }),
             );
+            // An app kill mid-turn must not lose what omp already streamed:
+            // the turn only persists at finalize, so checkpoint while it runs.
+            if let Some(message) = checkpoint {
+                ctx.emitter.persist_message(&ctx.thread_id, &message);
+            }
         }
         ChatOut::Tool {
             call_id,
@@ -1567,7 +1596,7 @@ fn apply_chat_out(out: ChatOut, ctx: &TaskContext) {
             status,
             result,
         } => {
-            let (turn_id, call_name, call_arguments) = {
+            let (turn_id, call_name, call_arguments, checkpoint) = {
                 let mut guard = ctx.turn.lock();
                 let Some(active) = guard.as_mut() else {
                     return;
@@ -1610,7 +1639,8 @@ fn apply_chat_out(out: ChatOut, ctx: &TaskContext) {
                         });
                     }
                 }
-                (active.turn_id.clone(), resolved_name, resolved_arguments)
+                let checkpoint = active.checkpoint_due().then(|| active.checkpoint_message());
+                (active.turn_id.clone(), resolved_name, resolved_arguments, checkpoint)
             };
             let mut payload = json!({
                 "threadId": ctx.thread_id,
@@ -1626,6 +1656,9 @@ fn apply_chat_out(out: ChatOut, ctx: &TaskContext) {
                 payload["result"] = json!(result.chars().take(4000).collect::<String>());
             }
             ctx.emitter.emit("chat://tool", payload);
+            if let Some(message) = checkpoint {
+                ctx.emitter.persist_message(&ctx.thread_id, &message);
+            }
         }
         ChatOut::Done { .. } | ChatOut::Ignore => {}
     }
@@ -2306,9 +2339,15 @@ done"#,
         assert_eq!(tools[1]["call"]["id"], "call-1");
         assert_eq!(tools[1]["result"], "ok");
         let persisted = collector.persisted.lock();
-        assert_eq!(persisted.len(), 1);
+        // 流式期间先落一次检查点（streaming 仍为 true，重启后标 interrupted），
+        // 回合结束再落终态消息。
+        assert!(persisted.len() >= 2);
         assert_eq!(persisted[0].id, receipt.turn_id);
-        assert_eq!(persisted[0].content, "Hello");
+        assert!(persisted[0].streaming);
+        assert_eq!(persisted[0].content, "Hel");
+        let last = persisted.last().unwrap();
+        assert!(!last.streaming);
+        assert_eq!(last.content, "Hello");
         drop(persisted);
         manager.stop("thread-prompt", emitter).unwrap();
         let _ = std::fs::remove_dir_all(&root);
