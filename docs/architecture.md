@@ -50,8 +50,6 @@ src-tauri/src/
   chat.rs             会话线程、消息、SSE 会话循环、工具轮次、标题与持久化
   personas.rs         内置/自定义身份、米娜娘默认值、形象档案与工具
   voices.rs           内置/自定义音色、米娜娘默认音色与语音工具
-  files.rs            本地文件工具：读取、写入与目录浏览（大小/条目上限）
-  shell.rs            本机命令工具：bash 执行、超时、输出截断与危险命令拒绝
   omp.rs              omp CLI 探测、一次性安装与委托更新（编码 Agent）
   tts.rs              提供商语音合成、语音回复分句与默认语音解析
   images.rs           提供商图像生成、形象照参考与媒体落盘
@@ -104,9 +102,8 @@ MINA 不识别任何本机引擎端口，也不会探测进程、拉起 mimi、�
 3. 发送消息时，对话层解析当前提供商与模型，由 `providers.rs` 组装请求并读取 SSE；
    正文、思考、工具调用与用量被转换为统一的 `chat://delta`、`chat://tool`、
    `chat://done` 等事件。
-4. 需要工具时，对话层在同一轮里执行 `generate_images`、`generate_speech`、视频生成、
-   身份/音色或本地文件/命令工具，再把结果回填为工具消息；媒体请求同样按模型能力与默认
-   角色选择提供商。文件与命令工具不依赖模型能力，始终在工具目录里。
+4. 需要工具时，对话层在同一轮里执行 `generate_images`、`generate_speech`、视频生成与
+   身份/音色工具，再把结果回填为工具消息；媒体请求同样按模型能力与默认角色选择提供商。
 5. 生成的图片、视频和语音保存到支持目录的 `images`、`videos`、`audio`，消息只保存
    当前应用生成的文件路径；附件通过 `pasted-images` 与 `identity-images` 管理。
 6. 会话、工作区、身份、音色与设置各自原子落盘；身份预设只内置米娜娘，启动时会恢复她
@@ -145,10 +142,10 @@ MINA 不识别任何本机引擎端口，也不会探测进程、拉起 mimi、�
   截断到 64 KB。安装、检查更新与更新经 `AppState.omp_op` 应用级互斥，切换页面重建组件
   后仍生效；子进程退出后管道最多再宽限 2 秒即中止读取并保留已收集尾部。
 - **ACP 桥（`acp.rs`）。** MINA 作为 ACP client 把 `omp acp` 作为子进程拉起，stdio 上跑
-  换行分隔的 JSON-RPC 2.0；每个会话一个 omp session，cwd 取会话的工作目录；client 不广
-  告 fs/terminal 能力（agent 自行读写文件与跑命令）。`session/update` 映射到既有 `chat://`
-  事件通道复用对话渲染；权限请求经 `acp://permission` 推给前端模态框应答；取消发
-  `session/cancel`。会话只存内存，应用重启后开新 session。
+  换行分隔的 JSON-RPC 2.0；每个会话一个 omp session，cwd 取会话的工作目录（未绑定项目
+  时回退主目录）；client 不广告 fs/terminal 能力（agent 自行读写文件与跑命令）。
+  `session/update` 映射到既有 `chat://` 事件通道复用对话渲染；权限请求经 `acp://permission`
+  推给前端模态框应答；取消发 `session/cancel`。会话只存内存，应用重启后开新 session。
 
 ## 构建与验证
 

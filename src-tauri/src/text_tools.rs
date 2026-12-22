@@ -432,17 +432,17 @@ mod tests {
 
     #[test]
     fn fenced_tool_call_with_backticks_inside_json_string_is_parsed() {
-        // 小说正文里的 markdown 代码块：JSON 字符串自带 ```，旧的非贪婪
-        // 围栏匹配会在此截断，整条 write_text_file 调用被静默丢弃。
+        // 正文里的 markdown 代码块：JSON 字符串自带 ```，旧的非贪婪
+        // 围栏匹配会在此截断，整条调用被静默丢弃。
         let content = "# 第一章\n\n正文里有个代码块：\n\n```rust\nfn main() {}\n```\n\n完。";
         let call = json!({
-            "name": "write_text_file",
+            "name": "demo.write",
             "arguments": {"path": "~/a.md", "content": content}
         });
         let text = format!("好的，我来写。\n```tool\n{call}\n```\n写好了。");
         let parsed = parse(&text);
         assert_eq!(parsed.calls.len(), 1);
-        assert_eq!(parsed.calls[0].name, "write_text_file");
+        assert_eq!(parsed.calls[0].name, "demo.write");
         let args: Value = serde_json::from_str(&parsed.calls[0].arguments).unwrap();
         assert_eq!(args["content"], content);
         assert_eq!(args["path"], "~/a.md");

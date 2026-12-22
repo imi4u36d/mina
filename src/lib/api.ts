@@ -298,7 +298,7 @@ export const api = {
   stopMessage: (turnId: string) => call<boolean>("stop_message", { turnId }),
 
   // omp coding-agent sessions over ACP.
-  acpSend: (workspaceId: string, text: string, images?: string[]) =>
+  acpSend: (workspaceId: string | null, text: string, images?: string[]) =>
     call<SendReceipt>("acp_send", { workspaceId, text, images: images ?? [] }),
   acpCancel: (threadId: string) => call<void>("acp_cancel", { threadId }),
   acpStop: (threadId: string) => call<void>("acp_stop", { threadId }),

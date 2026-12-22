@@ -44,11 +44,6 @@ be stored and switched:
   any reply can also be read aloud or stopped.
 - Models can call tools to generate images, videos and speech. All generation routes through
   configured provider models, and results appear directly in the conversation.
-- Models can also call local tools to read and write text files on your machine, browse
-  directories and run bash commands (`read_text_file` / `write_text_file` /
-  `list_directory` / `run_shell_command`): novels, reports and other artifacts are saved
-  straight to files, covers are drawn with `generate_images` and can be copied into the work
-  folder; files and commands carry mechanical limits such as timeouts and output caps.
 
 ### Identity and voice
 
@@ -81,11 +76,13 @@ be stored and switched:
   independent of MINA's model provider settings.
 - Conversations can switch to the "code" engine: the sidebar top carries a Mina / code
   toggle and the two modes keep fully independent conversation lists — the code sidebar groups
-  omp threads by their project (new threads attach under the selected project) while Mina
-  threads stay project-free; omp runs as an ACP child process (`omp acp`) inside the selected
-  project, with replies, tool calls, and permission requests rendered in the conversation and
-  a stop control cancelling the turn. Both modes share the same composer (voice and identity
-  stay Mina-only); omp sessions are independent of MINA's model provider settings.
+  omp threads by their project (new threads attach under the selected project, project-less
+  ones under "No project") while Mina threads stay project-free; omp runs as an ACP child
+  process (`omp acp`) inside the selected project, or directly in the home directory when
+  none is bound — no project has to be chosen first — with replies, tool calls, and permission
+  requests rendered in the conversation and a stop control cancelling the turn. Both modes
+  share the same composer (voice and identity stay Mina-only); omp sessions are independent
+  of MINA's model provider settings.
 - When omp asks to perform a sensitive operation, a permission dialog appears in the
   conversation; the options come from omp (allow once, always allow, reject, ...).
 
