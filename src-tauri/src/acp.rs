@@ -1585,9 +1585,7 @@ fn apply_chat_out(out: ChatOut, ctx: &TaskContext) {
             );
             // An app kill mid-turn must not lose what omp already streamed:
             // the turn only persists at finalize, so checkpoint while it runs.
-            if let Some(message) = checkpoint {
-                ctx.emitter.persist_message(&ctx.thread_id, &message);
-            }
+            persist_checkpoint(ctx, checkpoint);
         }
         ChatOut::Tool {
             call_id,
@@ -1639,8 +1637,17 @@ fn apply_chat_out(out: ChatOut, ctx: &TaskContext) {
                         });
                     }
                 }
-                let checkpoint = active.checkpoint_due().then(|| active.checkpoint_message());
-                (active.turn_id.clone(), resolved_name, resolved_arguments, checkpoint)
+                // Tool state changes checkpoint unconditionally: in_progress
+                // and completed can land inside one throttle window, and the
+                // model may then stay silent while the tool runs — a gated
+                // write could lose the finished call or its result on a kill.
+                let checkpoint = Some(active.checkpoint_message());
+                (
+                    active.turn_id.clone(),
+                    resolved_name,
+                    resolved_arguments,
+                    checkpoint,
+                )
             };
             let mut payload = json!({
                 "threadId": ctx.thread_id,
@@ -1656,11 +1663,33 @@ fn apply_chat_out(out: ChatOut, ctx: &TaskContext) {
                 payload["result"] = json!(result.chars().take(4000).collect::<String>());
             }
             ctx.emitter.emit("chat://tool", payload);
-            if let Some(message) = checkpoint {
-                ctx.emitter.persist_message(&ctx.thread_id, &message);
-            }
+            persist_checkpoint(ctx, checkpoint);
         }
         ChatOut::Done { .. } | ChatOut::Ignore => {}
+    }
+}
+
+/// Writes an in-flight checkpoint, but only while the same turn is still the
+/// active one. `stop()`/`fail_active_turn`/`finish_turn` finalize on other
+/// tasks; a checkpoint computed before them must not land after and clobber
+/// the settled message with a stale `streaming` snapshot. Re-taking the lock
+/// for the check and the write keeps them in one critical section: those
+/// paths need the same lock to take the active turn and persist the final.
+fn persist_checkpoint(ctx: &TaskContext, checkpoint: Option<ChatMessage>) {
+    let Some(message) = checkpoint else {
+        return;
+    };
+    // Check and write share one critical section: the finalize paths need
+    // this same lock to take the active turn, so they cannot slip in between.
+    // The write is a short history flush; the lock orders turn-before-chat
+    // everywhere in the crate, so holding it across persist cannot deadlock.
+    let guard = ctx.turn.lock();
+    if guard
+        .as_ref()
+        .map(|active| active.turn_id == message.id)
+        .unwrap_or(false)
+    {
+        ctx.emitter.persist_message(&ctx.thread_id, &message);
     }
 }
 
@@ -2348,6 +2377,17 @@ done"#,
         let last = persisted.last().unwrap();
         assert!(!last.streaming);
         assert_eq!(last.content, "Hello");
+        // 工具状态变更不受节流：工具执行期间模型可能长时间没有 delta，
+        // 已完成的调用与结果必须在盘上。
+        let tool_checkpoint = persisted
+            .iter()
+            .rev()
+            .skip(1)
+            .find(|message| !message.tool_calls.is_empty() && !message.tool_results.is_empty())
+            .expect("tool checkpoint");
+        assert!(tool_checkpoint.streaming);
+        assert_eq!(tool_checkpoint.tool_calls[0].id, "call-1");
+        assert_eq!(tool_checkpoint.tool_results[0].content, "ok");
         drop(persisted);
         manager.stop("thread-prompt", emitter).unwrap();
         let _ = std::fs::remove_dir_all(&root);

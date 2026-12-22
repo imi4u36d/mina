@@ -1298,7 +1298,8 @@ impl<'a> TurnCheckpoint<'a> {
 
     /// Mid-stream checkpoint: throttled, carries this round's unfinished
     /// output (a tool call's arguments may be cut off mid-stream, which is
-    /// exactly what was on screen).
+    /// exactly what was on screen). The round text is not merged into the
+    /// accumulators yet, so it joins here — exactly once.
     #[allow(clippy::too_many_arguments)]
     fn stream(
         &mut self,
@@ -1309,42 +1310,37 @@ impl<'a> TurnCheckpoint<'a> {
         calls: &[ToolCall],
         round_calls: &[ToolCall],
         results: &[ToolResult],
-        round_results: &[ToolResult],
     ) {
         if !self.due() {
             return;
         }
-        self.persist(
-            content,
-            round_content,
-            reasoning,
-            round_reasoning,
+        self.write(
+            join_round(content, round_content),
+            join_round(reasoning, round_reasoning),
             calls,
             round_calls,
             results,
-            round_results,
+            &[],
         );
     }
 
     /// Checkpoint at a settled point (a tool result landed, a round ended):
     /// never throttled, so the last completed work always survives a kill.
-    #[allow(clippy::too_many_arguments)]
+    /// The round text is already merged into `content`/`reasoning` by the turn
+    /// accumulator, so this shape takes no round text — passing it here would
+    /// join the round twice and duplicate it on screen after a restart.
     fn sync(
         &mut self,
         content: &str,
-        round_content: &str,
         reasoning: &str,
-        round_reasoning: &str,
         calls: &[ToolCall],
         round_calls: &[ToolCall],
         results: &[ToolResult],
         round_results: &[ToolResult],
     ) {
-        self.persist(
-            content,
-            round_content,
-            reasoning,
-            round_reasoning,
+        self.write(
+            content.to_string(),
+            reasoning.to_string(),
             calls,
             round_calls,
             results,
@@ -1353,12 +1349,10 @@ impl<'a> TurnCheckpoint<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn persist(
+    fn write(
         &mut self,
-        content: &str,
-        round_content: &str,
-        reasoning: &str,
-        round_reasoning: &str,
+        content: String,
+        reasoning: String,
         calls: &[ToolCall],
         round_calls: &[ToolCall],
         results: &[ToolResult],
@@ -1368,13 +1362,9 @@ impl<'a> TurnCheckpoint<'a> {
         self.chat.update_streaming(
             self.thread_id,
             self.turn_id,
-            join_round(content, round_content),
-            join_round(reasoning, round_reasoning),
-            calls
-                .iter()
-                .chain(round_calls.iter())
-                .cloned()
-                .collect(),
+            content,
+            reasoning,
+            calls.iter().chain(round_calls.iter()).cloned().collect(),
             results
                 .iter()
                 .chain(round_results.iter())
@@ -1673,7 +1663,6 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
                             &all_calls,
                             &round_calls,
                             &all_results,
-                            &[],
                         );
                     }
                 },
@@ -1765,7 +1754,6 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
                         &all_calls,
                         &round_calls,
                         &all_results,
-                        &[],
                     );
                 }
             };
@@ -2012,7 +2000,7 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
                 round_calls.clear();
             }
             all_calls.extend(round_calls);
-            checkpoint.sync(&content, "", &reasoning, "", &all_calls, &[], &all_results, &[]);
+            checkpoint.sync(&content, &reasoning, &all_calls, &[], &all_results, &[]);
             break;
         }
 
@@ -2090,9 +2078,7 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
             });
             checkpoint.sync(
                 &content,
-                &round_content,
                 &reasoning,
-                &round_reasoning,
                 &all_calls,
                 &round_calls,
                 &all_results,
@@ -2148,7 +2134,7 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
         }
         all_results.extend(round_results);
         all_calls.extend(round_calls);
-        checkpoint.sync(&content, "", &reasoning, "", &all_calls, &[], &all_results, &[]);
+        checkpoint.sync(&content, &reasoning, &all_calls, &[], &all_results, &[]);
         if interrupted {
             break;
         }
@@ -2806,6 +2792,49 @@ mod tests {
         assert_eq!(first.id, second.id);
         assert_eq!(second.workspace_id.as_deref(), Some("/tmp/workspace"));
         assert_eq!(store.snapshot().threads.len(), 1);
+        let _ = std::fs::remove_dir_all(&paths.support);
+    }
+
+    #[test]
+    fn turn_checkpoint_tool_round_keeps_round_text_once() {
+        let paths = temp_paths();
+        let store = ChatStore::load(&paths);
+        let thread = store.new_thread(None, None);
+        let assistant = ChatMessage::assistant("mlx-serve".into());
+        let turn_id = assistant.id.clone();
+        store.append(&thread.id, ChatMessage::user("q".into(), None, Vec::new()));
+        store.append(&thread.id, assistant);
+        // run_turn 工具循环的形状：正文/思考已合并进累加器，本轮只补调用与结果。
+        let mut checkpoint = TurnCheckpoint::new(&store, &thread.id, &turn_id);
+        checkpoint.sync(
+            "第一轮\n\n本轮正文",
+            "本轮思考",
+            &[ToolCall {
+                id: "c1".into(),
+                name: "generate_images".into(),
+                arguments: "{}".into(),
+            }],
+            &[ToolCall {
+                id: "c2".into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+            }],
+            &[],
+            &[ToolResult {
+                call_id: "c2".into(),
+                content: "ok".into(),
+            }],
+        );
+        let stored = store.message(&thread.id, &turn_id).unwrap();
+        assert_eq!(stored.content, "第一轮\n\n本轮正文");
+        assert_eq!(stored.reasoning.as_deref(), Some("本轮思考"));
+        assert_eq!(stored.tool_calls.len(), 2);
+        assert_eq!(stored.tool_results.len(), 1);
+        // 流式中的检查点：本轮正文尚未合并，由 join_round 拼一次。
+        checkpoint.stream("第一轮", "本轮正文", "", "本轮思考", &[], &[], &[]);
+        let stored = store.message(&thread.id, &turn_id).unwrap();
+        assert_eq!(stored.content, "第一轮\n\n本轮正文");
+        assert_eq!(stored.reasoning.as_deref(), Some("本轮思考"));
         let _ = std::fs::remove_dir_all(&paths.support);
     }
 
