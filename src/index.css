@@ -728,8 +728,8 @@ textarea {
   animation: voice-bar 900ms ease-in-out infinite;
 }
 
-/* 运行态标签的扫光：和原生 ShimmerLabel 一样只染一行文字。 */
-.shimmer-label {
+/* 运行态整行的扫光：高光匀速扫过状态行的全部文字，而不只染标签。 */
+.shimmer-row {
   background: linear-gradient(
     90deg,
     var(--ink3) 38%,
@@ -818,7 +818,7 @@ textarea {
   .breathing-dot,
   .working-orbit,
   .voice-bar-live,
-  .shimmer-label,
+  .shimmer-row,
   .progress-drift,
   .overview-aura-live,
   .welcome-char {
@@ -836,7 +836,7 @@ textarea {
     transition: none !important;
   }
 
-  .shimmer-label {
+  .shimmer-row {
     background: none;
     color: var(--ink3);
   }

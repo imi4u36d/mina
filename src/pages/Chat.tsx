@@ -1429,9 +1429,11 @@ function WorkingRow({ startedAt }: { startedAt: number }) {
   return (
     <div className="flex h-[22px] items-center gap-2 text-ink3">
       <Spinner size={14} />
-      <span className="shimmer-label text-[12.5px] font-medium">{t("chat.working")}</span>
-      <span className="font-mono text-[10.5px]">
-        {duration(Math.max(0, (now - startedAt) / 1000))}
+      <span className="shimmer-row flex min-w-0 items-center gap-2 text-[12.5px]">
+        <span className="shrink-0 font-medium">{t("chat.working")}</span>
+        <span className="font-mono text-[10.5px]">
+          {duration(Math.max(0, (now - startedAt) / 1000))}
+        </span>
       </span>
     </div>
   );
@@ -1483,19 +1485,24 @@ function ReasoningRow({
           )}
         />
         {live && !open ? (
-          <span className="shimmer-label shrink-0 text-[12.5px] font-medium">{t("chat.thinkingNow")}</span>
-        ) : (
-          <span className="shrink-0 text-[12.5px] font-medium text-ink2">{t("chat.reasoningProcess")}</span>
-        )}
-        {!live && seconds ? (
-          <span className="num shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] text-ink3 dark:bg-white/[0.06]">
-            {seconds.toFixed(1)}s
+          <span className="shimmer-row flex min-w-0 flex-1 items-center gap-1.5 text-[12.5px]">
+            <span className="shrink-0 font-medium">{t("chat.thinkingNow")}</span>
+            {tail ? (
+              <span className="min-w-0 flex-1 truncate">{tail}</span>
+            ) : (
+              <span className="flex-1" />
+            )}
           </span>
-        ) : null}
-        {tail ? (
-          <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink3">{tail}</span>
         ) : (
-          <span className="flex-1" />
+          <>
+            <span className="shrink-0 text-[12.5px] font-medium text-ink2">{t("chat.reasoningProcess")}</span>
+            {!live && seconds ? (
+              <span className="num shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] text-ink3 dark:bg-white/[0.06]">
+                {seconds.toFixed(1)}s
+              </span>
+            ) : null}
+            <span className="flex-1" />
+          </>
         )}
       </button>
       <Collapsible open={open}>
@@ -1781,17 +1788,29 @@ function StreamingToolList({
         />
         <Icon name="tool" size={11.5} className="shrink-0 text-ink3" />
         {active ? (
-          <span className="shimmer-label shrink-0 text-[12.5px] font-medium">{t("chat.callingTool")}</span>
+          <span className="shimmer-row flex min-w-0 flex-1 items-center gap-1.5 text-[12.5px]">
+            <span className="shrink-0 font-medium">{t("chat.callingTool")}</span>
+            <span className="num shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] text-ink3 dark:bg-white/[0.06]">
+              {t("chat.itemCount", { count: tools.length })}
+            </span>
+            {tail ? (
+              <span className="min-w-0 flex-1 truncate">{tail}</span>
+            ) : (
+              <span className="flex-1" />
+            )}
+          </span>
         ) : (
-          <span className="shrink-0 text-[12.5px] font-medium text-ink2">{t("chat.toolCalls")}</span>
-        )}
-        <span className="num shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] text-ink3 dark:bg-white/[0.06]">
-          {t("chat.itemCount", { count: tools.length })}
-        </span>
-        {tail ? (
-          <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink3">{tail}</span>
-        ) : (
-          <span className="flex-1" />
+          <>
+            <span className="shrink-0 text-[12.5px] font-medium text-ink2">{t("chat.toolCalls")}</span>
+            <span className="num shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] text-ink3 dark:bg-white/[0.06]">
+              {t("chat.itemCount", { count: tools.length })}
+            </span>
+            {tail ? (
+              <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink3">{tail}</span>
+            ) : (
+              <span className="flex-1" />
+            )}
+          </>
         )}
       </button>
       <Collapsible open={open}>
