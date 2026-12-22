@@ -502,6 +502,73 @@ impl ChatStore {
         }
     }
 
+    /// Checkpoint an in-flight assistant message while its turn still runs.
+    /// A turn replaces its message only once at the end, so an app kill (or a
+    /// crash) mid-turn would otherwise leave the persisted stub empty and lose
+    /// every reasoning, tool call and partial answer streamed so far. Keeps
+    /// `streaming` set so `load` still marks the message interrupted on
+    /// restart; the turn's final `replace` overwrites all of this.
+    pub fn update_streaming(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+        content: String,
+        reasoning: String,
+        tool_calls: Vec<ToolCall>,
+        tool_results: Vec<ToolResult>,
+    ) {
+        let mut state = self.state.lock();
+        let mut changed = false;
+        if let Some(thread) = state
+            .threads
+            .iter_mut()
+            .find(|thread| thread.id == thread_id)
+        {
+            if let Some(index) = thread
+                .messages
+                .iter()
+                .position(|candidate| candidate.id == message_id)
+            {
+                let message = &mut thread.messages[index];
+                message.content = content.clone();
+                message.reasoning = if reasoning.is_empty() {
+                    None
+                } else {
+                    Some(reasoning.clone())
+                };
+                message.tool_calls = tool_calls.clone();
+                message.tool_results = tool_results.clone();
+                changed = true;
+            }
+        }
+        // Same mirror rule as `replace`: sync only when the message really
+        // sits in the open conversation, never into another thread's view.
+        if let Some(index) = state
+            .conversation
+            .iter()
+            .position(|candidate| candidate.id == message_id)
+        {
+            let message = &mut state.conversation[index];
+            message.content = content;
+            message.reasoning = if reasoning.is_empty() {
+                None
+            } else {
+                Some(reasoning)
+            };
+            message.tool_calls = tool_calls;
+            message.tool_results = tool_results;
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+        let threads = state.threads.clone();
+        let conversation = state.conversation.clone();
+        drop(state);
+        self.persist_threads(&threads);
+        self.persist_conversation(&conversation);
+    }
+
     pub fn delete_thread(&self, id: &str) {
         let mut state = self.state.lock();
         state.threads.retain(|thread| thread.id != id);
@@ -788,6 +855,23 @@ impl ChatStore {
             .find(|thread| thread.id == thread_id)
             .map(|thread| thread.messages.clone())
             .unwrap_or_default()
+    }
+
+    /// One message as stored, including mid-turn checkpoints, so a turn that
+    /// ends in an error can keep what had already streamed.
+    pub fn message(&self, thread_id: &str, message_id: &str) -> Option<ChatMessage> {
+        self.state
+            .lock()
+            .threads
+            .iter()
+            .find(|thread| thread.id == thread_id)
+            .and_then(|thread| {
+                thread
+                    .messages
+                    .iter()
+                    .find(|message| message.id == message_id)
+                    .cloned()
+            })
     }
 
     fn persist_threads(&self, threads: &[ChatThread]) {
@@ -1180,6 +1264,128 @@ fn apply_text_protocol(
     Some(raw)
 }
 
+/// Streaming checkpoint interval: every write rewrites the whole history, so
+/// mid-round checkpoints are throttled; settled points (tool results, round
+/// boundaries) always write.
+pub(crate) const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Writes the in-flight assistant message to storage while a turn runs. The
+/// turn only `replace`s the message once at the end; without checkpoints an
+/// app kill mid-turn loses everything streamed since the stub: restart would
+/// show a bare 「已停止」 bubble instead of the thinking and tool calls.
+struct TurnCheckpoint<'a> {
+    chat: &'a ChatStore,
+    thread_id: &'a str,
+    turn_id: &'a str,
+    last: Option<tokio::time::Instant>,
+}
+
+impl<'a> TurnCheckpoint<'a> {
+    fn new(chat: &'a ChatStore, thread_id: &'a str, turn_id: &'a str) -> Self {
+        Self {
+            chat,
+            thread_id,
+            turn_id,
+            last: None,
+        }
+    }
+
+    fn due(&self) -> bool {
+        self.last
+            .map(|at| at.elapsed() >= CHECKPOINT_INTERVAL)
+            .unwrap_or(true)
+    }
+
+    /// Mid-stream checkpoint: throttled, carries this round's unfinished
+    /// output (a tool call's arguments may be cut off mid-stream, which is
+    /// exactly what was on screen). The round text is not merged into the
+    /// accumulators yet, so it joins here — exactly once.
+    #[allow(clippy::too_many_arguments)]
+    fn stream(
+        &mut self,
+        content: &str,
+        round_content: &str,
+        reasoning: &str,
+        round_reasoning: &str,
+        calls: &[ToolCall],
+        round_calls: &[ToolCall],
+        results: &[ToolResult],
+    ) {
+        if !self.due() {
+            return;
+        }
+        self.write(
+            join_round(content, round_content),
+            join_round(reasoning, round_reasoning),
+            calls,
+            round_calls,
+            results,
+            &[],
+        );
+    }
+
+    /// Checkpoint at a settled point (a tool result landed, a round ended):
+    /// never throttled, so the last completed work always survives a kill.
+    /// The round text is already merged into `content`/`reasoning` by the turn
+    /// accumulator, so this shape takes no round text — passing it here would
+    /// join the round twice and duplicate it on screen after a restart.
+    fn sync(
+        &mut self,
+        content: &str,
+        reasoning: &str,
+        calls: &[ToolCall],
+        round_calls: &[ToolCall],
+        results: &[ToolResult],
+        round_results: &[ToolResult],
+    ) {
+        self.write(
+            content.to_string(),
+            reasoning.to_string(),
+            calls,
+            round_calls,
+            results,
+            round_results,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write(
+        &mut self,
+        content: String,
+        reasoning: String,
+        calls: &[ToolCall],
+        round_calls: &[ToolCall],
+        results: &[ToolResult],
+        round_results: &[ToolResult],
+    ) {
+        self.last = Some(tokio::time::Instant::now());
+        self.chat.update_streaming(
+            self.thread_id,
+            self.turn_id,
+            content,
+            reasoning,
+            calls.iter().chain(round_calls.iter()).cloned().collect(),
+            results
+                .iter()
+                .chain(round_results.iter())
+                .cloned()
+                .collect(),
+        );
+    }
+}
+
+/// Joins accumulated rounds the same way the turn accumulator does: a blank
+/// line between the previous answer and this round's text.
+fn join_round(base: &str, round: &str) -> String {
+    if round.is_empty() {
+        return base.to_string();
+    }
+    if base.is_empty() {
+        return round.to_string();
+    }
+    format!("{base}\n\n{round}")
+}
+
 pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, String> {
     let state = request.state;
     let messages = state.chat.thread_messages(request.thread_id);
@@ -1289,6 +1495,7 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
     let mut finish_reason = None;
     let mut interrupted = false;
     let mut rounds = 0;
+    let mut checkpoint = TurnCheckpoint::new(&state.chat, request.thread_id, request.turn_id);
     let mut generated_images: Vec<String> = Vec::new();
     let mut generated_note: Option<String> = None;
     let mut generated_image_seed: Option<u64> = None;
@@ -1448,6 +1655,15 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
                                 },
                             }),
                         );
+                        checkpoint.stream(
+                            &content,
+                            &round_content,
+                            &reasoning,
+                            &round_reasoning,
+                            &all_calls,
+                            &round_calls,
+                            &all_results,
+                        );
                     }
                 },
             )
@@ -1530,6 +1746,15 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
                     );
                     pending_tools = false;
                     last_emit = Some(tokio::time::Instant::now());
+                    checkpoint.stream(
+                        &content,
+                        &round_content,
+                        &reasoning,
+                        &round_reasoning,
+                        &all_calls,
+                        &round_calls,
+                        &all_results,
+                    );
                 }
             };
         }
@@ -1775,6 +2000,7 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
                 round_calls.clear();
             }
             all_calls.extend(round_calls);
+            checkpoint.sync(&content, &reasoning, &all_calls, &[], &all_results, &[]);
             break;
         }
 
@@ -1850,6 +2076,14 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
                 call_id: call.id.clone(),
                 content: result,
             });
+            checkpoint.sync(
+                &content,
+                &reasoning,
+                &all_calls,
+                &round_calls,
+                &all_results,
+                &round_results,
+            );
             if request.cancel.is_cancelled() {
                 interrupted = true;
                 break;
@@ -1900,6 +2134,7 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
         }
         all_results.extend(round_results);
         all_calls.extend(round_calls);
+        checkpoint.sync(&content, &reasoning, &all_calls, &[], &all_results, &[]);
         if interrupted {
             break;
         }
@@ -2557,6 +2792,92 @@ mod tests {
         assert_eq!(first.id, second.id);
         assert_eq!(second.workspace_id.as_deref(), Some("/tmp/workspace"));
         assert_eq!(store.snapshot().threads.len(), 1);
+        let _ = std::fs::remove_dir_all(&paths.support);
+    }
+
+    #[test]
+    fn turn_checkpoint_tool_round_keeps_round_text_once() {
+        let paths = temp_paths();
+        let store = ChatStore::load(&paths);
+        let thread = store.new_thread(None, None);
+        let assistant = ChatMessage::assistant("mlx-serve".into());
+        let turn_id = assistant.id.clone();
+        store.append(&thread.id, ChatMessage::user("q".into(), None, Vec::new()));
+        store.append(&thread.id, assistant);
+        // run_turn 工具循环的形状：正文/思考已合并进累加器，本轮只补调用与结果。
+        let mut checkpoint = TurnCheckpoint::new(&store, &thread.id, &turn_id);
+        checkpoint.sync(
+            "第一轮\n\n本轮正文",
+            "本轮思考",
+            &[ToolCall {
+                id: "c1".into(),
+                name: "generate_images".into(),
+                arguments: "{}".into(),
+            }],
+            &[ToolCall {
+                id: "c2".into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+            }],
+            &[],
+            &[ToolResult {
+                call_id: "c2".into(),
+                content: "ok".into(),
+            }],
+        );
+        let stored = store.message(&thread.id, &turn_id).unwrap();
+        assert_eq!(stored.content, "第一轮\n\n本轮正文");
+        assert_eq!(stored.reasoning.as_deref(), Some("本轮思考"));
+        assert_eq!(stored.tool_calls.len(), 2);
+        assert_eq!(stored.tool_results.len(), 1);
+        // 流式中的检查点：本轮正文尚未合并，由 join_round 拼一次。
+        checkpoint.stream("第一轮", "本轮正文", "", "本轮思考", &[], &[], &[]);
+        let stored = store.message(&thread.id, &turn_id).unwrap();
+        assert_eq!(stored.content, "第一轮\n\n本轮正文");
+        assert_eq!(stored.reasoning.as_deref(), Some("本轮思考"));
+        let _ = std::fs::remove_dir_all(&paths.support);
+    }
+
+    #[test]
+    fn update_streaming_checkpoint_survives_a_restart() {
+        let paths = temp_paths();
+        let store = ChatStore::load(&paths);
+        let thread = store.new_thread(None, None);
+        let user = ChatMessage::user("核对一下表".into(), None, Vec::new());
+        let assistant = ChatMessage::assistant("mlx-serve".into());
+        let turn_id = assistant.id.clone();
+        store.append(&thread.id, user);
+        store.append(&thread.id, assistant);
+        // 回合进行中的检查点：思考、半截正文、已解析的工具调用。
+        store.update_streaming(
+            &thread.id,
+            &turn_id,
+            "部分回答".into(),
+            "思考中".into(),
+            vec![ToolCall {
+                id: "call-1".into(),
+                name: "generate_images".into(),
+                arguments: "{\"prompt\":".into(),
+            }],
+            Vec::new(),
+        );
+        // App 重启：检查点内容仍在，streaming 被 load 标成 interrupted。
+        let reopened = ChatStore::load(&paths);
+        let stored = reopened
+            .thread_messages(&thread.id)
+            .into_iter()
+            .find(|message| message.id == turn_id)
+            .expect("checkpointed message");
+        assert_eq!(stored.content, "部分回答");
+        assert_eq!(stored.reasoning.as_deref(), Some("思考中"));
+        assert_eq!(stored.tool_calls.len(), 1);
+        assert_eq!(stored.tool_calls[0].arguments, "{\"prompt\":");
+        assert!(stored.tool_results.is_empty());
+        assert!(!stored.streaming);
+        assert!(stored.interrupted);
+        // 检查点不能把空壳之外的消息一起动掉。
+        let messages = reopened.thread_messages(&thread.id);
+        assert_eq!(messages[0].content, "核对一下表");
         let _ = std::fs::remove_dir_all(&paths.support);
     }
 
