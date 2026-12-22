@@ -401,6 +401,20 @@ export function ChatPage() {
     }
   };
 
+  // composer 项目选择器作用于当前 omp 会话：切换项目即把会话移到该项目
+  // （空草稿同样适用），发送目录、归属提示与选择器始终一致。
+  const handleSelectWorkspace = async (path: string | null) => {
+    try {
+      if (activeThread) {
+        applyChat(await api.moveChat(activeThread.id, path));
+      } else {
+        await startNewChat(path, "omp");
+      }
+    } catch (error) {
+      toast("error", errorMessage(error));
+    }
+  };
+
   const doSend = async (text: string, attachments: string[]) => {
     if (sendingRef.current) return;
     sendingRef.current = true;
@@ -656,9 +670,11 @@ export function ChatPage() {
   }, [isEmpty, activeThreadId]);
 
   if (!settings) return null;
-  const workspaceName = activeThread?.workspaceId
-    ? workspaces.find((workspace) => workspace.path === activeThread.workspaceId)?.name ?? null
+  const activeWorkspace = activeThread?.workspaceId
+    ? workspaces.find((workspace) => workspace.path === activeThread.workspaceId) ?? null
     : null;
+  const workspaceName = activeWorkspace?.name ?? null;
+  const workspacePath = activeWorkspace?.path ?? null;
   // 标题只在首轮对话结束后由模型生成；会话开始前页头留空。
   const threadTitle = activeThread?.title?.trim() || "";
 
@@ -702,7 +718,7 @@ export function ChatPage() {
           <button
             type="button"
             // Mina 会话与项目无关：新建显式不带工作区。code 模式新建目标 =
-            // composer 项目选择器的值，不再隐式跟随当前会话。
+            // 当前 omp 会话的项目（composer 选择器所显示的值）。
             onClick={() => void startNewChat(isOmp ? activeWorkspaceId : null)}
             title={t("chat.newChatTooltip")}
             aria-label={t("chat.newChatAction")}
@@ -831,6 +847,8 @@ export function ChatPage() {
               permissionMode={activeThread?.permissionMode ?? "ask"}
               onPermissionModeChange={(mode) => void handleSetPermissionMode(mode)}
               workspaceName={workspaceName}
+              workspacePath={workspacePath}
+              onSelectWorkspace={(path) => void handleSelectWorkspace(path)}
               onChooseWorkspace={() => void handleChooseWorkspace()}
               onPaste={pasteImages}
               dropActive={dropActive}
@@ -1984,6 +2002,8 @@ function Composer({
   permissionMode,
   onPermissionModeChange,
   workspaceName,
+  workspacePath,
+  onSelectWorkspace,
   onChooseWorkspace,
   onPaste,
   dropActive,
@@ -2036,6 +2056,9 @@ function Composer({
   permissionMode: "ask" | "full";
   onPermissionModeChange: (mode: "ask" | "full") => void;
   workspaceName: string | null;
+  /// 当前 omp 会话的项目路径（选择器选中项）；null = 无项目。
+  workspacePath: string | null;
+  onSelectWorkspace: (path: string | null) => void;
   onChooseWorkspace: () => void;
   onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   dropActive: boolean;
@@ -2103,13 +2126,9 @@ function Composer({
   const permissionRef = useClickOutside<HTMLDivElement>(closePermission);
   const omp = agent === "omp";
   const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
-  const activeWorkspaceId = useApp((state) => state.activeWorkspaceId);
-  const setActiveWorkspaceId = useApp((state) => state.setActiveWorkspaceId);
   const [projectOpen, setProjectOpen] = useState(false);
   const closeProject = useCallback(() => setProjectOpen(false), []);
   const projectRef = useClickOutside<HTMLDivElement>(closeProject);
-  const targetWorkspace =
-    workspaces.find((workspace) => workspace.path === activeWorkspaceId) ?? null;
   const canSend = omp
     ? (value.trim().length > 0 || images.length > 0) && !sending &&
       Boolean(workspaceName)
@@ -2539,14 +2558,14 @@ function Composer({
                 title={t("chat.projectTarget")}
                 className={cx(
                   "inline-flex h-[30px] max-w-[140px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors duration-150 tactile",
-                  targetWorkspace
+                  workspacePath
                     ? "bg-accent-soft text-accent"
                     : "text-ink3 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
                 )}
               >
                 <Icon name="folder" size={12.5} className="shrink-0" />
                 <span className="truncate">
-                  {targetWorkspace?.name ?? t("chat.noProject")}
+                  {workspaceName ?? t("chat.noProject")}
                 </span>
                 <Icon
                   name="chevronDown"
@@ -2564,13 +2583,13 @@ function Composer({
               >
                 <div className="max-h-[260px] space-y-0.5 overflow-y-auto">
                   {workspaces.map((workspace) => {
-                    const selected = workspace.path === activeWorkspaceId;
+                    const selected = workspace.path === workspacePath;
                     return (
                       <button
                         key={workspace.path}
                         type="button"
                         onClick={() => {
-                          setActiveWorkspaceId(workspace.path);
+                          onSelectWorkspace(workspace.path);
                           setProjectOpen(false);
                         }}
                         className={cx(
@@ -2595,12 +2614,12 @@ function Composer({
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveWorkspaceId(null);
+                      onSelectWorkspace(null);
                       setProjectOpen(false);
                     }}
                     className={cx(
                       "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] transition-colors",
-                      activeWorkspaceId === null
+                      workspacePath === null
                         ? "bg-accent-soft/75 font-medium text-ink"
                         : "text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
                     )}
@@ -2610,11 +2629,11 @@ function Composer({
                       size={13}
                       className={cx(
                         "shrink-0",
-                        activeWorkspaceId === null ? "text-accent" : "text-ink3",
+                        workspacePath === null ? "text-accent" : "text-ink3",
                       )}
                     />
                     <span className="min-w-0 flex-1 truncate">{t("chat.noProject")}</span>
-                    {activeWorkspaceId === null ? (
+                    {workspacePath === null ? (
                       <Icon name="check" size={13} className="shrink-0 text-accent" />
                     ) : null}
                   </button>

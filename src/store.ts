@@ -208,7 +208,6 @@ interface AppStore {
   selectModel: (model: string) => void;
   switchModel: (engineId: string, model: string) => Promise<void>;
   setFullscreenMode: (mode: FullscreenMode) => void;
-  setActiveWorkspaceId: (id: string | null) => void;
   updateSettings: (patch: Partial<Settings>) => Promise<void>;
   send: (
     text: string,
@@ -742,6 +741,20 @@ function resolveWorkspaceForChat(
     return validWorkspaceId(workspaces, active.workspaceId);
   }
   return validWorkspaceId(workspaces, fallback);
+}
+
+/// 项目选择（composer 选择器 / 新建目标）：活跃 omp 会话的项目优先；
+/// 没有活跃 omp 会话（或当前是 Mina 会话）时保留现有选择。
+function selectedWorkspaceForChat(
+  chat: ChatSnapshot,
+  workspaces: Workspace[],
+  current: string | null,
+): string | null {
+  const active = chat.threads.find((thread) => thread.id === chat.activeThreadId);
+  if (active && active.agent === "omp") {
+    return validWorkspaceId(workspaces, active.workspaceId);
+  }
+  return validWorkspaceId(workspaces, current);
 }
 
 export const useApp = create<AppStore>((set, get) => ({
@@ -1334,7 +1347,11 @@ export const useApp = create<AppStore>((set, get) => ({
         snapshot,
         selectedEngine: engine?.id ?? null,
         selectedModel: model,
-        activeWorkspaceId: validWorkspaceId(snapshot.workspaces, activeWorkspaceId),
+        activeWorkspaceId: selectedWorkspaceForChat(
+          snapshot.chat,
+          snapshot.workspaces,
+          activeWorkspaceId,
+        ),
       });
       discoverEmptyProviderModels(snapshot);
     } catch (error) {
@@ -1466,15 +1483,6 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   setFullscreenMode: (fullscreenMode) => set({ fullscreenMode }),
-
-  setActiveWorkspaceId: (id) => {
-    const { snapshot } = get();
-    if (!snapshot) {
-      set({ activeWorkspaceId: id });
-      return;
-    }
-    set({ activeWorkspaceId: validWorkspaceId(snapshot.workspaces, id) });
-  },
 
   updateSettings: async (patch) => {
     const { snapshot } = get();
@@ -1878,11 +1886,18 @@ export const useApp = create<AppStore>((set, get) => ({
     set({ settingsSection, page: "settings" }),
 
   applyChat: (chat) => {
-    const { snapshot } = get();
+    const { snapshot, activeWorkspaceId } = get();
     if (!snapshot) return;
-    // 项目选择是用户态（侧边栏组头 / composer 选择器 / 行内「+」）；对话切换
-    // 与快照回写都不再移动它，避免视图把选择弹回。
-    set({ snapshot: { ...snapshot, chat } });
+    // 项目选择 = 活跃 omp 会话的项目：composer 选择器显示的就是它，新建会话
+    // 也用它。打开/新建/移动会话后同步，界面不再出现「显示 A、发往 B」。
+    set({
+      snapshot: { ...snapshot, chat },
+      activeWorkspaceId: selectedWorkspaceForChat(
+        chat,
+        snapshot.workspaces,
+        activeWorkspaceId,
+      ),
+    });
   },
 
   startNewChat: async (workspaceId, agent) => {
@@ -1899,12 +1914,8 @@ export const useApp = create<AppStore>((set, get) => ({
           : workspaceId;
     try {
       const chat = await api.newChat(resolvedWorkspaceId, resolvedAgent);
+      // applyChat 把项目选择同步到新 omp 会话的项目（含显式「无项目」）。
       get().applyChat(chat);
-      // omp 会话创建后同步目标项目（行内「+」、composer 选择器）；Mina 会话
-      // 与项目无关，显式 null 与 mina 草稿不移动选择态。
-      if (resolvedAgent === "omp" && workspaceId !== null) {
-        set({ activeWorkspaceId: resolvedWorkspaceId });
-      }
       set({ page: "chat" });
       requestAnimationFrame(() =>
         window.dispatchEvent(new Event("mina:focus-composer")),

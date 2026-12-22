@@ -24,7 +24,7 @@ export default {
   removeProjectThreads: "{{count}} conversations under it will be deleted as well; this cannot be undone.",
   moveToProject: "Move to project",
   noProject: "No project",
-  projectTarget: "Project for new chats",
+  projectTarget: "Project",
   modelPickerHint: "The selected model is used directly through its configured model provider; both local mimi and cloud services can be configured there.",
   confirmSwitch: "Confirm switch",
   cancel: "Cancel",

@@ -524,17 +524,20 @@ export function ChatSidebar({
                 (query
                   ? projectGroups.filter((group) => group.threads.length > 0)
                   : projectGroups
-                ).map((group) => {
+                ).map((group, groupIndex) => {
                   const path = group.path;
                   const collapsed = collapsedGroups.has(group.key);
+                  const listId = `pj-group-${groupIndex}`;
                   return (
                     <div key={group.key} className="mb-2">
                       {/* 项目行与会话行同物种：纯文本 + 小文件夹图标，无选中样式；
-                          新会话的目标项目由 composer 选择器展示。 */}
+                          当前 omp 会话的项目由 composer 选择器显示与切换。 */}
                       <div className="group/pj relative flex h-[34px] items-center gap-1 rounded-[8px] pl-2.5 pr-1">
                         <button
                           type="button"
                           onClick={() => toggleGroup(group.key)}
+                          aria-expanded={!collapsed}
+                          aria-controls={collapsed ? undefined : listId}
                           title={path ?? undefined}
                           className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
@@ -549,7 +552,7 @@ export function ChatSidebar({
                           aria-expanded={!collapsed}
                           aria-label={group.label}
                           className={cx(
-                            "flex h-[26px] w-[28px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100",
+                            "flex h-[26px] w-[28px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100",
                             collapsed && "text-ink2",
                           )}
                         >
@@ -570,7 +573,7 @@ export function ChatSidebar({
                             onClick={(event) =>
                               openMenuAt(event, { kind: "project", id: path }, false)
                             }
-                            className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100"
+                            className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100"
                           >
                             <Icon name="more" size={13} />
                           </button>
@@ -580,34 +583,38 @@ export function ChatSidebar({
                           onClick={() => void useApp.getState().startNewChat(path, "omp")}
                           title={t("chat.newChatAction")}
                           aria-label={t("chat.newChatAction")}
-                          className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100"
+                          className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100"
                         >
                           <Icon name="plus" size={13} strokeWidth={1.8} />
                         </button>
                       </div>
-                      {collapsed ? null : group.threads.length === 0 ? (
-                        <div className="px-6 py-1 text-[11px] text-ink3/70">
-                          {t("chat.noChatsYet")}
-                        </div>
-                      ) : (
-                        <div className="mt-1 space-y-1 pl-2.5">
-                        {group.threads.map((thread) => (
-                            <ThreadRow
-                              key={thread.id}
-                              thread={thread}
-                              active={activeThreadId === thread.id}
-                              streaming={streamingThreadIds.has(thread.id)}
-                              menuOpen={menu?.kind === "thread" && menu.id === thread.id}
-                              onOpen={() => void openThread(thread)}
-                              onMenu={(event, fromContextMenu) =>
-                                openMenuAt(
-                                  event,
-                                  { kind: "thread", id: thread.id },
-                                  fromContextMenu,
-                                )
-                              }
-                            />
-                          ))}
+                      {collapsed ? null : (
+                        <div id={listId}>
+                          {group.threads.length === 0 ? (
+                            <div className="px-6 py-1 text-[11px] text-ink3/70">
+                              {t("chat.noChatsYet")}
+                            </div>
+                          ) : (
+                            <div className="mt-1 space-y-1 pl-2.5">
+                              {group.threads.map((thread) => (
+                                <ThreadRow
+                                  key={thread.id}
+                                  thread={thread}
+                                  active={activeThreadId === thread.id}
+                                  streaming={streamingThreadIds.has(thread.id)}
+                                  menuOpen={menu?.kind === "thread" && menu.id === thread.id}
+                                  onOpen={() => void openThread(thread)}
+                                  onMenu={(event, fromContextMenu) =>
+                                    openMenuAt(
+                                      event,
+                                      { kind: "thread", id: thread.id },
+                                      fromContextMenu,
+                                    )
+                                  }
+                                />
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
