@@ -127,19 +127,36 @@ pub fn rgb_png_data_url(rgb: &[u8], width: u32, height: u32) -> Option<String> {
     Some(format!("data:image/png;base64,{encoded}"))
 }
 
-/// 逐个视觉候选试请求：解析失败或请求失败（key 无效、模型不支持图像）
-/// 都换下一个候选，全失败才报错。
-async fn classify(state: &Arc<AppState>, data_urls: &[String]) -> Result<bool, String> {
-    let candidates = state.providers.media_models("vision");
+/// 逐个候选试请求：优先用当前对话模型（对话模型都支持视觉），再回退到配置里带
+/// vision 能力的模型。解析失败或请求失败（key 无效、模型不支持图像）都换下一个
+/// 候选，全失败才报错。
+async fn classify(
+    state: &Arc<AppState>,
+    data_urls: &[String],
+    chat_engine: &str,
+    chat_model: &str,
+) -> Result<bool, String> {
+    // 候选顺序：当前对话模型优先，其次才是专门的视觉模型；对话模型为空时
+    // （例如视频审核拿不到对话上下文）退回原来的视觉模型候选。
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    let engine = chat_engine.trim();
+    let model = chat_model.trim();
+    if !engine.is_empty() && !model.is_empty() {
+        candidates.push((engine.to_string(), model.to_string()));
+    }
+    candidates.extend(
+        state
+            .providers
+            .media_models("vision")
+            .into_iter()
+            .map(|row| (row.provider_id, row.model_id)),
+    );
     if candidates.is_empty() {
         return Err("未配置具备视觉能力的模型".to_string());
     }
     let mut last_error = String::new();
-    for row in candidates {
-        let resolved = match state
-            .providers
-            .resolve_chat(&row.provider_id, &row.model_id)
-        {
+    for (provider_id, model_id) in candidates {
+        let resolved = match state.providers.resolve_chat(&provider_id, &model_id) {
             Ok(resolved) => resolved,
             Err(error) => {
                 last_error = error;
@@ -175,10 +192,14 @@ async fn classify(state: &Arc<AppState>, data_urls: &[String]) -> Result<bool, S
 fn spawn_classify(
     state: &Arc<AppState>,
     path: &str,
+    chat_engine: &str,
+    chat_model: &str,
     build_urls: impl FnOnce() -> Vec<String> + Send + 'static,
 ) {
     let task = state.clone();
     let path = path.to_string();
+    let chat_engine = chat_engine.to_string();
+    let chat_model = chat_model.to_string();
     tauri::async_runtime::spawn(async move {
         let urls = tauri::async_runtime::spawn_blocking(build_urls)
             .await
@@ -193,7 +214,7 @@ fn spawn_classify(
             );
             return;
         }
-        match classify(&task, &urls).await {
+        match classify(&task, &urls, &chat_engine, &chat_model).await {
             Ok(true) => {
                 if task.adult.mark(std::slice::from_ref(&path)) {
                     task.emit("adult://flags", task.adult.flags());
@@ -208,10 +229,15 @@ fn spawn_classify(
     });
 }
 
-/// 图片产物：读盘转 data URL 放后台任务里做，命中才打标。
-pub fn spawn_classify_image(state: &Arc<AppState>, path: &str) {
+/// 图片产物：读盘转 data URL 放后台任务里做，命中才打标。审核优先用当前对话模型。
+pub fn spawn_classify_image(
+    state: &Arc<AppState>,
+    path: &str,
+    chat_engine: &str,
+    chat_model: &str,
+) {
     let target = path.to_string();
-    spawn_classify(state, path, move || {
+    spawn_classify(state, path, chat_engine, chat_model, move || {
         data_url_for_path(&target).into_iter().collect()
     });
 }
@@ -224,7 +250,8 @@ pub fn spawn_classify_video(
     width: u32,
     height: u32,
 ) {
-    spawn_classify(state, path, move || {
+    // 视频审核拿不到对话模型上下文，沿用视觉模型候选。
+    spawn_classify(state, path, "", "", move || {
         samples
             .iter()
             .filter_map(|rgb| rgb_png_data_url(rgb, width, height))
@@ -236,7 +263,8 @@ pub fn spawn_classify_video(
 /// 抽帧编码后后台检查，命中才打标。
 pub fn spawn_classify_video_file(state: &Arc<AppState>, path: &str) {
     let target = path.to_string();
-    spawn_classify(state, path, move || extract_frame_data_urls(&target, 3));
+    // 视频审核拿不到对话模型上下文，沿用视觉模型候选。
+    spawn_classify(state, path, "", "", move || extract_frame_data_urls(&target, 3));
 }
 
 /// 调 video-mux 的 extract 模式抽帧成 PNG，再转 data URL；临时目录用完即删。
