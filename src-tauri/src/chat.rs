@@ -697,16 +697,38 @@ impl ChatStore {
         self.persist_threads(&threads);
     }
 
-    pub fn clear_workspace(&self, workspace_id: &str) {
+    /// Delete every thread bound to one workspace and return the removed IDs,
+    /// so the caller can stop the omp sessions that lose their owner. Mirrors
+    /// [`Self::delete_thread`]: history, the open conversation and the active
+    /// pointer all stay consistent on disk.
+    pub fn delete_workspace_threads(&self, workspace_id: &str) -> Vec<String> {
         let mut state = self.state.lock();
-        for thread in state.threads.iter_mut() {
-            if thread.workspace_id.as_deref() == Some(workspace_id) {
-                thread.workspace_id = None;
-            }
+        let removed: Vec<String> = state
+            .threads
+            .iter()
+            .filter(|thread| thread.workspace_id.as_deref() == Some(workspace_id))
+            .map(|thread| thread.id.clone())
+            .collect();
+        if removed.is_empty() {
+            return removed;
+        }
+        state
+            .threads
+            .retain(|thread| thread.workspace_id.as_deref() != Some(workspace_id));
+        if removed
+            .iter()
+            .any(|id| state.active_thread.as_deref() == Some(id.as_str()))
+        {
+            state.active_thread = None;
+            state.conversation.clear();
         }
         let threads = state.threads.clone();
+        let conversation = state.conversation.clone();
         drop(state);
         self.persist_threads(&threads);
+        self.persist_conversation(&conversation);
+        self.persist_active();
+        removed
     }
 
     pub fn clear_conversation(&self) {
@@ -2645,6 +2667,29 @@ mod tests {
         assert_eq!(clean_title(""), "");
         let long = "长".repeat(30);
         assert_eq!(clean_title(&long), format!("{}…", "长".repeat(24)));
+    }
+
+    #[test]
+    fn delete_workspace_threads_removes_bound_rows_and_clears_active() {
+        let paths = temp_paths();
+        let store = ChatStore::load(&paths);
+        let bound = store.new_thread(Some("/tmp/project-a".to_string()), None);
+        // 空白草稿会被下一次新建复用：先给绑定会话写入首条消息再建无线程。
+        store.append(&bound.id, ChatMessage::assistant("mlx-serve".into()));
+        let unbound = store.new_thread(None, None);
+        store.append(&unbound.id, ChatMessage::assistant("mlx-serve".into()));
+        store.open_thread(&bound.id);
+        let removed = store.delete_workspace_threads("/tmp/project-a");
+        assert_eq!(removed, vec![bound.id.clone()]);
+        let threads: Vec<ChatThread> =
+            serde_json::from_str(&std::fs::read_to_string(paths.history_file()).unwrap()).unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].id, unbound.id);
+        let active: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(paths.support.join("chat-active.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(active["threadId"].is_null());
     }
 
     #[test]
