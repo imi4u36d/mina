@@ -2019,6 +2019,8 @@ pub async fn run_turn(request: StreamRequest<'_>) -> Result<StreamOutcome, Strin
                 state,
                 request.thread_id,
                 request.turn_id,
+                request.engine,
+                request.model,
                 &turn_images,
                 image_allowance,
                 speech_allowance,
@@ -2214,6 +2216,8 @@ async fn execute_call(
     state: &Arc<crate::state::AppState>,
     thread_id: &str,
     turn_id: &str,
+    chat_engine: &str,
+    chat_model: &str,
     turn_images: &[String],
     image_allowance: usize,
     speech_allowance: usize,
@@ -2232,6 +2236,8 @@ async fn execute_call(
             image_allowance,
             thread_id,
             turn_id,
+            chat_engine,
+            chat_model,
             cancel,
         )
         .await

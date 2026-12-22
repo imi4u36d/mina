@@ -324,6 +324,8 @@ pub async fn run_tool(
     allowance: usize,
     thread_id: &str,
     turn_id: &str,
+    chat_engine: &str,
+    chat_model: &str,
     cancel: &CancellationToken,
 ) -> Result<GeneratedImage, String> {
     let prompts = parse_prompts(args);
@@ -538,8 +540,9 @@ pub async fn run_tool(
         return Err(failure.unwrap_or_else(|| "没有画出图片".into()));
     }
     // 生成后交给视觉模型检查内容：命中的产物打标，资源目录据此显示徽标并打码。
+    // 审核优先用当前对话模型（对话模型都支持视觉），而不是固定的视觉模型。
     for path in &paths {
-        crate::adult::spawn_classify_image(state, path);
+        crate::adult::spawn_classify_image(state, path, chat_engine, chat_model);
     }
 
     let save_as_self_ref = args.get("saveAsSelfReference").and_then(Value::as_bool);

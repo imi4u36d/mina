@@ -2149,7 +2149,7 @@ fn set_default_target(defaults: &mut ProviderDefaults, role: &str, target: Optio
     }
 }
 
-fn normalized_provider_ref(raw: &str) -> String {
+pub(crate) fn normalized_provider_ref(raw: &str) -> String {
     raw.trim()
         .strip_prefix("provider:")
         .unwrap_or(raw.trim())
