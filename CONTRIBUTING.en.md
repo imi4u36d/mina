@@ -95,8 +95,9 @@ opens the Tauri window with frontend hot reload and incremental Rust builds.
   `Result`; do not `unwrap()` runtime input on a request path. Redact before logging user-visible
   failures.
 - **TypeScript / React**: strict `tsc`; components read the snapshot and subscribe only to the
-  fields they need. Reuse design tokens in `src/index.css` and components in `components/ui.tsx`;
-  do not introduce a second palette, radius scale or motion curve.
+  fields they need. All visual primitives come from `midou-ui` components and semantic tokens
+  (`src/index.css` is only the Tailwind entry and token bridge); do not write private components
+  or private styles, and do not introduce a second palette, radius scale or motion curve.
 - **Comments: design notes are written in Chinese; interface docs for outside contributors are
   written in English.** Do not mix within a file. Comments explain "why", not "what".
 - Add new settings under the existing seven sections; keep the page count minimal and focused on

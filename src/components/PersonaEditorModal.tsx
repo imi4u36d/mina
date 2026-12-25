@@ -4,20 +4,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { api, errorMessage } from "../lib/api";
-import type {
-  Persona,
-  PersonaDraft,
-  PersonaIconName,
-  SelfIdentity,
-  Settings,
-} from "../lib/types";
-import { useApp } from "../store";
-import { Icon, type IconName } from "./Icon";
-import { emptySelfIdentity, IdentityEditorSection } from "./IdentityEditorSection";
 import {
   Button,
+  Callout,
+  Card,
   Field,
+  ICON_NAMES,
+  Icon,
   Input,
   Modal,
   Segmented,
@@ -25,31 +18,45 @@ import {
   Switch,
   Textarea,
   cx,
-} from "./ui";
+  type IconName,
+} from "midou-ui";
 
-export const PERSONA_ICONS: Array<{ id: PersonaIconName; labelKey: string }> = [
+import { api, errorMessage } from "../lib/api";
+import type {
+  Persona,
+  PersonaDraft,
+  SelfIdentity,
+  Settings,
+} from "../lib/types";
+import { useApp } from "../store";
+import { emptySelfIdentity, IdentityEditorSection } from "./IdentityEditorSection";
+
+/// 身份图标选项：全部为 midou-ui 合法 IconName；旧持久化值 "persona" 不再提供，
+/// 由 resolvePersonaIcon 在读取时映射到 "sparkles"。
+const PERSONA_ICON_OPTIONS: Array<{ id: IconName; labelKey: string }> = [
+  { id: "sparkles", labelKey: "profiles.iconPersona" },
   { id: "chat", labelKey: "profiles.iconChat" },
   { id: "heart", labelKey: "profiles.iconCompanion" },
   { id: "bolt", labelKey: "profiles.iconBanter" },
   { id: "terminal", labelKey: "profiles.iconDev" },
   { id: "book", labelKey: "profiles.iconWriting" },
   { id: "spark", labelKey: "profiles.iconSpark" },
-  { id: "persona", labelKey: "profiles.iconPersona" },
 ];
 
-const VALID_ICON_SET = new Set<string>(PERSONA_ICONS.map((item) => item.id));
+const VALID_ICON_SET = new Set<string>(ICON_NAMES);
 
+/// 历史持久化的图标名 → midou-ui 合法 IconName：旧 "persona" 映射到 "sparkles"，
+/// 合法名直通，未知值回落 "sparkles"。
 export function resolvePersonaIcon(icon?: string | null): IconName {
-  if (icon && VALID_ICON_SET.has(icon)) {
-    return icon as IconName;
-  }
-  return "persona";
+  if (icon === "persona") return "sparkles";
+  if (icon && VALID_ICON_SET.has(icon)) return icon as IconName;
+  return "sparkles";
 }
 
 interface EditorState {
   name: string;
   tagline: string;
-  icon: PersonaIconName;
+  icon: IconName;
   systemPrompt: string;
   thinkingChoice: "inherit" | "off" | "on";
   reasoningEffort: "low" | "medium" | "high" | "xhigh";
@@ -97,7 +104,7 @@ function makeInitialState(persona: Persona | null, settings: Settings): EditorSt
   return {
     name: persona.name,
     tagline: persona.tagline,
-    icon: resolvePersonaIcon(persona.icon) as PersonaIconName,
+    icon: resolvePersonaIcon(persona.icon),
     systemPrompt: persona.systemPrompt,
     thinkingChoice:
       persona.thinkingMode === "off"
@@ -220,10 +227,6 @@ export function PersonaEditorModal({
 
   const handleDelete = async () => {
     if (!persona) return;
-    if (!confirmDelete) {
-      setConfirmDelete(true);
-      return;
-    }
     setSaving(true);
     try {
       const list = await api.deletePersona(persona.id);
@@ -244,23 +247,31 @@ export function PersonaEditorModal({
       onClose={onClose}
       title={persona ? t("profiles.editTitle", { name: persona.name }) : t("profiles.newTitle")}
       width={620}
+      closeLabel={t("common.close")}
       footer={
-        <>
-          {persona ? (
-            <>
-              {!persona.builtin ? (
-                <Button
-                  variant={confirmDelete ? "danger" : "ghost"}
-                  size="sm"
-                  icon="trash"
-                  disabled={saving}
-                  className="mr-auto"
-                  onClick={() => void handleDelete()}
-                >
-                  {confirmDelete ? t("profiles.confirmDelete") : t("profiles.delete")}
-                </Button>
-              ) : null}
-              {persona.builtin ? (
+        confirmDelete ? (
+          // 删除确认走库内 Callout：替换 footer 内容，保证确认按钮始终在用户
+          // 点击删除时看到的位置（Modal body 可滚动，放正文会被滚走）。
+          <Callout
+            tone="bad"
+            icon="alertCircle"
+            title={t("profiles.deleteConfirm")}
+            action={
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={saving}
+                onClick={() => void handleDelete()}
+              >
+                {t("profiles.delete")}
+              </Button>
+            }
+            onDismiss={() => setConfirmDelete(false)}
+          />
+        ) : (
+          <>
+            {persona ? (
+              persona.builtin ? (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -271,16 +282,27 @@ export function PersonaEditorModal({
                 >
                   {t("profiles.restoreDefaults")}
                 </Button>
-              ) : null}
-            </>
-          ) : null}
-          <Button variant="ghost" disabled={saving} onClick={onClose}>
-            {t("profiles.cancel")}
-          </Button>
-          <Button variant="primary" loading={saving} onClick={() => void submit()}>
-            {t("profiles.save")}
-          </Button>
-        </>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="trash"
+                  disabled={saving}
+                  className="mr-auto"
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  {t("profiles.delete")}
+                </Button>
+              )
+            ) : null}
+            <Button variant="ghost" disabled={saving} onClick={onClose}>
+              {t("profiles.cancel")}
+            </Button>
+            <Button variant="primary" loading={saving} onClick={() => void submit()}>
+              {t("profiles.save")}
+            </Button>
+          </>
+        )
       }
     >
       <div className="space-y-4">
@@ -304,9 +326,11 @@ export function PersonaEditorModal({
         </div>
 
         <div>
-          <span className="mb-1.5 block text-[12px] font-medium text-ink2">{t("profiles.iconLabel")}</span>
+          <span className="mb-1.5 block text-[12px] font-medium text-ink2">
+            {t("profiles.iconLabel")}
+          </span>
           <div className="flex flex-wrap gap-1.5">
-            {PERSONA_ICONS.map((item) => {
+            {PERSONA_ICON_OPTIONS.map((item) => {
               const active = form.icon === item.id;
               return (
                 <button
@@ -314,13 +338,13 @@ export function PersonaEditorModal({
                   type="button"
                   onClick={() => setForm({ ...form, icon: item.id })}
                   className={cx(
-                    "inline-flex h-[32px] items-center gap-1.5 rounded-[9px] border px-2.5 text-[12px] font-medium transition-colors tactile",
+                    "inline-flex h-[32px] items-center gap-1.5 rounded-[9px] border px-2.5 text-[12px] font-medium transition-colors",
                     active
                       ? "border-accent-line bg-accent-soft text-accent"
                       : "border-line bg-transparent text-ink2 hover:border-line-strong hover:bg-well/70 hover:text-ink",
                   )}
                 >
-                  <Icon name={item.id} size={13.5} />
+                  <Icon name={item.id} size={14} />
                   <span>{t(item.labelKey)}</span>
                 </button>
               );
@@ -349,21 +373,22 @@ export function PersonaEditorModal({
           personaId={persona?.id ?? null}
         />
 
-        <div className="rounded-[12px] border border-line bg-well/40 p-3.5 space-y-3">
+        <Card variant="well" padding="sm" className="space-y-3">
           <div>
-            <div className="mb-1.5 flex items-baseline justify-between">
-              <span className="text-[12px] font-medium text-ink2">{t("profiles.thinkingOverride")}</span>
-              <span className="text-[11px] text-ink3">{t("profiles.thinkingOverrideHint")}</span>
-            </div>
-            <Segmented
-              value={form.thinkingChoice}
-              onChange={(thinkingChoice) => setForm({ ...form, thinkingChoice })}
-              options={[
-                { value: "inherit", label: t("profiles.thinkingInherit") },
-                { value: "off", label: t("profiles.thinkingOff") },
-                { value: "on", label: t("profiles.thinkingOn") },
-              ]}
-            />
+            <Field
+              label={t("profiles.thinkingOverride")}
+              hint={t("profiles.thinkingOverrideHint")}
+            >
+              <Segmented
+                value={form.thinkingChoice}
+                onChange={(thinkingChoice) => setForm({ ...form, thinkingChoice })}
+                options={[
+                  { value: "inherit", label: t("profiles.thinkingInherit") },
+                  { value: "off", label: t("profiles.thinkingOff") },
+                  { value: "on", label: t("profiles.thinkingOn") },
+                ]}
+              />
+            </Field>
             {form.thinkingChoice === "on" ? (
               <div className="mt-2.5">
                 <Segmented
@@ -384,7 +409,9 @@ export function PersonaEditorModal({
           <div className="border-t border-line pt-3">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <div className="text-[12px] font-medium text-ink">{t("profiles.overrideSampling")}</div>
+                <div className="text-[12px] font-medium text-ink">
+                  {t("profiles.overrideSampling")}
+                </div>
                 <div className="text-[11px] text-ink3">
                   {t("profiles.overrideSamplingHint")}
                 </div>
@@ -398,13 +425,10 @@ export function PersonaEditorModal({
 
             {form.overrideSampling ? (
               <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-line/70 pt-3">
-                <label className="block">
-                  <span className="mb-1 flex items-baseline justify-between text-[11.5px] font-medium text-ink2">
-                    {t("profiles.temperature")}
-                    <span className="font-mono text-[11px] text-ink3">
-                      {form.temperature.toFixed(2)}
-                    </span>
-                  </span>
+                <Field
+                  label={t("profiles.temperature")}
+                  hint={<span className="font-mono">{form.temperature.toFixed(2)}</span>}
+                >
                   <Slider
                     min={0}
                     max={2}
@@ -413,14 +437,11 @@ export function PersonaEditorModal({
                     label={t("profiles.temperature")}
                     onChange={(temperature) => setForm({ ...form, temperature })}
                   />
-                </label>
-                <label className="block">
-                  <span className="mb-1 flex items-baseline justify-between text-[11.5px] font-medium text-ink2">
-                    Top P
-                    <span className="font-mono text-[11px] text-ink3">
-                      {form.topP.toFixed(2)}
-                    </span>
-                  </span>
+                </Field>
+                <Field
+                  label="Top P"
+                  hint={<span className="font-mono">{form.topP.toFixed(2)}</span>}
+                >
                   <Slider
                     min={0.01}
                     max={1}
@@ -429,14 +450,11 @@ export function PersonaEditorModal({
                     label="Top P"
                     onChange={(topP) => setForm({ ...form, topP })}
                   />
-                </label>
-                <label className="block">
-                  <span className="mb-1 flex items-baseline justify-between text-[11.5px] font-medium text-ink2">
-                    Min P
-                    <span className="font-mono text-[11px] text-ink3">
-                      {form.minP.toFixed(2)}
-                    </span>
-                  </span>
+                </Field>
+                <Field
+                  label="Min P"
+                  hint={<span className="font-mono">{form.minP.toFixed(2)}</span>}
+                >
                   <Slider
                     min={0}
                     max={1}
@@ -445,14 +463,11 @@ export function PersonaEditorModal({
                     label="Min P"
                     onChange={(minP) => setForm({ ...form, minP })}
                   />
-                </label>
-                <label className="block">
-                  <span className="mb-1 flex items-baseline justify-between text-[11.5px] font-medium text-ink2">
-                    {t("profiles.presencePenalty")}
-                    <span className="font-mono text-[11px] text-ink3">
-                      {form.presencePenalty.toFixed(2)}
-                    </span>
-                  </span>
+                </Field>
+                <Field
+                  label={t("profiles.presencePenalty")}
+                  hint={<span className="font-mono">{form.presencePenalty.toFixed(2)}</span>}
+                >
                   <Slider
                     min={-2}
                     max={2}
@@ -461,14 +476,11 @@ export function PersonaEditorModal({
                     label={t("profiles.presencePenalty")}
                     onChange={(presencePenalty) => setForm({ ...form, presencePenalty })}
                   />
-                </label>
-                <label className="block">
-                  <span className="mb-1 flex items-baseline justify-between text-[11.5px] font-medium text-ink2">
-                    {t("profiles.repetitionPenalty")}
-                    <span className="font-mono text-[11px] text-ink3">
-                      {form.repetitionPenalty.toFixed(2)}
-                    </span>
-                  </span>
+                </Field>
+                <Field
+                  label={t("profiles.repetitionPenalty")}
+                  hint={<span className="font-mono">{form.repetitionPenalty.toFixed(2)}</span>}
+                >
                   <Slider
                     min={0.5}
                     max={2}
@@ -477,14 +489,15 @@ export function PersonaEditorModal({
                     label={t("profiles.repetitionPenalty")}
                     onChange={(repetitionPenalty) => setForm({ ...form, repetitionPenalty })}
                   />
-                </label>
-                <label className="block">
-                  <span className="mb-1 flex items-baseline justify-between text-[11.5px] font-medium text-ink2">
-                    Top K
-                    <span className="font-mono text-[11px] text-ink3">
+                </Field>
+                <Field
+                  label="Top K"
+                  hint={
+                    <span className="font-mono">
                       {form.topK === 0 ? t("profiles.topKUnlimited") : form.topK}
                     </span>
-                  </span>
+                  }
+                >
                   <Slider
                     min={0}
                     max={100}
@@ -493,11 +506,11 @@ export function PersonaEditorModal({
                     label="Top K"
                     onChange={(topK) => setForm({ ...form, topK })}
                   />
-                </label>
+                </Field>
               </div>
             ) : null}
           </div>
-        </div>
+        </Card>
       </div>
     </Modal>
   );

@@ -1,38 +1,46 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 wangzhuo
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-
 import { convertFileSrc } from "@tauri-apps/api/core";
 
-import { Icon, type IconName } from "../components/Icon";
 import {
-  PersonaEditorModal,
-  resolvePersonaIcon,
-} from "../components/PersonaEditorModal";
-import { VoiceEditorModal } from "../components/VoiceEditorModal";
-import {
-  AppMark,
+  ACCENT_PRESETS,
+  AccentPicker,
   Button,
+  Card,
   CopyButton,
   Field,
+  Icon,
   IconButton,
   Input,
-  LocalImage,
   Modal,
   Pill,
+  Row,
+  SectionHeader,
   Segmented,
   Select,
+  SettingsGroup,
+  Skeleton,
+  SidebarNav,
   Slider,
   Spinner,
   Switch,
   Tag,
   Textarea,
   cx,
-} from "../components/ui";
+  type SidebarNavGroup,
+} from "midou-ui";
+
+import appIcon from "../assets/app-icon.png";
+import {
+  PersonaEditorModal,
+  resolvePersonaIcon,
+} from "../components/PersonaEditorModal";
+import { VoiceEditorModal } from "../components/VoiceEditorModal";
+import { resolveAccentTheme } from "../lib/accent";
 import { api, errorMessage } from "../lib/api";
-import { accentPresets } from "../lib/accent";
 import {
   DEFAULT_PERSONA_ID,
   DEFAULT_SETTINGS_VERSION,
@@ -40,6 +48,7 @@ import {
   DEFAULT_VOICE_ID,
   resolvePersonaId,
 } from "../lib/defaults";
+import { useLocalImage } from "../lib/image";
 import type {
   OmpOutput,
   OmpStatus,
@@ -48,9 +57,9 @@ import type {
   TrayIconMode,
   VoicePreset,
 } from "../lib/types";
+import { changeLanguage, currentLanguage, LANGUAGES } from "../i18n";
 import { ProvidersPage } from "./Providers";
 import { useApp } from "../store";
-import { changeLanguage, currentLanguage, type LanguageId } from "../i18n";
 
 const FONT_PX_MIN = 12;
 const FONT_PX_MAX = 18;
@@ -66,50 +75,47 @@ function storedFontPx(): number {
 }
 
 const sections = [
-  { id: "providers", label: "settings.navProviders", icon: "globe" },
-  { id: "general", label: "settings.navGeneral", icon: "sliders" },
-  { id: "chat", label: "settings.navChat", icon: "chat" },
-  { id: "voice", label: "settings.navVoice", icon: "speaker" },
-  { id: "personas", label: "settings.navPersonas", icon: "persona" },
-  { id: "omp", label: "settings.navOmp", icon: "terminal" },
-  { id: "about", label: "settings.navAbout", icon: "info" },
+  "providers",
+  "general",
+  "chat",
+  "voice",
+  "personas",
+  "omp",
+  "about",
 ] as const;
 
-type SectionId = (typeof sections)[number]["id"];
-
-const navGroups: Array<{
-  label: string;
-  items: ReadonlyArray<{ id: SectionId; label: string; icon: IconName }>;
-}> = [
-  {
-    label: "settings.navGroupModels",
-    items: [
-      { id: "providers", label: "settings.navProviders", icon: "globe" },
-    ],
-  },
-  {
-    label: "settings.navGroupPreferences",
-    items: [
-      { id: "general", label: "settings.navGeneral", icon: "sliders" },
-      { id: "chat", label: "settings.navChat", icon: "chat" },
-      { id: "voice", label: "settings.navVoice", icon: "speaker" },
-      { id: "personas", label: "settings.navPersonas", icon: "persona" },
-    ],
-  },
-  {
-    label: "settings.navGroupApp",
-    items: [
-      { id: "omp", label: "settings.navOmp", icon: "terminal" },
-      { id: "about", label: "settings.navAbout", icon: "info" },
-    ],
-  },
-];
+type SectionId = (typeof sections)[number];
 
 const speechGroups = [
   { id: "female", label: "settings.voiceGroupFemale" },
   { id: "male", label: "settings.voiceGroupMale" },
   { id: "other", label: "settings.voiceGroupOther" },
 ] as const;
+
+/// 身份头像：useLocalImage 状态机 → <img> / Skeleton / 错误占位。
+/// 独立组件是因为 hook 不能放进条件分支或 .map。
+function PersonaAvatar({ path }: { path: string }) {
+  const image = useLocalImage(path);
+  if (image.failed) {
+    return (
+      <span className="flex h-full w-full items-center justify-center text-ink3">
+        <Icon name="image" size={15} />
+      </span>
+    );
+  }
+  if (image.pending || !image.src) {
+    return <Skeleton variant="rect" width="100%" height="100%" />;
+  }
+  return (
+    <img
+      src={image.src}
+      onError={image.handleImageError}
+      alt=""
+      draggable={false}
+      className="h-full w-full object-cover object-top"
+    />
+  );
+}
 
 export function SettingsPage() {
   const { t } = useTranslation();
@@ -126,13 +132,12 @@ export function SettingsPage() {
   const toast = useApp((state) => state.toast);
   const rawSection = useApp((state) => state.settingsSection);
   const setSection = useApp((state) => state.setSettingsSection);
-  const section: SectionId = sections.some((item) => item.id === rawSection)
+  const section: SectionId = sections.some((item) => item === rawSection)
     ? (rawSection as SectionId)
     : "general";
 
   const [draft, setDraft] = useState<Settings | null>(settings ?? null);
   const [fontPx, setFontPx] = useState(storedFontPx);
-  const [fontDraft, setFontDraft] = useState(() => String(storedFontPx()));
   const [resetOpen, setResetOpen] = useState(false);
   const [personaEditor, setPersonaEditor] = useState<{
     open: boolean;
@@ -203,16 +208,6 @@ export function SettingsPage() {
     }, 2000);
     return () => window.clearInterval(timer);
   }, [section, ompStatus?.busy]);
-
-  // 数字框允许先输入再提交：输入过程中不强行夹取，失焦或回车时落到 12–18。
-  const commitFontPx = () => {
-    const parsed = Math.round(Number(fontDraft));
-    const next = Number.isFinite(parsed)
-      ? Math.min(FONT_PX_MAX, Math.max(FONT_PX_MIN, parsed))
-      : fontPx;
-    setFontPx(next);
-    setFontDraft(String(next));
-  };
 
   if (!settings || !draft || !hardware) return null;
   const effectiveDefaultPersonaId = resolvePersonaId(
@@ -369,13 +364,36 @@ export function SettingsPage() {
   // 模型提供商是整页分区：沿用同一套导航列与 1120px 容器宽度。
   const embedded = section === "providers";
 
+  // 分区导航用 midou SidebarNav：菜单项渲染真实 <button>（含 aria-current），
+  // 无障碍名称即分区标题，截图脚本按名称点击的契约保持不变。
+  const navGroups: SidebarNavGroup[] = [
+    {
+      key: "models",
+      title: t("settings.navGroupModels"),
+      items: [{ key: "providers", label: t("settings.navProviders"), icon: "globe" }],
+    },
+    {
+      key: "preferences",
+      title: t("settings.navGroupPreferences"),
+      items: [
+        { key: "general", label: t("settings.navGeneral"), icon: "sliders" },
+        { key: "chat", label: t("settings.navChat"), icon: "chat" },
+        { key: "voice", label: t("settings.navVoice"), icon: "speaker" },
+        { key: "personas", label: t("settings.navPersonas"), icon: "sparkles" },
+      ],
+    },
+    {
+      key: "app",
+      title: t("settings.navGroupApp"),
+      items: [
+        { key: "omp", label: t("settings.navOmp"), icon: "terminal" },
+        { key: "about", label: t("settings.navAbout"), icon: "info" },
+      ],
+    },
+  ];
+
   return (
-    <div
-      className={cx(
-        "settings-scroll settings-stage stage-ring",
-        embedded ? "h-full min-h-0" : "h-full overflow-y-auto",
-      )}
-    >
+    <div className={cx(embedded ? "h-full min-h-0" : "h-full overflow-y-auto")}>
       <div
         className={cx(
           "mx-auto flex w-full items-start",
@@ -384,288 +402,193 @@ export function SettingsPage() {
             : "max-w-[1120px] gap-6 px-6 pb-12 pt-5",
         )}
       >
-        <nav
+        {/* SidebarNav 根节点自带 w-full：宽度由外层 div 给定，避免与库内
+            宽度 utility 在级联里打架把内容列挤塌。 */}
+        <div
           className={cx(
-            "w-[196px] shrink-0 space-y-4 pr-2",
-            embedded
-              ? "sticky top-4 max-h-full overflow-y-auto"
-              : "sticky top-5",
+            "w-[196px] shrink-0",
+            embedded ? "h-full" : "sticky top-5",
           )}
         >
-          {navGroups.map((group) => (
-            <div key={group.label}>
-              <div className="px-2.5 pb-1 text-[10.5px] font-semibold tracking-[0.04em] text-ink3/85">
-                {t(group.label)}
-              </div>
-              <div className="space-y-0.5">
-                {group.items.map((item) => {
-                  const active = section === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setSection(item.id)}
-                      className={cx(
-                        "relative flex h-[34px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-left text-[13px] transition-[background-color,color,box-shadow] duration-150 tactile",
-                        active
-                          ? "bg-white font-medium text-ink shadow-[0_0_0_0.5px_rgba(0,0,0,0.06),0_1px_3px_rgba(0,0,0,0.06)] dark:bg-[#232326] dark:text-ink dark:shadow-[0_0_0_0.5px_rgba(255,255,255,0.08),inset_0_1px_0_rgba(255,255,255,0.07),0_2px_6px_rgba(0,0,0,0.3)]"
-                          : "text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_4.5%,transparent)] hover:text-ink",
-                      )}
-                    >
-                      {active ? (
-                        <span className="animate-pop-in absolute left-1 top-1/2 h-3.5 w-[3px] -translate-y-1/2 rounded-full bg-accent" />
-                      ) : null}
-                      <Icon
-                        name={item.icon}
-                        size={15}
-                        className={cx("shrink-0", active ? "text-accent" : "text-ink3")}
-                      />
-                      <span className="truncate">{t(item.label)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </nav>
+          <SidebarNav
+            className="h-full"
+            groups={navGroups}
+            value={section}
+            onChange={(key) => setSection(key)}
+          />
+        </div>
 
         {embedded ? (
           <div className="h-full min-h-0 min-w-0 flex-1 overflow-hidden">
             {section === "providers" ? <ProvidersPage /> : null}
           </div>
         ) : (
-        <div key={section} className="min-w-0 flex-1 animate-page-enter">
+        <div className="min-w-0 flex-1">
           {section === "general" ? (
             <div className="space-y-3.5">
-              <SettingsCard className="divide-y divide-line/70">
-                <SettingRow
+              <SettingsGroup>
+                <Row
                   title={t("settings.appearance")}
                   detail={t("settings.appearanceDetail")}
-                  control={
-                    <Segmented
-                      value={draft.appearance}
-                      onChange={(value) => {
-                        setDraft({ ...draft, appearance: value });
-                        void save({ appearance: value }, t("settings.appearanceSwitched"));
-                      }}
-                      options={[
-                        { value: "system", label: t("settings.appearanceSystem") },
-                        { value: "light", label: t("settings.appearanceLight") },
-                        { value: "dark", label: t("settings.appearanceDark") },
-                      ]}
-                    />
-                  }
-                />
+                >
+                  <Select
+                    value={draft.appearance}
+                    onChange={(value) => {
+                      setDraft({ ...draft, appearance: value });
+                      void save({ appearance: value }, t("settings.appearanceSwitched"));
+                    }}
+                    options={[
+                      { value: "system", label: t("settings.appearanceSystem") },
+                      { value: "light", label: t("settings.appearanceLight") },
+                      { value: "dark", label: t("settings.appearanceDark") },
+                    ]}
+                  />
+                </Row>
 
-                <SettingRow
+                <Row
                   title={t("settings.language")}
                   detail={t("settings.languageDetail")}
-                  control={
-                    <Segmented
-                      value={currentLanguage()}
-                      onChange={(value) => changeLanguage(value as LanguageId)}
-                      options={[
-                        { value: "zh", label: "中文" },
-                        { value: "en", label: "English" },
-                      ]}
-                    />
-                  }
-                />
+                >
+                  <Segmented
+                    value={currentLanguage()}
+                    onChange={(value) => changeLanguage(value)}
+                    options={LANGUAGES.map((lang) => ({
+                      value: lang.id,
+                      label: lang.label,
+                    }))}
+                  />
+                </Row>
 
-                <SettingRow
+                <Row
                   title={t("settings.fontPx")}
                   detail={t("settings.fontPxDetail", { min: FONT_PX_MIN, max: FONT_PX_MAX })}
-                  control={
-                    <div className="flex items-center gap-1.5">
-                      <Input
-                        type="number"
-                        inputMode="numeric"
-                        min={FONT_PX_MIN}
-                        max={FONT_PX_MAX}
-                        value={fontDraft}
-                        onChange={(event) =>
-                          setFontDraft(event.target.value.replace(/[^\d]/g, "").slice(0, 2))
-                        }
-                        onBlur={commitFontPx}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            commitFontPx();
-                            event.currentTarget.blur();
-                          }
-                        }}
-                        className="h-8 w-[66px] text-right font-mono text-[11px]"
-                      />
-                      <span className="text-[11px] text-ink3">px</span>
-                    </div>
-                  }
-                />
+                >
+                  {/* Slider 根节点自带 w-full：宽度由外层 div 给定，
+                      避免在 Row 的 auto 宽容器里塌成 0（同 SidebarNav 的教训）。 */}
+                  <div className="w-44">
+                    <Slider
+                      min={FONT_PX_MIN}
+                      max={FONT_PX_MAX}
+                      step={1}
+                      value={fontPx}
+                      label={t("settings.fontPx")}
+                      showValue
+                      formatValue={(value) => `${value}px`}
+                      onChange={(value) => setFontPx(value)}
+                    />
+                  </div>
+                </Row>
 
-                <div className="py-3.5 first:pt-0 last:pb-0">
-                  <div className="flex items-start justify-between gap-4">
-                    <div>
-                      <div className="text-[13px] font-semibold text-ink">{t("settings.accent")}</div>
-                      <div className="mt-0.5 text-[11.5px] text-ink3">
-                        {t("settings.accentDetail")}
-                      </div>
-                    </div>
+                <Row
+                  title={t("settings.accent")}
+                  detail={t("settings.accentDetail")}
+                >
+                  <div className="flex items-center gap-2.5">
+                    {/* 强调色受控于 settings：根 MidouProvider 同步 data-accent，
+                        选中即全应用生效；accentSeed 是后端契约字段，界面不再编辑。 */}
+                    <AccentPicker
+                      value={resolveAccentTheme(settings.accentPreset)}
+                      label={t("settings.accent")}
+                      onChange={(accent) => {
+                        void save(
+                          { accentPreset: accent },
+                          t("settings.accentPicked", {
+                            label:
+                              ACCENT_PRESETS.find((preset) => preset.id === accent)
+                                ?.label ?? accent,
+                          }),
+                        );
+                      }}
+                    />
                     <Button
                       size="xs"
                       variant="secondary"
                       pill
-                      onClick={() => {
-                        setDraft({ ...draft, accentPreset: "violet", accentSeed: null });
-                        void save({ accentPreset: "violet", accentSeed: null }, t("settings.accentReset"));
-                      }}
+                      onClick={() =>
+                        void save({ accentPreset: "violet" }, t("settings.accentReset"))
+                      }
                     >
                       {t("settings.restoreDefaults")}
                     </Button>
                   </div>
-                  <div className="mt-3.5 flex items-center gap-2.5">
-                    {accentPresets.map((preset) => {
-                      const selected = draft.accentPreset === preset.id;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          title={preset.label}
-                          onClick={() => {
-                            setDraft({ ...draft, accentPreset: preset.id, accentSeed: null });
-                            void save({ accentPreset: preset.id, accentSeed: null }, t("settings.accentPicked", { label: preset.label }));
-                          }}
-                          className={cx(
-                            "relative flex h-[25px] w-[25px] items-center justify-center rounded-full border border-black/10 transition-transform duration-200 ease-[var(--ease-spring-snappy)] hover:scale-115 active:scale-95",
-                            selected && "ring-2 ring-accent ring-offset-2 ring-offset-surface",
-                          )}
-                          style={{ background: preset.color }}
-                        >
-                          {selected ? (
-                            <span className="animate-pop-in flex h-[16px] w-[16px] items-center justify-center rounded-full bg-white/95 text-[#171717]">
-                              <Icon name="check" size={9} strokeWidth={3} />
-                            </span>
-                          ) : null}
-                        </button>
-                      );
-                    })}
-                    <div className="ml-2 flex items-center gap-2">
-                      <span className="text-[11.5px] text-ink3">{t("settings.custom")}</span>
-                      <label
-                        className="relative h-[20px] w-[52px] cursor-pointer overflow-hidden rounded-full border border-line shadow-[inset_0_1px_1px_rgba(0,0,0,0.08)]"
-                        style={{
-                          background:
-                            "linear-gradient(90deg, #7c3aed 0%, #ec4899 38%, #f59e0b 70%, #10b981 100%)",
-                        }}
-                        title={t("settings.accentCustomTitle")}
-                      >
-                        <input
-                          type="color"
-                          className="absolute inset-0 cursor-pointer opacity-0"
-                          value={draft.accentSeed !== null ? `#${draft.accentSeed.toString(16).padStart(6, "0")}` : "#7c3aed"}
-                          onChange={(event) => {
-                            const seed = Number.parseInt(event.target.value.slice(1), 16);
-                            setDraft({ ...draft, accentPreset: "custom", accentSeed: seed });
-                            void save({ accentPreset: "custom", accentSeed: seed }, t("settings.accentUpdated"));
-                          }}
-                        />
-                      </label>
-                    </div>
-                  </div>
-                  <div className="mt-4 flex items-center gap-3 rounded-[10px] border border-line/70 bg-well/50 px-3.5 py-2.5 dark:bg-white/[0.03]">
-                    <span className="btn-primary inline-flex h-[22px] items-center rounded-full px-2.5 text-[10.5px] font-medium text-on-accent">
-                      {t("settings.accentPreview")}
-                    </span>
-                    <svg viewBox="0 0 120 16" className="h-4 w-[120px]" fill="none">
-                      <path
-                        d="M2 11 C12 2, 18 15, 28 8 S44 1, 54 9 S70 15, 80 6 S100 2, 118 10"
-                        stroke="var(--accent)"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    <span className="ml-auto h-[14px] w-[26px] rounded-full bg-accent-fill/85" />
-                    <span className="btn-primary flex h-[18px] w-[18px] items-center justify-center rounded-full text-on-accent">
-                      <Icon name="check" size={9} strokeWidth={3} />
-                    </span>
-                  </div>
-                </div>
-              </SettingsCard>
+                </Row>
 
-              <SettingsCard className="divide-y divide-line/70">
-                <SettingRow
+                <Row
                   title={t("settings.reduceMotion")}
                   detail={t("settings.reduceMotionDetail")}
-                  control={
-                    <Switch
-                      checked={draft.reduceMotion}
-                      onChange={(value) => {
-                        setDraft({ ...draft, reduceMotion: value });
-                        void save({ reduceMotion: value });
-                      }}
-                      label={t("settings.reduceMotion")}
-                    />
-                  }
-                />
-                <SettingRow
+                >
+                  <Switch
+                    checked={draft.reduceMotion}
+                    onChange={(value) => {
+                      setDraft({ ...draft, reduceMotion: value });
+                      void save({ reduceMotion: value });
+                    }}
+                    label={t("settings.reduceMotion")}
+                  />
+                </Row>
+                <Row
                   title={t("settings.mosaicAdult")}
                   detail={t("settings.mosaicAdultDetail")}
-                  control={
-                    <Switch
-                      checked={draft.mosaicAdult}
-                      onChange={(value) => {
-                        setDraft({ ...draft, mosaicAdult: value });
-                        void save({ mosaicAdult: value });
-                      }}
-                      label={t("settings.mosaicAdult")}
-                    />
-                  }
-                />
-                <SettingRow
+                >
+                  <Switch
+                    checked={draft.mosaicAdult}
+                    onChange={(value) => {
+                      setDraft({ ...draft, mosaicAdult: value });
+                      void save({ mosaicAdult: value });
+                    }}
+                    label={t("settings.mosaicAdult")}
+                  />
+                </Row>
+                <Row
                   title={t("settings.launchAtLogin")}
                   detail={t("settings.launchAtLoginDetail")}
-                  control={
-                    <Switch
-                      checked={settings.launchAtLogin}
-                      onChange={(value) => void toggleLaunch(value)}
-                      label={t("settings.launchAtLogin")}
-                    />
-                  }
-                />
-                <SettingRow
+                >
+                  <Switch
+                    checked={settings.launchAtLogin}
+                    onChange={(value) => void toggleLaunch(value)}
+                    label={t("settings.launchAtLogin")}
+                  />
+                </Row>
+                <Row
                   title={t("settings.trayIcon")}
                   detail={t("settings.trayIconDetail")}
-                  control={
-                    <Segmented
-                      value={settings.trayIcon}
-                      onChange={(value) => void toggleTrayIcon(value)}
-                      options={[
-                        { value: "dock", label: t("settings.trayDockOnly") },
-                        { value: "dock+menubar", label: t("settings.trayDockMenubar") },
-                      ]}
-                    />
-                  }
-                />
-              </SettingsCard>
+                >
+                  <Segmented
+                    value={settings.trayIcon}
+                    onChange={(value) => void toggleTrayIcon(value)}
+                    options={[
+                      { value: "dock", label: t("settings.trayDockOnly") },
+                      { value: "dock+menubar", label: t("settings.trayDockMenubar") },
+                    ]}
+                  />
+                </Row>
+              </SettingsGroup>
 
-              <SettingsCard className="divide-y divide-line/70">
-                <SettingRow
+              <SettingsGroup>
+                <Row
                   title={t("settings.restoreDefaults")}
                   detail={t("settings.resetDetail")}
-                  control={
-                    <Button size="xs" variant="secondary" pill onClick={() => setResetOpen(true)}>
-                      {t("settings.restore")}
-                    </Button>
-                  }
-                />
-              </SettingsCard>
+                >
+                  <Button size="xs" variant="secondary" pill onClick={() => setResetOpen(true)}>
+                    {t("settings.restore")}
+                  </Button>
+                </Row>
+              </SettingsGroup>
             </div>
           ) : null}
 
           {section === "chat" ? (
             <div className="space-y-4">
-              <SectionTitle title={t("settings.chat")} detail={t("settings.chatDetail")} />
-              <SettingsCard>
+              <SectionHeader
+                title={t("settings.chat")}
+                detail={t("settings.chatDetail")}
+              />
+              <Card>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label={t("settings.temperature")} hint={t("settings.temperatureHint", { value: draft.temperature.toFixed(2) })}>
+                  <Field
+                    label={t("settings.temperature")}
+                    hint={t("settings.temperatureHint", { value: draft.temperature.toFixed(2) })}
+                  >
                     <Slider
                       min={0}
                       max={2}
@@ -708,7 +631,10 @@ export function SettingsPage() {
                       onChange={(minP) => setDraft({ ...draft, minP })}
                     />
                   </Field>
-                  <Field label={t("settings.presencePenalty")} hint={t("settings.presencePenaltyHint", { value: draft.presencePenalty.toFixed(2) })}>
+                  <Field
+                    label={t("settings.presencePenalty")}
+                    hint={t("settings.presencePenaltyHint", { value: draft.presencePenalty.toFixed(2) })}
+                  >
                     <Slider
                       min={-2}
                       max={2}
@@ -718,7 +644,10 @@ export function SettingsPage() {
                       onChange={(presencePenalty) => setDraft({ ...draft, presencePenalty })}
                     />
                   </Field>
-                  <Field label={t("settings.repetitionPenalty")} hint={t("settings.repetitionPenaltyHint", { value: draft.repetitionPenalty.toFixed(2) })}>
+                  <Field
+                    label={t("settings.repetitionPenalty")}
+                    hint={t("settings.repetitionPenaltyHint", { value: draft.repetitionPenalty.toFixed(2) })}
+                  >
                     <Slider
                       min={0.5}
                       max={2}
@@ -731,9 +660,9 @@ export function SettingsPage() {
                     />
                   </Field>
                 </div>
-              </SettingsCard>
+              </Card>
 
-              <SettingsCard className="space-y-4">
+              <Card className="space-y-4">
                 <div className="flex flex-wrap items-end gap-4">
                   <Field label={t("settings.maxOutput")} hint={t("settings.maxOutputHint")} className="w-[160px]">
                     <Input
@@ -744,8 +673,7 @@ export function SettingsPage() {
                       onChange={(event) => setDraft({ ...draft, maxTokens: Number(event.target.value) || 0 })}
                     />
                   </Field>
-                  <div>
-                    <span className="mb-1.5 block text-[11px] text-ink2">{t("settings.thinkingMode")}</span>
+                  <Field label={t("settings.thinkingMode")}>
                     <Segmented
                       value={draft.thinkingMode}
                       onChange={(value) => setDraft({ ...draft, thinkingMode: value })}
@@ -754,10 +682,9 @@ export function SettingsPage() {
                         { value: "on", label: t("settings.on") },
                       ]}
                     />
-                  </div>
+                  </Field>
                   {draft.thinkingMode === "on" ? (
-                    <div>
-                      <span className="mb-1.5 block text-[11px] text-ink2">{t("settings.reasoningLevel")}</span>
+                    <Field label={t("settings.reasoningLevel")}>
                       <Segmented
                         size="sm"
                         value={draft.reasoningEffort}
@@ -769,7 +696,7 @@ export function SettingsPage() {
                           { value: "xhigh", label: "XHigh" },
                         ]}
                       />
-                    </div>
+                    </Field>
                   ) : null}
                 </div>
                 <Field label={t("settings.systemPrompt")} hint={t("settings.systemPromptHint")}>
@@ -780,28 +707,27 @@ export function SettingsPage() {
                     onChange={(event) => setDraft({ ...draft, systemPrompt: event.target.value })}
                   />
                 </Field>
-              </SettingsCard>
+              </Card>
 
-              <SettingsCard>
-                <SettingRow
+              <SettingsGroup>
+                <Row
                   title={t("settings.personaPresets")}
                   detail={
                     defaultPersona
                       ? t("settings.defaultPersonaOn", { name: defaultPersona.name })
                       : t("settings.defaultPersonaDetail")
                   }
-                  control={
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      icon="persona"
-                      onClick={() => setSection("personas")}
-                    >
-                      {t("settings.managePersonas")}
-                    </Button>
-                  }
-                />
-                <div className="mt-4 flex justify-end gap-1.5 border-t border-line/70 pt-4">
+                >
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    icon="sparkles"
+                    onClick={() => setSection("personas")}
+                  >
+                    {t("settings.managePersonas")}
+                  </Button>
+                </Row>
+                <div className="flex justify-end gap-1.5 py-3.5">
                   <Button
                     size="sm"
                     variant="ghost"
@@ -843,53 +769,55 @@ export function SettingsPage() {
                     {t("settings.saveChatParams")}
                   </Button>
                 </div>
-              </SettingsCard>
+              </SettingsGroup>
             </div>
           ) : null}
 
           {section === "voice" ? (
             <div className="space-y-4">
-              <div className="flex items-start justify-between gap-4">
-                <SectionTitle
-                  title={t("settings.voice")}
-                  detail={t("settings.voiceDetail")}
-                />
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon="restore"
-                    onClick={() => void restoreBuiltinVoices()}
-                  >
-                    {t("settings.restoreBuiltin")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon="spark"
-                    onClick={() => {
-                      setComposerDraft(t("settings.voiceCraftDraft"));
-                      setPage("chat");
-                      window.setTimeout(
-                        () => window.dispatchEvent(new Event("mina:focus-composer")),
-                        90,
-                      );
-                    }}
-                  >
-                    {t("settings.aiCraft")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    icon="plus"
-                    onClick={() => setVoiceEditor({ open: true, target: null })}
-                  >
-                    {t("settings.newVoice")}
-                  </Button>
-                </div>
-              </div>
-              <SettingsCard>
-                <span className="mb-2.5 block text-[11.5px] font-medium text-ink2">{t("settings.voicePresets")}</span>
+              <SectionHeader
+                title={t("settings.voice")}
+                detail={t("settings.voiceDetail")}
+                actions={
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon="restore"
+                      onClick={() => void restoreBuiltinVoices()}
+                    >
+                      {t("settings.restoreBuiltin")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon="spark"
+                      onClick={() => {
+                        setComposerDraft(t("settings.voiceCraftDraft"));
+                        setPage("chat");
+                        window.setTimeout(
+                          () => window.dispatchEvent(new Event("mina:focus-composer")),
+                          90,
+                        );
+                      }}
+                    >
+                      {t("settings.aiCraft")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon="plus"
+                      onClick={() => setVoiceEditor({ open: true, target: null })}
+                    >
+                      {t("settings.newVoice")}
+                    </Button>
+                  </>
+                }
+              />
+              <Card>
+                <span className="mb-2.5 block text-[11.5px] font-medium text-ink2">
+                  {t("settings.voicePresets")}
+                </span>
                 {speechGroups.map((group) => {
                   const groupItems = voices.filter(
                     (preset) => preset.gender === group.id,
@@ -908,8 +836,11 @@ export function SettingsPage() {
                               : draft.speechStyle.trim() === preset.style.trim()) &&
                             draft.speechStyle.trim() === preset.style.trim();
                           return (
-                            <div
+                            <Card
                               key={preset.id}
+                              variant="interactive"
+                              selected={active}
+                              padding="sm"
                               role="button"
                               tabIndex={0}
                               onClick={() =>
@@ -929,12 +860,7 @@ export function SettingsPage() {
                                   });
                                 }
                               }}
-                              className={cx(
-                                "group cursor-pointer rounded-[11px] border px-3.5 py-2.5 text-left transition-colors",
-                                active
-                                  ? "border-accent-line bg-accent-soft/55 ring-1 ring-accent-line/35"
-                                  : "border-line/75 bg-well/35 hover:border-line-strong hover:bg-well/70 dark:bg-white/[0.025] dark:hover:bg-white/[0.05]",
-                              )}
+                              className="group cursor-pointer text-left"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -944,7 +870,7 @@ export function SettingsPage() {
                                   <Tag>{preset.builtin ? t("settings.builtin") : t("settings.custom")}</Tag>
                                   {preset.seed ? (
                                     <span className="font-mono text-[10px] text-ink3">
-                                      seed {preset.seed}
+                                      {t("settings.seedLabel")} {preset.seed}
                                     </span>
                                   ) : null}
                                 </div>
@@ -1005,15 +931,15 @@ export function SettingsPage() {
                               <span className="mt-0.5 block truncate text-[11px] text-ink3">
                                 {preset.tagline || preset.style}
                               </span>
-                            </div>
+                            </Card>
                           );
                         })}
                       </div>
                     </div>
                   );
                 })}
-              </SettingsCard>
-              <SettingsCard>
+              </Card>
+              <Card className="space-y-4">
                 <Field
                   label={t("settings.voiceStyle")}
                   hint={t("settings.voiceStyleHint")}
@@ -1035,7 +961,7 @@ export function SettingsPage() {
                     }}
                   />
                 </Field>
-                <div className="mt-4 flex items-center justify-between gap-3 border-t border-line/70 pt-4">
+                <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
                   <VoiceAuditionButton
                     style={draft.speechStyle}
                     voice={selectedVoice?.voice ?? null}
@@ -1073,77 +999,76 @@ export function SettingsPage() {
                     </Button>
                   </div>
                 </div>
-                <p className="mt-3 text-[11px] leading-relaxed text-ink3">
+                <p className="text-[11px] leading-relaxed text-ink3">
                   {t("settings.voiceNote")}
                 </p>
-              </SettingsCard>
+              </Card>
             </div>
           ) : null}
 
           {section === "personas" ? (
             <div className="space-y-4">
-              <div className="flex items-start justify-between gap-4">
-                <SectionTitle
-                  title={t("settings.personaPresets")}
-                  detail={t("settings.personaPresetsDetail")}
-                />
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon="restore"
-                    onClick={() => void restoreBuiltinPersonas()}
-                  >
-                    {t("settings.restoreBuiltin")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon="spark"
-                    onClick={() => {
-                      setComposerDraft(t("settings.personaCraftDraft"));
-                      setPage("chat");
-                      window.setTimeout(
-                        () => window.dispatchEvent(new Event("mina:focus-composer")),
-                        90,
-                      );
-                    }}
-                  >
-                    {t("settings.aiCraft")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    icon="plus"
-                    onClick={() => setPersonaEditor({ open: true, target: null })}
-                  >
-                    {t("settings.newPersona")}
-                  </Button>
-                </div>
-              </div>
+              <SectionHeader
+                title={t("settings.personaPresets")}
+                detail={t("settings.personaPresetsDetail")}
+                actions={
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon="restore"
+                      onClick={() => void restoreBuiltinPersonas()}
+                    >
+                      {t("settings.restoreBuiltin")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon="spark"
+                      onClick={() => {
+                        setComposerDraft(t("settings.personaCraftDraft"));
+                        setPage("chat");
+                        window.setTimeout(
+                          () => window.dispatchEvent(new Event("mina:focus-composer")),
+                          90,
+                        );
+                      }}
+                    >
+                      {t("settings.aiCraft")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon="plus"
+                      onClick={() => setPersonaEditor({ open: true, target: null })}
+                    >
+                      {t("settings.newPersona")}
+                    </Button>
+                  </>
+                }
+              />
 
-              <SettingsCard>
-                <SettingRow
+              <SettingsGroup>
+                <Row
                   title={t("settings.defaultPersona")}
                   detail={t("settings.defaultPersonaDetail")}
-                  control={
-                    <Select
-                      value={effectiveDefaultPersonaId}
-                      onChange={(value) =>
-                        void save(
-                          { defaultPersonaId: value },
-                          t("settings.defaultPersonaUpdated"),
-                        )
-                      }
-                      options={personas.map((item) => ({
-                        value: item.id,
-                        label: item.name,
-                      }))}
-                      menuWidth={220}
-                    />
-                  }
-                />
-              </SettingsCard>
+                >
+                  <Select
+                    value={effectiveDefaultPersonaId}
+                    onChange={(value) =>
+                      void save(
+                        { defaultPersonaId: value },
+                        t("settings.defaultPersonaUpdated"),
+                      )
+                    }
+                    options={personas.map((item) => ({
+                      value: item.id,
+                      label: item.name,
+                    }))}
+                    menuWidth={220}
+                  />
+                </Row>
+              </SettingsGroup>
 
               <div className="space-y-2.5">
                 {personas.map((item) => {
@@ -1165,21 +1090,12 @@ export function SettingsPage() {
                     .join(" · ");
 
                   return (
-                    <div
-                      key={item.id}
-                      className={cx(
-                        "settings-card rounded-[14px] p-4 transition-colors",
-                        isDefault && "ring-1 ring-accent-line/70 bg-accent-soft/15 dark:bg-accent-soft/10",
-                      )}
-                    >
+                    <Card key={item.id} selected={isDefault} padding="md">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex min-w-0 items-start gap-2.5">
                           {avatarPath ? (
                             <div className="mt-0.5 h-8 w-8 shrink-0 overflow-hidden rounded-[9px] border border-line bg-well">
-                              <LocalImage
-                                path={avatarPath}
-                                className="h-full w-full object-cover object-top"
-                              />
+                              <PersonaAvatar path={avatarPath} />
                             </div>
                           ) : (
                             <span
@@ -1208,7 +1124,7 @@ export function SettingsPage() {
                               ) : null}
                               {item.identity?.imageSeed ? (
                                 <span className="font-mono text-[10.5px] text-ink3">
-                                  seed {item.identity.imageSeed}
+                                  {t("settings.seedLabel")} {item.identity.imageSeed}
                                 </span>
                               ) : null}
                               {paramSummary ? (
@@ -1308,7 +1224,7 @@ export function SettingsPage() {
                           ) : null}
                         </div>
                       </div>
-                    </div>
+                    </Card>
                   );
                 })}
               </div>
@@ -1317,8 +1233,8 @@ export function SettingsPage() {
 
           {section === "omp" ? (
             <div className="space-y-4">
-              <SettingsCard className="divide-y divide-line/70">
-                <SettingRow
+              <SettingsGroup>
+                <Row
                   title={t("settings.ompTitle")}
                   detail={
                     ompStatus?.installed ? (
@@ -1348,162 +1264,177 @@ export function SettingsPage() {
                       </span>
                     )
                   }
-                  control={
-                    <div className="flex items-center gap-1.5">
-                      {ompBusy === "detect" ? (
-                        <Spinner />
-                      ) : ompStatus?.installed ? (
-                        <>
-                          <Pill tone="accent">
-                            {ompStatus.version
-                              ? `v${ompStatus.version}`
-                              : t("settings.ompVersionUnknown")}
-                          </Pill>
-                          {/* 后端互斥占用时显示进行中，替代重新检测 */}
-                          {ompBusy !== null || ompStatus.busy ? (
-                            <Spinner />
-                          ) : (
-                            <IconButton
-                              icon="refresh"
-                              label={t("settings.ompRecheck")}
-                              onClick={() => void recheckOmp()}
-                            />
-                          )}
-                        </>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          icon="download"
-                          disabled={ompBusy !== null || ompStatus?.busy === true}
-                          onClick={() => void installOmp()}
-                        >
-                          {ompBusy === "install"
-                            ? t("settings.ompInstalling")
-                            : t("settings.ompInstall")}
-                        </Button>
-                      )}
-                      {/* 重新检测在未安装/探测失败状态仍可用 */}
-                      {!ompStatus?.installed && ompBusy !== "detect" ? (
-                        <IconButton
-                          icon="refresh"
-                          label={t("settings.ompRecheck")}
-                          disabled={ompBusy !== null}
-                          onClick={() => void recheckOmp()}
-                        />
-                      ) : null}
-                    </div>
-                  }
-                />
-                <SettingRow
+                >
+                  <div className="flex items-center gap-1.5">
+                    {ompBusy === "detect" ? (
+                      <Spinner />
+                    ) : ompStatus?.installed ? (
+                      <>
+                        <Pill tone="accent">
+                          {ompStatus.version
+                            ? `v${ompStatus.version}`
+                            : t("settings.ompVersionUnknown")}
+                        </Pill>
+                        {/* 后端互斥占用时显示进行中，替代重新检测 */}
+                        {ompBusy !== null || ompStatus.busy ? (
+                          <Spinner />
+                        ) : (
+                          <IconButton
+                            icon="refresh"
+                            label={t("settings.ompRecheck")}
+                            onClick={() => void recheckOmp()}
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon="download"
+                        disabled={ompBusy !== null || ompStatus?.busy === true}
+                        onClick={() => void installOmp()}
+                      >
+                        {ompBusy === "install"
+                          ? t("settings.ompInstalling")
+                          : t("settings.ompInstall")}
+                      </Button>
+                    )}
+                    {/* 重新检测在未安装/探测失败状态仍可用 */}
+                    {!ompStatus?.installed && ompBusy !== "detect" ? (
+                      <IconButton
+                        icon="refresh"
+                        label={t("settings.ompRecheck")}
+                        disabled={ompBusy !== null}
+                        onClick={() => void recheckOmp()}
+                      />
+                    ) : null}
+                  </div>
+                </Row>
+                <Row
                   title={t("settings.ompUpdateTitle")}
                   detail={t("settings.ompUpdateDetail")}
-                  control={
-                    <div className="flex gap-1.5">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon="refresh"
-                        disabled={
-                          ompBusy !== null || ompStatus?.busy === true || !ompStatus?.installed
-                        }
-                        onClick={() => void updateOmp(true)}
-                      >
-                        {ompBusy === "check"
-                          ? t("settings.ompChecking")
-                          : t("settings.ompCheckUpdate")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={
-                          ompBusy !== null || ompStatus?.busy === true || !ompStatus?.installed
-                        }
-                        onClick={() => void updateOmp(false)}
-                      >
-                        {ompBusy === "update"
-                          ? t("settings.ompUpdating")
-                          : t("settings.ompUpdate")}
-                      </Button>
-                    </div>
-                  }
-                />
-                <SettingRow
+                >
+                  <div className="flex gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon="refresh"
+                      disabled={
+                        ompBusy !== null || ompStatus?.busy === true || !ompStatus?.installed
+                      }
+                      onClick={() => void updateOmp(true)}
+                    >
+                      {ompBusy === "check"
+                        ? t("settings.ompChecking")
+                        : t("settings.ompCheckUpdate")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={
+                        ompBusy !== null || ompStatus?.busy === true || !ompStatus?.installed
+                      }
+                      onClick={() => void updateOmp(false)}
+                    >
+                      {ompBusy === "update"
+                        ? t("settings.ompUpdating")
+                        : t("settings.ompUpdate")}
+                    </Button>
+                  </div>
+                </Row>
+                <Row
                   title={t("settings.ompLoginTitle")}
                   detail={t("settings.ompLoginDetail")}
-                  control={<CopyButton text="omp" label={t("settings.ompCopyCommand")} />}
-                />
-              </SettingsCard>
+                >
+                  <CopyButton
+                    text="omp"
+                    label={t("settings.ompCopyCommand")}
+                    copiedLabel={t("common.copied")}
+                  />
+                </Row>
+              </SettingsGroup>
               {ompOutput ? (
-                <SettingsCard>
+                <Card>
                   <div className="text-[13px] font-semibold text-ink">
                     {t("settings.ompOutputTitle")}
                   </div>
-                  <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-[10px] border border-line/70 p-3 font-mono text-[11px] leading-4 text-ink2">
+                  <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-line/70 p-3 font-mono text-[11px] leading-4 text-ink2">
                     {[ompOutput.stdout, ompOutput.stderr]
                       .filter((part) => part.trim().length > 0)
                       .join("\n") || t("settings.ompOutputEmpty")}
                   </pre>
-                </SettingsCard>
+                </Card>
               ) : null}
             </div>
           ) : null}
           {section === "about" ? (
             <div className="space-y-4">
-              <SettingsCard>
+              <Card>
                 <div className="flex items-center gap-4">
-                  <div className="relative flex h-12 w-12 shrink-0 items-center justify-center">
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute h-14 w-14 rounded-full opacity-50 blur-lg"
-                      style={{ background: "radial-gradient(circle, var(--accent-soft), transparent 70%)" }}
-                    />
-                    <AppMark size={44} className="relative" />
-                  </div>
+                  <img
+                    src={appIcon}
+                    alt="MINA"
+                    draggable={false}
+                    className="h-11 w-11 shrink-0 object-contain"
+                  />
                   <div className="min-w-0">
-                    <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">米娜 {version}</div>
-                    <div className="mt-0.5 text-[12px] text-ink3">{t("settings.aboutTagline")}</div>
+                    <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">
+                      {t("settings.aboutName")} {version}
+                    </div>
+                    <div className="mt-0.5 text-[12px] text-ink3">
+                      {t("settings.aboutTagline")}
+                    </div>
                   </div>
                   <Pill tone="accent" className="ml-auto">
                     {t("settings.aboutDesktopRebuild")}
                   </Pill>
                 </div>
-              </SettingsCard>
-              <SettingsCard className="divide-y divide-line/70">
-                <SettingRow
+              </Card>
+              <SettingsGroup>
+                <Row
                   title={t("settings.supportDir")}
-                  detail={<span className="selectable break-all font-mono text-[10px]">{supportDir}</span>}
-                  control={
-                    <div className="flex gap-1">
-                      <CopyButton text={supportDir} label={t("settings.copySupportDir")} />
-                      <IconButton icon="folder" label={t("settings.revealInFinder")} onClick={() => void api.revealPath(supportDir)} />
-                    </div>
-                  }
-                />
-                <SettingRow
-                  title={t("settings.logDir")}
-                  detail={<span className="font-mono text-[10px]">{logsDir}</span>}
-                  control={
+                  detail={<span className="select-text break-all font-mono text-[10px]">{supportDir}</span>}
+                >
+                  <div className="flex gap-1">
+                    <CopyButton
+                      text={supportDir}
+                      label={t("settings.copySupportDir")}
+                      copiedLabel={t("common.copied")}
+                    />
                     <IconButton
                       icon="folder"
-                      label={t("settings.revealLogDir")}
-                      onClick={() =>
-                        void api.revealPath(logsDir).catch(() => undefined)
-                      }
+                      label={t("settings.revealInFinder")}
+                      onClick={() => void api.revealPath(supportDir)}
                     />
-                  }
-                />
-                <SettingRow
+                  </div>
+                </Row>
+                <Row
+                  title={t("settings.logDir")}
+                  detail={<span className="font-mono text-[10px]">{logsDir}</span>}
+                >
+                  <IconButton
+                    icon="folder"
+                    label={t("settings.revealLogDir")}
+                    onClick={() =>
+                      void api.revealPath(logsDir).catch(() => undefined)
+                    }
+                  />
+                </Row>
+                <Row
                   title={t("settings.runtime")}
                   detail={`${hardware.platform} · ${hardware.chip}`}
-                  control={<span className="font-mono text-[11px] text-ink3">{t("settings.cpuCores", { count: hardware.cpuCores })}</span>}
-                />
-                <SettingRow
+                >
+                  <span className="font-mono text-[11px] text-ink3">
+                    {t("settings.cpuCores", { count: hardware.cpuCores })}
+                  </span>
+                </Row>
+                <Row
                   title={t("settings.techStack")}
                   detail="Tauri 2 · Rust · React · Tailwind CSS · Vite"
-                  control={<Pill tone="neutral">{t("settings.rebuildBranch")}</Pill>}
-                />
-              </SettingsCard>
+                >
+                  <Pill tone="neutral">{t("settings.rebuildBranch")}</Pill>
+                </Row>
+              </SettingsGroup>
             </div>
           ) : null}
         </div>
@@ -1515,6 +1446,7 @@ export function SettingsPage() {
         onClose={() => setResetOpen(false)}
         title={t("settings.resetTitle")}
         width={420}
+        closeLabel={t("common.close")}
         footer={
           <>
             <Button variant="ghost" onClick={() => setResetOpen(false)}>
@@ -1527,7 +1459,6 @@ export function SettingsPage() {
                 const reset: Partial<Settings> = {
                   appearance: "system",
                   accentPreset: "violet",
-                  accentSeed: null,
                   reduceMotion: false,
                   mosaicAdult: true,
                   temperature: 1.0,
@@ -1596,29 +1527,6 @@ export function SettingsPage() {
           }
         }}
       />
-    </div>
-  );
-}
-
-function SettingsCard({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <section className={cx("settings-card rounded-[14px] px-5 py-4", className)}>
-      {children}
-    </section>
-  );
-}
-
-function SectionTitle({ title, detail }: { title: string; detail: string }) {
-  return (
-    <div>
-      <div className="text-[13.5px] font-semibold text-ink">{title}</div>
-      <div className="mt-0.5 text-[11.5px] leading-4 text-ink3">{detail}</div>
     </div>
   );
 }
@@ -1703,25 +1611,5 @@ function VoiceAuditionButton({
     >
       {busy ? t("settings.generating") : playing ? t("settings.pauseAudition") : t("settings.audition")}
     </Button>
-  );
-}
-
-function SettingRow({
-  title,
-  detail,
-  control,
-}: {
-  title: string;
-  detail: React.ReactNode;
-  control: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-6 py-3.5 first:pt-0 last:pb-0">
-      <div className="min-w-0">
-        <div className="text-[13px] font-medium text-ink">{title}</div>
-        <div className="mt-0.5 text-[11.5px] leading-4 text-ink3">{detail}</div>
-      </div>
-      <div className="shrink-0">{control}</div>
-    </div>
   );
 }

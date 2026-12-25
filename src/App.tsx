@@ -2,16 +2,11 @@
 // Copyright (c) 2026 wangzhuo
 
 import { useEffect, useRef } from "react";
+import { MidouProvider, Toaster, cx } from "midou-ui";
 
-import {
-  BootScreen,
-  FullscreenSync,
-  GlassRepaintSync,
-  ThemeSync,
-  ToastHost,
-  Topbar,
-} from "./components/Chrome";
+import { BootScreen, FullscreenSync, Topbar } from "./components/Chrome";
 import { CommandPalette } from "./components/CommandPalette";
+import { resolveAccentTheme } from "./lib/accent";
 import type { PageId } from "./lib/types";
 import { useApp } from "./store";
 import { ChatPage } from "./pages/Chat";
@@ -28,9 +23,19 @@ export default function App() {
   const init = useApp((state) => state.init);
   const loading = useApp((state) => state.loading);
   const hasSnapshot = useApp((state) => state.snapshot !== null);
-  // App 是 Topbar / 当前页的父节点：这里不能再订阅整个 snapshot，
-  // 否则下载进度、引擎状态、聊天落盘都会把整棵 UI 重新渲染一遍。
-  const reduceMotion = useApp((state) => state.snapshot?.settings.reduceMotion ?? false);
+  // App 是 Topbar / 当前页的父节点：只订阅主题需要的三个原始字段，
+  // 不能订阅整个 snapshot，否则下载进度、引擎状态、聊天落盘都会把整棵
+  // UI 重新渲染一遍。
+  const appearance = useApp(
+    (state) => state.snapshot?.settings.appearance ?? "system",
+  );
+  const accentPreset = useApp(
+    (state) => state.snapshot?.settings.accentPreset ?? "violet",
+  );
+  const reduceMotion = useApp(
+    (state) => state.snapshot?.settings.reduceMotion ?? false,
+  );
+  const updateSettings = useApp((state) => state.updateSettings);
   const page = useApp((state) => state.page);
 
   useEffect(() => {
@@ -43,12 +48,8 @@ export default function App() {
     window.__minaMounted = true;
   }, []);
 
-  useEffect(() => {
-    document.documentElement.classList.toggle("reduce-motion", reduceMotion);
-  }, [reduceMotion]);
-
-  // 对话页是切换成本最高的一页（消息 Markdown、输入框镜像层、Welcome SVG
-  // 滤镜）；挂载后常驻，切走只是隐藏，回来时不再重建整棵 DOM。
+  // 对话页是切换成本最高的一页（消息 Markdown、输入框镜像层、Welcome 入场
+  // 动效）；挂载后常驻，切走只是隐藏，回来时不再重建整棵 DOM。
   const chatMountedRef = useRef(false);
   if (page === "chat") chatMountedRef.current = true;
 
@@ -58,7 +59,7 @@ export default function App() {
     const focused = document.activeElement;
     if (
       focused instanceof HTMLElement &&
-      focused.closest('.page-layer[data-active="false"]')
+      focused.closest('[data-page-layer][data-active="false"]')
     ) {
       focused.blur();
     }
@@ -121,52 +122,71 @@ export default function App() {
     };
   }, []);
 
-  if (loading || !hasSnapshot) {
-    return (
-      <>
-        <ThemeSync />
-        <BootScreen />
-      </>
-    );
-  }
-
   return (
-    <div className="relative flex h-screen min-h-0 bg-shell text-ink">
-      <ThemeSync />
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-shell">
-        <Topbar />
-        <div className="flex min-h-0 flex-1">
-          <main className="relative min-h-0 flex-1 overflow-hidden">
-            {chatMountedRef.current ? (
-              <div
-                className="page-layer"
-                data-active={page === "chat" ? "true" : "false"}
-                aria-hidden={page === "chat" ? undefined : true}
-                inert={page === "chat" ? undefined : true}
-              >
-                <ChatPage />
-              </div>
-            ) : null}
-            {page === "resources" ? (
-              <div className="page-layer" data-active="true">
-                <ResourcesPage />
-              </div>
-            ) : null}
-            {page === "settings" ? (
-              <div className="page-layer" data-active="true">
-                <SettingsPage />
-              </div>
-            ) : null}
-            {reduceMotion ? null : (
-              <div key={page} className="page-switch-veil" aria-hidden="true" />
-            )}
-          </main>
+    // 主题全权交给 midou-ui：accent/mode/reducedMotion 由 settings 受控，
+    // 用户在界面里的改动经 onXxxChange 回流 updateSettings；MidouProvider
+    // 把 .dark / data-accent / .reduce-motion 同步到 <html>（取代旧版
+    // ThemeSync + applyAccent 的私有色板推导）。
+    <MidouProvider
+      accent={resolveAccentTheme(accentPreset)}
+      onAccentChange={(accent) => void updateSettings({ accentPreset: accent })}
+      mode={appearance}
+      onModeChange={(mode) => void updateSettings({ appearance: mode })}
+      reducedMotion={reduceMotion}
+      onReducedMotionChange={(reduced) =>
+        void updateSettings({ reduceMotion: reduced })
+      }
+    >
+      {loading || !hasSnapshot ? (
+        <BootScreen />
+      ) : (
+        <div className="relative flex h-screen min-h-0 bg-canvas text-ink">
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
+            <Topbar />
+            <div className="flex min-h-0 flex-1">
+              <main className="relative min-h-0 flex-1 overflow-hidden">
+                {chatMountedRef.current ? (
+                  <div
+                    data-page-layer
+                    data-active={page === "chat" ? "true" : "false"}
+                    aria-hidden={page === "chat" ? undefined : true}
+                    inert={page === "chat" ? undefined : true}
+                    className={cx(
+                      "absolute inset-0",
+                      page === "chat"
+                        ? "z-10 opacity-100"
+                        : "pointer-events-none z-0 opacity-[0.001]",
+                    )}
+                  >
+                    <ChatPage />
+                  </div>
+                ) : null}
+                {page === "resources" ? (
+                  <div
+                    data-page-layer
+                    data-active="true"
+                    className="absolute inset-0 z-10"
+                  >
+                    <ResourcesPage />
+                  </div>
+                ) : null}
+                {page === "settings" ? (
+                  <div
+                    data-page-layer
+                    data-active="true"
+                    className="absolute inset-0 z-10"
+                  >
+                    <SettingsPage />
+                  </div>
+                ) : null}
+              </main>
+            </div>
+          </div>
+          <FullscreenSync />
+          <CommandPalette />
         </div>
-      </div>
-      <FullscreenSync />
-      <GlassRepaintSync />
-      <ToastHost />
-      <CommandPalette />
-    </div>
+      )}
+      <Toaster position="top-center" />
+    </MidouProvider>
   );
 }

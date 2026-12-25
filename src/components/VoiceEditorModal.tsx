@@ -5,10 +5,11 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { Button, Callout, Field, Input, Modal, Segmented, Textarea } from "midou-ui";
+
 import { api, errorMessage } from "../lib/api";
 import type { VoiceDraft, VoiceGender, VoicePreset } from "../lib/types";
 import { useApp } from "../store";
-import { Button, Field, Input, Modal, Segmented, Textarea } from "./ui";
 
 const DEFAULT_SAMPLE_TEXT = "晚上好，今天想聊点什么？";
 
@@ -239,10 +240,6 @@ export function VoiceEditorModal({
 
   const handleDelete = async () => {
     if (!preset) return;
-    if (!confirmDelete) {
-      setConfirmDelete(true);
-      return;
-    }
     setSaving(true);
     try {
       const list = await api.deleteVoice(preset.id);
@@ -257,29 +254,43 @@ export function VoiceEditorModal({
     }
   };
 
+  const auditionLabel = auditionBusy
+    ? t("profiles.generating")
+    : playing
+      ? t("profiles.pauseAudition")
+      : t("profiles.audition");
+
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={preset ? t("profiles.voiceEditTitle", { name: preset.name }) : t("profiles.voiceNewTitle")}
       width={560}
+      closeLabel={t("common.close")}
       footer={
-        <>
-          {preset ? (
-            <>
-              {!preset.builtin ? (
-                <Button
-                  variant={confirmDelete ? "danger" : "ghost"}
-                  size="sm"
-                  icon="trash"
-                  disabled={saving}
-                  className="mr-auto"
-                  onClick={() => void handleDelete()}
-                >
-                  {confirmDelete ? t("profiles.confirmDelete") : t("profiles.delete")}
-                </Button>
-              ) : null}
-              {preset.builtin ? (
+        confirmDelete ? (
+          // 删除确认走库内 Callout：替换 footer 内容，确认按钮始终停在用户
+          // 点击删除时看到的位置（body 可滚动，放正文会被滚走）。
+          <Callout
+            tone="bad"
+            icon="alertCircle"
+            title={t("profiles.deleteConfirm")}
+            action={
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={saving}
+                onClick={() => void handleDelete()}
+              >
+                {t("profiles.delete")}
+              </Button>
+            }
+            onDismiss={() => setConfirmDelete(false)}
+          />
+        ) : (
+          <>
+            {preset ? (
+              preset.builtin ? (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -290,38 +301,49 @@ export function VoiceEditorModal({
                 >
                   {t("profiles.restoreDefaults")}
                 </Button>
-              ) : null}
-            </>
-          ) : (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={playing ? "pause" : "speaker"}
-              disabled={auditionBusy || saving}
-              className="mr-auto"
-              onClick={() => void toggleAudition()}
-            >
-              {auditionBusy ? t("profiles.generating") : playing ? t("profiles.pauseAudition") : t("profiles.audition")}
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="trash"
+                  disabled={saving}
+                  className="mr-auto"
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  {t("profiles.delete")}
+                </Button>
+              )
+            ) : (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={playing ? "pause" : "speaker"}
+                disabled={auditionBusy || saving}
+                className="mr-auto"
+                onClick={() => void toggleAudition()}
+              >
+                {auditionLabel}
+              </Button>
+            )}
+            {preset ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={playing ? "pause" : "speaker"}
+                disabled={auditionBusy || saving}
+                onClick={() => void toggleAudition()}
+              >
+                {auditionLabel}
+              </Button>
+            ) : null}
+            <Button variant="ghost" disabled={saving} onClick={onClose}>
+              {t("profiles.cancel")}
             </Button>
-          )}
-          {preset ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={playing ? "pause" : "speaker"}
-              disabled={auditionBusy || saving}
-              onClick={() => void toggleAudition()}
-            >
-              {auditionBusy ? t("profiles.generating") : playing ? t("profiles.pauseAudition") : t("profiles.audition")}
+            <Button variant="primary" loading={saving} onClick={() => void submit()}>
+              {t("profiles.save")}
             </Button>
-          ) : null}
-          <Button variant="ghost" disabled={saving} onClick={onClose}>
-            {t("profiles.cancel")}
-          </Button>
-          <Button variant="primary" loading={saving} onClick={() => void submit()}>
-            {t("profiles.save")}
-          </Button>
-        </>
+          </>
+        )
       }
     >
       <div className="space-y-4">
@@ -334,8 +356,7 @@ export function VoiceEditorModal({
               onChange={(event) => setForm({ ...form, name: event.target.value })}
             />
           </Field>
-          <div>
-            <span className="mb-1.5 block text-[12px] font-medium text-ink2">{t("profiles.genderLabel")}</span>
+          <Field label={t("profiles.genderLabel")}>
             <Segmented
               value={form.gender}
               onChange={(gender) => setForm({ ...form, gender })}
@@ -345,7 +366,7 @@ export function VoiceEditorModal({
                 { value: "other", label: t("profiles.genderOther") },
               ]}
             />
-          </div>
+          </Field>
         </div>
 
         <Field label={t("profiles.voiceTaglineLabel")} hint={t("profiles.voiceTaglineHint")}>
@@ -357,10 +378,7 @@ export function VoiceEditorModal({
           />
         </Field>
 
-        <Field
-          label={t("profiles.styleLabel")}
-          hint={t("profiles.styleHint")}
-        >
+        <Field label={t("profiles.styleLabel")} hint={t("profiles.styleHint")}>
           <Textarea
             rows={4}
             value={form.style}

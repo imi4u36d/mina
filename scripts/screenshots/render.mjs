@@ -139,10 +139,11 @@ const SHOTS = [
     page: "chat",
     theme: "light",
     fixtures: { ompChat: true },
-    // omp 模式：侧边栏顶部的引擎切换（Mina / code）与 composer 的「取消本轮/
-    // 工作目录」控件必须渲染。
+    // omp 模式：顶栏的引擎切换（Mina / code）与 composer 的「取消本轮/
+    // 工作目录」控件必须渲染。引擎切换在顶栏红绿灯行（见 CHANGELOG
+    // [Unreleased]「切换按钮移到顶栏」），断言范围随之从 aside 改为 header。
     assert: async (page) => {
-      if ((await page.locator("aside").getByText("code", { exact: true }).count()) === 0) {
+      if ((await page.locator("header").getByText("code", { exact: true }).count()) === 0) {
         throw new Error("code 引擎切换未渲染");
       }
     },

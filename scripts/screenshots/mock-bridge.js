@@ -125,6 +125,8 @@
     // 资源目录页：18+ 标记全表；缩略图 asset 协议失败后回落到数据 URL。
     adult_flags: () => fixtures.adultFlags ?? {},
     image_data_url: (args) => fixtures.imageData?.[args.path] ?? null,
+    // 对话附件：「添加图片」走系统文件选择器，harness 用 fixtures.attachmentPaths 注入路径列表。
+    pick_images: () => fixtures.attachmentPaths ?? [],
     // 事件订阅：记录事件名到回调的映射，供 __MINA_MOCK__.fire 使用。
     "plugin:event|listen": (args) => {
       if (args?.event && args?.handler !== undefined) {

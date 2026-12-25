@@ -28,12 +28,7 @@ export default {
   needEngine: "Select an engine first",
   needModel: "Download or select a model first",
   needVideoModel: "Configure and select a video model under Model providers first",
-  // lib data labels (accent presets, thinking levels, model family)
-  accentPeach: "Peach",
-  accentRose: "Rose",
-  accentTeal: "Celadon",
-  accentIndigo: "Indigo",
-  accentViolet: "Violet",
+  // lib data labels（思考等级）
   thinkOff: "Off",
   thinkOffDetail: "Answer directly without thinking",
   thinkLow: "Low",

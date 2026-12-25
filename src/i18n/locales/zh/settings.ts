@@ -52,9 +52,6 @@ export default {
   restoreDefaults: "恢复默认",
   accentPicked: "主题色：{{label}}",
   custom: "自定义",
-  accentCustomTitle: "选择自定义强调色",
-  accentUpdated: "主题色已更新",
-  accentPreview: "强调色",
   // general — toggles
   reduceMotion: "减少动态效果",
   reduceMotionDetail: "关闭淡入、呼吸与轨道动画",
@@ -134,6 +131,7 @@ export default {
   newVoice: "新建音色",
   voicePresets: "音色预设",
   builtin: "内置",
+  seedLabel: "种子",
   edit: "编辑",
   voiceDeleted: "已删除「{{name}}」",
   confirmDelete: "确认删除",
@@ -163,6 +161,7 @@ export default {
   personaRestored: "已恢复「{{name}}」默认设定",
   personaDeleted: "已删除「{{name}}」",
   // about
+  aboutName: "米娜",
   aboutTagline: "连接云端或本机 mimi 模型提供商的对话 Agent",
   aboutDesktopRebuild: "纯 Agent",
   supportDir: "支持目录",

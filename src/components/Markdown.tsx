@@ -15,33 +15,44 @@ import {
 import { useTranslation } from "react-i18next";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { CopyButton, copyText, cx } from "midou-ui";
 
 import i18n from "../i18n";
 import { api, errorMessage } from "../lib/api";
-import { copyText } from "../lib/format";
 import { useApp } from "../store";
-import { CopyButton } from "./ui";
 
 const REMARK_PLUGINS = [remarkGfm];
+
+/// 正文排版基线：旧版 .md 私有样式的 token 等价物（字号 / 行高 / 墨色），
+/// 各 Markdown 元素的具体样式全部落在 components 映射里。
+const PROSE = "text-[13.5px] leading-[1.7] text-ink";
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const { t } = useTranslation();
   const child = Children.toArray(children)[0];
+  const shell =
+    "my-2.5 overflow-hidden rounded-[10px] border border-line bg-well";
   if (!isValidElement(child)) {
-    return <pre>{children}</pre>;
+    return (
+      <pre
+        className={`${shell} max-h-[520px] overflow-auto p-3.5 font-mono text-[12.5px] leading-5 text-ink`}
+      >
+        {children}
+      </pre>
+    );
   }
   const props = child.props as { className?: string; children?: ReactNode };
   const text = String(props.children ?? "").replace(/\n$/, "");
   const language = /language-([\w+#-]+)/.exec(props.className ?? "")?.[1];
   return (
-    <div className="md-codeblock my-2.5 overflow-hidden rounded-[10px]">
-      <div className="md-codeblock-header flex h-8 items-center justify-between px-3">
+    <div className={shell}>
+      <div className="flex h-8 items-center justify-between border-b border-line/70 px-3">
         <span className="font-mono text-[10.5px] font-medium tracking-[0.03em] text-ink3">
           {language ?? "text"}
         </span>
         <CopyButton text={text} label={t("chat.copyCode")} size="iconXs" />
       </div>
-      <pre className="max-h-[520px] overflow-auto bg-transparent p-3.5 text-[12.5px]">
+      <pre className="max-h-[520px] overflow-auto bg-transparent p-3.5 font-mono text-[12.5px] leading-5 text-ink">
         <code>{text}</code>
       </pre>
     </div>
@@ -49,7 +60,55 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 }
 
 const MARKDOWN_COMPONENTS: Components = {
-  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  h1: ({ children }) => (
+    <h1 className="mb-2 mt-4 text-[17px] font-semibold tracking-[-0.01em] text-ink first:mt-0">
+      {children}
+    </h1>
+  ),
+  h2: ({ children }) => (
+    <h2 className="mb-2 mt-4 text-[15.5px] font-semibold tracking-[-0.01em] text-ink first:mt-0">
+      {children}
+    </h2>
+  ),
+  h3: ({ children }) => (
+    <h3 className="mb-1.5 mt-3.5 text-[14px] font-semibold text-ink first:mt-0">
+      {children}
+    </h3>
+  ),
+  h4: ({ children }) => (
+    <h4 className="mb-1.5 mt-3 text-[13.5px] font-semibold text-ink first:mt-0">
+      {children}
+    </h4>
+  ),
+  h5: ({ children }) => (
+    <h5 className="mb-1 mt-3 text-[13px] font-semibold text-ink first:mt-0">
+      {children}
+    </h5>
+  ),
+  h6: ({ children }) => (
+    <h6 className="mb-1 mt-3 text-[12.5px] font-semibold text-ink first:mt-0">
+      {children}
+    </h6>
+  ),
+  p: ({ children }) => (
+    <p className="my-2 first:mt-0 last:mb-0">{children}</p>
+  ),
+  ul: ({ children }) => (
+    <ul className="my-2 list-disc space-y-1 pl-5 marker:text-ink3">
+      {children}
+    </ul>
+  ),
+  ol: ({ children }) => (
+    <ol className="my-2 list-decimal space-y-1 pl-5 marker:text-ink3">
+      {children}
+    </ol>
+  ),
+  li: ({ children }) => <li className="text-ink">{children}</li>,
+  blockquote: ({ children }) => (
+    <blockquote className="my-2 border-l-2 border-line-strong/70 pl-3 text-ink2">
+      {children}
+    </blockquote>
+  ),
   a: ({ href, children }) => (
     <a
       href={href}
@@ -68,14 +127,70 @@ const MARKDOWN_COMPONENTS: Components = {
           });
         }
       }}
+      className="cursor-pointer text-accent underline-offset-2 hover:underline"
     >
       {children}
     </a>
   ),
+  strong: ({ children }) => (
+    <strong className="font-semibold text-ink">{children}</strong>
+  ),
+  em: ({ children }) => (
+    <em className="italic">{children}</em>
+  ),
+  del: ({ children }) => (
+    <del className="text-ink3 line-through">{children}</del>
+  ),
+  hr: () => <hr className="my-3 border-line" />,
+  img: ({ src, alt }) => (
+    <img
+      src={src}
+      alt={alt ?? ""}
+      loading="lazy"
+      decoding="async"
+      draggable={false}
+      className="my-2 max-w-full rounded-[10px] border border-line"
+    />
+  ),
   table: ({ children }) => (
-    <div className="my-2.5 overflow-x-auto rounded-[10px] border border-line bg-surface/50 dark:bg-white/[0.015]">
-      <table className="!my-0">{children}</table>
+    <div className="my-2.5 overflow-x-auto rounded-[10px] border border-line bg-surface/50">
+      <table className="m-0 w-full border-collapse text-[12.5px]">
+        {children}
+      </table>
     </div>
+  ),
+  thead: ({ children }) => <thead className="bg-well/70">{children}</thead>,
+  tbody: ({ children }) => <tbody>{children}</tbody>,
+  tr: ({ children }) => (
+    <tr className="border-t border-line/70 first:border-t-0">{children}</tr>
+  ),
+  th: ({ children }) => (
+    <th className="px-2.5 py-1.5 text-left font-medium text-ink">{children}</th>
+  ),
+  td: ({ children }) => (
+    <td className="px-2.5 py-1.5 align-top text-ink2">{children}</td>
+  ),
+  // 行内代码；围栏代码块由 pre（CodeBlock）接管，这里透传 className 是为了
+  // CodeBlock 仍能从 code 元素上解析出 language-* 标记。
+  code: ({ className, children }) => (
+    <code
+      className={cx(
+        "rounded-[5px] border border-line/70 bg-well px-1 py-px font-mono text-[0.92em] text-ink",
+        className,
+      )}
+    >
+      {children}
+    </code>
+  ),
+  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  input: ({ type, checked }) => (
+    <input
+      type={type ?? "checkbox"}
+      checked={Boolean(checked)}
+      disabled
+      readOnly
+      className="mr-1.5 size-3.5 shrink-0 translate-y-px cursor-default accent-[var(--accent)] align-middle"
+    />
   ),
 };
 
@@ -341,7 +456,7 @@ const BLOCK_RENDER_MIN_CHARS = 8_000;
 const DOCUMENT_CONTEXT = /(^|\n) {0,3}\[[^\]]+\]:/;
 
 /**
- * 流式与已完成消息共用同一棵块树。流式结束只把外层 `md-streaming` 类去掉，
+ * 流式与已完成消息共用同一棵块树。流式结束只把外层排版类去掉，
  * `MarkdownBlock` 的 props 与 key 都没变，memo 命中、DOM 原地复用，不再整段重解析。
  */
 function MarkdownBlocks({
@@ -361,7 +476,7 @@ function MarkdownBlocks({
   }, [visibleText, streaming, onRender]);
 
   return (
-    <div className={streaming ? "md md-streaming" : "md"}>
+    <div className={PROSE}>
       {blocks.map((block, index) => (
         <MarkdownBlock key={index} text={block} />
       ))}
@@ -409,5 +524,5 @@ export const MarkdownView = memo(function MarkdownView({
       markdownCacheChars -= oldest.length;
     }
   }
-  return <div className="md">{body}</div>;
+  return <div className={PROSE}>{body}</div>;
 });

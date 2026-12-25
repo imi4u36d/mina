@@ -8,7 +8,6 @@ export default {
   close: "Close",
   search: "Search",
   select: "Select",
-  selectModel: "Select model",
 
   // Capability labels & filters
   capAll: "All capabilities",

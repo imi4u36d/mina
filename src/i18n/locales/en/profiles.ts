@@ -16,7 +16,7 @@ export default {
   deleted: "Deleted \"{{name}}\"",
   editTitle: "Edit identity · {{name}}",
   newTitle: "New identity preset",
-  confirmDelete: "Click again to confirm",
+  deleteConfirm: "Delete this?",
   delete: "Delete",
   restoreDefaults: "Restore preset defaults",
   cancel: "Cancel",

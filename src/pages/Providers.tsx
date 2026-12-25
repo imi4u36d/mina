@@ -4,24 +4,27 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { Icon, type IconName } from "../components/Icon";
 import {
   Button,
+  Card,
+  cx,
   Empty,
   Field,
+  Icon,
+  type IconName,
   IconButton,
   Input,
   Modal,
-  PanelToolbar,
   Pill,
   Row,
   Segmented,
   Select,
+  SettingsGroup,
   Switch,
   Tag,
   Textarea,
-  cx,
-} from "../components/ui";
+  Toolbar,
+} from "midou-ui";
 import { api, errorMessage } from "../lib/api";
 import type {
   ProviderDefaultRole,
@@ -167,17 +170,20 @@ const FALLBACK_PRESETS: readonly ProviderPreset[] = [
   },
 ];
 
-const PROVIDER_MARKS: Record<string, { icon: IconName; color: string }> = {
-  openai: { icon: "spark", color: "#10a37f" },
-  "mimi-local": { icon: "terminal", color: "#fb923c" },
-  anthropic: { icon: "globe", color: "#d97757" },
-  deepseek: { icon: "bolt", color: "#6f8cff" },
-  openrouter: { icon: "transfer", color: "#8b7cf6" },
-  gemini: { icon: "spark", color: "#6ea8fe" },
-  ollama: { icon: "terminal", color: "#a78bfa" },
-  lmstudio: { icon: "chip", color: "#38bdf8" },
-  siliconflow: { icon: "bolt", color: "#a78bfa" },
-  custom: { icon: "sliders", color: "#94a3b8" },
+// 提供商徽标：旧版按模板内嵌品牌 hex 色板（违反 midou token 契约，暗色与
+// 多强调色下失真），收敛为 well 底 + line 边 + ink2 图标的中性瓦片，仅保留
+// 每模板的语义图标；亮暗/强调色全部交给主题 token。
+const PROVIDER_MARKS: Record<string, IconName> = {
+  openai: "spark",
+  "mimi-local": "terminal",
+  anthropic: "globe",
+  deepseek: "bolt",
+  openrouter: "transfer",
+  gemini: "spark",
+  ollama: "terminal",
+  lmstudio: "chip",
+  siliconflow: "bolt",
+  custom: "sliders",
 };
 
 const CAPABILITY_ICONS: Record<ProviderModelCapability, IconName> = {
@@ -187,6 +193,13 @@ const CAPABILITY_ICONS: Record<ProviderModelCapability, IconName> = {
   reasoning: "spark",
   speech: "speaker",
   audio: "speaker",
+  image: "image",
+  video: "film",
+};
+
+const ROLE_ICONS: Record<ProviderDefaultRole, IconName> = {
+  chat: "chat",
+  speech: "speaker",
   image: "image",
   video: "film",
 };
@@ -421,26 +434,21 @@ function ProviderMark({
   template: string;
   size?: number;
 }) {
-  const mark = PROVIDER_MARKS[template] ?? PROVIDER_MARKS.custom;
+  const icon = PROVIDER_MARKS[template] ?? PROVIDER_MARKS.custom;
   return (
     <span
       aria-hidden="true"
-      className="inline-flex shrink-0 select-none items-center justify-center rounded-[10px] border"
-      style={{
-        width: size,
-        height: size,
-        color: mark.color,
-        backgroundColor: `color-mix(in oklab, ${mark.color} 13%, var(--well))`,
-        borderColor: `color-mix(in oklab, ${mark.color} 25%, var(--line))`,
-      }}
+      className="inline-flex shrink-0 select-none items-center justify-center rounded-lg border border-line bg-well text-ink2"
+      style={{ width: size, height: size }}
     >
-      <Icon name={mark.icon} size={Math.round(size * 0.5)} />
+      <Icon name={icon} size={Math.round(size * 0.5)} />
     </span>
   );
 }
 
 export function ProvidersPage() {
   const { t } = useTranslation("providers");
+  const { t: tCommon } = useTranslation("common");
   const providers = useApp((state) => state.snapshot?.providers) ?? EMPTY_PROVIDERS;
   const providerDefaults =
     useApp((state) => state.snapshot?.providerDefaults) ?? EMPTY_DEFAULTS;
@@ -703,8 +711,16 @@ export function ProvidersPage() {
     <>
       <div className="h-full overflow-y-auto">
         <div className="mx-auto w-full max-w-[1120px] space-y-4 px-1 pb-12 pt-0.5">
-          <PanelToolbar
-            actions={
+          <Toolbar
+            left={
+              <span className="inline-flex items-center gap-1.5 text-[11.5px] text-ink3">
+                <Icon name="globe" size={13} className="text-ink3" />
+                <span>
+                  {t("summary", { providers: providers.length, models: modelCount })}
+                </span>
+              </span>
+            }
+            right={
               <>
                 <IconButton
                   size="iconSm"
@@ -724,20 +740,14 @@ export function ProvidersPage() {
                 </Button>
               </>
             }
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <Icon name="globe" size={13} className="text-ink3" />
-              <span>{t("summary", { providers: providers.length, models: modelCount })}</span>
-            </span>
-          </PanelToolbar>
+          />
 
           {providers.length === 0 ? (
-            <section className="settings-card animate-fade-up rounded-[14px] px-5 py-8">
+            <Card padding="none" className="px-5 py-8">
               <Empty
                 icon="globe"
                 title={t("emptyTitle")}
                 detail={t("emptyDetail")}
-                className="!py-2"
                 action={
                   <Button
                     size="sm"
@@ -763,7 +773,7 @@ export function ProvidersPage() {
                       key={preset.id}
                       type="button"
                       onClick={() => openEditor(null, preset.id)}
-                      className="group flex items-center gap-3 rounded-[12px] border border-line/75 bg-well/30 p-3 text-left transition-[border-color,background-color,box-shadow,transform] duration-150 hover:border-line-strong hover:bg-well/65 active:scale-[0.99] tactile dark:bg-white/[0.025] dark:hover:bg-white/[0.055]"
+                      className="group flex items-center gap-3 rounded-xl border border-line/75 bg-well/30 p-3 text-left transition-[border-color,background-color] duration-150 hover:border-line-strong hover:bg-well/65"
                     >
                       <ProviderMark template={preset.id} size={34} />
                       <span className="min-w-0 flex-1">
@@ -782,13 +792,13 @@ export function ProvidersPage() {
                       <Icon
                         name="chevronRight"
                         size={12}
-                        className="shrink-0 text-ink3 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-ink2"
+                        className="shrink-0 text-ink3 transition-colors duration-150 group-hover:text-ink2"
                       />
                     </button>
                   ))}
                 </div>
               </div>
-            </section>
+            </Card>
           ) : (
             <>
               <div className="space-y-3">
@@ -810,50 +820,40 @@ export function ProvidersPage() {
                 ))}
               </div>
 
-              <section className="settings-card rounded-[14px] px-5 py-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[13.5px] font-semibold text-ink">
-                      {t("defaults.title")}
-                    </div>
-                    <div className="mt-0.5 max-w-[680px] text-[11.5px] leading-[1.5] text-ink3">
-                      {t("defaults.detail")}
-                    </div>
-                  </div>
-                </div>
-                <div className="mt-3.5 grid gap-3 sm:grid-cols-2">
+              {/* 全局默认角色：SettingsGroup + Row 的 macOS 偏好设置范式取代
+                  旧版自绘角色瓦片；updateProviderDefault 对任意 defaultBusy 早退，
+                  所以忙碌态必须锁住整个分组（只锁当前行会让其他角色看起来可点、
+                  选中后却被静默丢弃）；aria-busy 也落在分组容器上（Row 不透传
+                  aria 属性）。 */}
+              <SettingsGroup
+                title={t("defaults.title")}
+                description={t("defaults.detail")}
+              >
+                <div
+                  aria-busy={defaultBusy !== null ? true : undefined}
+                  className={cx(
+                    defaultBusy !== null && "pointer-events-none opacity-65",
+                  )}
+                >
                   {DEFAULT_ROLES.map((role) => {
                     const current = providerDefaults[role];
                     const value = current ? encodeTarget(current) : "";
                     const options = buildDefaultOptions(role);
                     return (
-                      <div
+                      <Row
                         key={role}
-                        aria-busy={defaultBusy === role || undefined}
-                        className={cx(
-                          "rounded-[11px] border border-line/75 bg-well/35 px-3.5 py-3 transition-opacity",
-                          defaultBusy && "pointer-events-none opacity-65",
-                        )}
+                        title={
+                          <span className="inline-flex items-center gap-1.5">
+                            <Icon
+                              name={ROLE_ICONS[role]}
+                              size={12.5}
+                              className="text-accent"
+                            />
+                            {roleLabel(role, t)}
+                          </span>
+                        }
+                        detail={t(`roleHints.${role}`)}
                       >
-                        <div className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
-                          <Icon
-                            name={
-                              role === "chat"
-                                ? "chat"
-                                : role === "speech"
-                                  ? "speaker"
-                                  : role === "image"
-                                    ? "image"
-                                    : "film"
-                            }
-                            size={12.5}
-                            className="text-accent"
-                          />
-                          <span>{roleLabel(role, t)}</span>
-                        </div>
-                        <div className="mt-0.5 text-[10.5px] leading-[1.45] text-ink3">
-                          {t(`roleHints.${role}`)}
-                        </div>
                         <Select
                           size="sm"
                           value={value}
@@ -861,14 +861,14 @@ export function ProvidersPage() {
                           onChange={(next) =>
                             void updateProviderDefault(role, next)
                           }
-                          className="mt-2 w-full"
-                          menuWidth={280}
+                          className="w-80"
+                          menuWidth={320}
                         />
-                      </div>
+                      </Row>
                     );
                   })}
                 </div>
-              </section>
+              </SettingsGroup>
             </>
           )}
         </div>
@@ -891,6 +891,7 @@ export function ProvidersPage() {
         }}
         title={t("deleteModal.title")}
         width={440}
+        closeLabel={tCommon("close")}
         footer={
           <>
             <Button
@@ -916,7 +917,7 @@ export function ProvidersPage() {
             count: deleteTarget?.models.length ?? 0,
           })}
         </p>
-        <div className="mt-2 space-y-1 rounded-[9px] bg-well px-2.5 py-2">
+        <div className="mt-2 space-y-1 rounded-lg bg-well px-2.5 py-2">
           <div className="font-mono text-[11px] text-ink">
             {deleteTarget?.baseUrl}
           </div>
@@ -962,13 +963,10 @@ function ProviderCard({
   const remainingModels = provider.models.length - visibleModels.length;
 
   return (
-    <section
-      className={cx(
-        "settings-card rounded-[14px] p-4 transition-[border-color,box-shadow,opacity]",
-        provider.active &&
-          "bg-accent-soft/15 ring-1 ring-accent-line/70 dark:bg-accent-soft/10",
-        !provider.enabled && "opacity-85",
-      )}
+    <Card
+      selected={provider.active}
+      padding="sm"
+      className={cx(!provider.enabled && "opacity-85")}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
@@ -979,14 +977,10 @@ function ProviderCard({
                 {provider.name}
               </span>
               {provider.active ? (
-                <Pill tone="accent" className="px-2 text-[10px]">
-                  {t("provider.active")}
-                </Pill>
+                <Pill tone="accent">{t("provider.active")}</Pill>
               ) : null}
               {!provider.enabled ? (
-                <Pill className="px-2 text-[10px]">
-                  {t("provider.disabled")}
-                </Pill>
+                <Pill>{t("provider.disabled")}</Pill>
               ) : null}
               {defaultRoles.map((role) => (
                 <Tag key={role}>
@@ -1028,7 +1022,7 @@ function ProviderCard({
       </div>
 
       <div
-        className="selectable mt-2 truncate font-mono text-[11px] leading-5 text-ink2"
+        className="select-text mt-2 truncate font-mono text-[11px] leading-5 text-ink2"
         title={provider.baseUrl}
       >
         {provider.baseUrl}
@@ -1042,7 +1036,7 @@ function ProviderCard({
           <Tag key={model.id}>{model.name || model.id}</Tag>
         ))}
         {remainingModels > 0 ? (
-          <span className="font-mono text-[10px] text-ink3">
+          <span className="font-mono text-[10px] tabular-nums text-ink3">
             {t("provider.moreModels", { count: remainingModels })}
           </span>
         ) : null}
@@ -1075,23 +1069,14 @@ function ProviderCard({
             : t("provider.refreshModels")}
         </Button>
         {testResult ? (
-          <span
-            className={cx(
-              "inline-flex min-w-0 items-center gap-1 truncate text-[10.5px]",
-              testResult.ok ? "text-good" : "text-bad",
-            )}
-            title={testResult.message}
-          >
-            <Icon
-              name={testResult.ok ? "check" : "warning"}
-              size={11}
-              className="shrink-0"
-            />
-            <span className="truncate">
+          /* 测试结果用 Pill 语义色调呈现；完整 message 保留在原生 title 中——
+             Tooltip 弹层是 nowrap 的，装不下长错误文本。 */
+          <span title={testResult.message}>
+            <Pill tone={testResult.ok ? "good" : "bad"} dot>
               {testResult.ok
                 ? t("provider.testOk", { latency: testResult.latencyMs })
                 : t("provider.testFailed")}
-            </span>
+            </Pill>
           </span>
         ) : null}
 
@@ -1106,16 +1091,15 @@ function ProviderCard({
           </Button>
           <Button
             size="xs"
-            variant="ghost"
+            variant="danger"
             icon="trash"
-            className="text-bad hover:text-bad"
             onClick={onDelete}
           >
             {t("provider.delete")}
           </Button>
         </div>
       </div>
-    </section>
+    </Card>
   );
 }
 
@@ -1137,6 +1121,7 @@ function ProviderEditorModal({
   onProvidersChanged: (providers: ProviderView[]) => void;
 }) {
   const { t } = useTranslation("providers");
+  const { t: tCommon } = useTranslation("common");
   const toast = useApp((state) => state.toast);
 
   const templatePresets = useMemo(() => {
@@ -1335,6 +1320,7 @@ function ProviderEditorModal({
             : t("editor.newTitle")
         }
         width={680}
+        closeLabel={tCommon("close")}
         footer={
           <>
             <Button variant="ghost" disabled={saving} onClick={onClose}>
@@ -1450,8 +1436,10 @@ function ProviderEditorModal({
             />
           </Field>
 
+          {/* 内嵌开关组用 Card variant="well"（库的内凹容器）取代旧版手写
+              bg-well 瓦片；Row 自带行分隔线，末行自动去线。 */}
           {provider?.hasApiKey ? (
-            <div className="rounded-[12px] border border-line bg-well/35 px-3.5">
+            <Card variant="well" padding="none" className="px-3.5">
               <Row
                 title={t("editor.clearApiKey")}
                 detail={t("editor.clearApiKeyHint")}
@@ -1468,10 +1456,10 @@ function ProviderEditorModal({
                   label={t("editor.clearApiKey")}
                 />
               </Row>
-            </div>
+            </Card>
           ) : null}
 
-          <div className="rounded-[12px] border border-line bg-well/35 px-3.5">
+          <Card variant="well" padding="none" className="px-3.5">
             <Row
               title={t("editor.enabled")}
               detail={t("editor.enabledHint")}
@@ -1494,20 +1482,19 @@ function ProviderEditorModal({
                 label={t("editor.sendExtraSampling")}
               />
             </Row>
-          </div>
+          </Card>
 
           <Field
             label={t("editor.extraHeaders")}
             hint={t("editor.extraHeadersHint")}
+            error={headerError ? t("editor.extraHeadersInvalid") : undefined}
           >
             <Textarea
               rows={3}
               value={draft.extraHeadersText}
               spellCheck={false}
-              className={cx(
-                "font-mono text-[11.5px]",
-                headerError && "!border-bad focus:!border-bad",
-              )}
+              error={headerError}
+              className="font-mono text-[11.5px]"
               placeholder={t("editor.extraHeadersPlaceholder")}
               onChange={(event) => {
                 setHeaderError(false);
@@ -1517,19 +1504,14 @@ function ProviderEditorModal({
                 });
               }}
             />
-            {headerError ? (
-              <div className="mt-1.5 text-[11px] leading-4 text-bad">
-                {t("editor.extraHeadersInvalid")}
-              </div>
-            ) : null}
           </Field>
 
-          <div className="rounded-[12px] border border-line bg-well/35 p-3.5">
+          <Card variant="well" padding="sm">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
                   <span>{t("editor.modelsTitle")}</span>
-                  <span className="num rounded-[5px] bg-well px-1.5 py-px font-mono text-[10px] font-normal text-ink3">
+                  <span className="rounded-md bg-surface px-1.5 py-px font-mono text-[10px] font-normal tabular-nums text-ink3">
                     {draft.models.length}
                   </span>
                 </div>
@@ -1578,7 +1560,7 @@ function ProviderEditorModal({
             </div>
 
             {draft.models.length === 0 ? (
-              <div className="mt-2.5 rounded-[9px] border border-dashed border-line px-3 py-6 text-center">
+              <div className="mt-2.5 rounded-lg border border-dashed border-line px-3 py-6 text-center">
                 <div className="text-[11.5px] font-medium text-ink2">
                   {t("editor.modelsEmpty")}
                 </div>
@@ -1587,7 +1569,7 @@ function ProviderEditorModal({
                 </div>
               </div>
             ) : (
-              <div className="mt-2.5 max-h-[260px] divide-y divide-line/70 overflow-y-auto rounded-[10px] border border-line/75 bg-surface/70 dark:bg-black/10">
+              <div className="mt-2.5 max-h-[260px] divide-y divide-line/70 overflow-y-auto rounded-lg border border-line/75 bg-surface/70">
                 {draft.models.map((model) => (
                   <div
                     key={model.id}
@@ -1615,12 +1597,12 @@ function ProviderEditorModal({
                           </span>
                         )}
                         {model.contextWindow ? (
-                          <span className="num font-mono text-[9.5px] text-ink3">
+                          <span className="font-mono text-[9.5px] tabular-nums text-ink3">
                             ctx {model.contextWindow.toLocaleString()}
                           </span>
                         ) : null}
                         {model.maxOutputTokens ? (
-                          <span className="num font-mono text-[9.5px] text-ink3">
+                          <span className="font-mono text-[9.5px] tabular-nums text-ink3">
                             out {model.maxOutputTokens.toLocaleString()}
                           </span>
                         ) : null}
@@ -1637,11 +1619,11 @@ function ProviderEditorModal({
                       />
                       <IconButton
                         size="iconXs"
+                        variant="danger"
                         icon="trash"
                         label={t("editor.removeModel", {
                           name: model.name || model.id,
                         })}
-                        className="text-bad hover:text-bad"
                         onClick={() => removeModel(model.id)}
                       />
                     </div>
@@ -1652,7 +1634,7 @@ function ProviderEditorModal({
             <div className="mt-2 text-[10.5px] text-ink3">
               {t("editor.modelsSaveWithProvider")}
             </div>
-          </div>
+          </Card>
         </div>
       </Modal>
 
@@ -1684,6 +1666,7 @@ function ModelEditorModal({
   onSave: (model: ProviderModel) => void;
 }) {
   const { t } = useTranslation("providers");
+  const { t: tCommon } = useTranslation("common");
   const toast = useApp((state) => state.toast);
   const [modelId, setModelId] = useState("");
   const [name, setName] = useState("");
@@ -1758,6 +1741,7 @@ function ModelEditorModal({
         originalId ? t("editor.editModelTitle") : t("editor.addModelTitle")
       }
       width={540}
+      closeLabel={tCommon("close")}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -1828,6 +1812,9 @@ function ModelEditorModal({
           </Field>
         </div>
 
+        {/* 能力多选芯片：保留原生 button + aria-pressed 的键盘语义与选中对勾，
+            选中态走 accent token；旧版手写按压回弹与缩放反馈移除，按压质感
+            交给库按钮体系，这里只保留颜色过渡。 */}
         <div>
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-[12.5px] font-medium text-ink2">
@@ -1847,7 +1834,7 @@ function ModelEditorModal({
                   aria-pressed={selected}
                   onClick={() => toggleCapability(capability)}
                   className={cx(
-                    "inline-flex h-[30px] items-center gap-1.5 rounded-[8px] border px-2.5 text-[11.5px] font-medium transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] tactile",
+                    "inline-flex h-[30px] items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors duration-150",
                     selected
                       ? "border-accent-line bg-accent-soft text-accent"
                       : "border-line bg-well/35 text-ink2 hover:border-line-strong hover:bg-well/70 hover:text-ink",

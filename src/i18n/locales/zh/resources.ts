@@ -18,6 +18,7 @@ export default {
   delete: "删除",
   deleteConfirm: "确认删除",
   deleteCancel: "取消",
+  deleteHint: "文件将从磁盘移除，且无法恢复。",
   deleted: "已删除",
   empty: "还没有生成过图片或视频",
   emptyFiltered: "没有匹配的资源",

@@ -3,12 +3,10 @@
 export default {
   // Chrome.tsx — Topbar
   settings: "设置",
-  settingsTooltip: "设置  ⌘,",
   engineStarting: "{{name}} 正在启动",
   engineStopped: "{{name}} 已停止",
   overview: "概览",
   chat: "对话",
-  pageSwitch: "页面切换",
   decodeRate: "实时解码速度",
   // Chrome.tsx — engine status glyph
   noEngineInstalled: "还没有安装引擎",
@@ -28,18 +26,11 @@ export default {
   bootFatal: "界面没有连上 Rust 后端",
   retry: "重试",
   bootLoading: "正在读取引擎、模型与会话…",
-  // ui.tsx — shared primitives
-  search: "搜索",
+  // 共享 primitive——midou 组件 label props 用词
   clearSearch: "清除搜索",
-  selectPlaceholder: "请选择",
   close: "关闭",
-  copy: "复制",
   copied: "已复制",
   attachment: "附件",
-  // ToastHost.tsx
-  copyErrorDetails: "复制错误详情",
+  
   copyDetails: "复制详情",
-  dismissNotification: "关闭通知",
-  clickToDismiss: "点击关闭",
-  notifications: "通知",
 };

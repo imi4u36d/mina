@@ -18,6 +18,7 @@ export default {
   delete: "Delete",
   deleteConfirm: "Delete",
   deleteCancel: "Cancel",
+  deleteHint: "The file will be removed from disk. This cannot be undone.",
   deleted: "Deleted",
   empty: "No images or videos have been generated yet",
   emptyFiltered: "No resources match",

@@ -80,9 +80,9 @@ make app                                        # 构建 release .app
 
 - **Rust**：`cargo fmt` 与 `cargo clippy --all-targets` 必须干净。错误用 `Result` 往上传，
   不在请求路径上 `unwrap()` 运行期输入；用户可见失败写日志前先脱敏。
-- **TypeScript / React**：严格 `tsc`；组件从 store 读取快照，只订阅需要的字段。沿用
-  `src/index.css` 的设计 token 与 `components/ui.tsx` 的组件，不引入第二套色板、圆角或
-  动画曲线。
+- **TypeScript / React**：严格 `tsc`；组件从 store 读取快照，只订阅需要的字段。视觉原件
+  一律用 `midou-ui` 组件与语义 token（`src/index.css` 只做 Tailwind 入口与 token 桥接），
+  不写私有组件、私有样式，不引入第二套色板、圆角或动画曲线。
 - **注释：设计说明写中文，面向外部贡献者的接口文档写英文。** 同文件不要混。注释解释
   「为什么」，不解释「做了什么」。
 - 新增设置入口放入现有七个分区；新增页面应克制，只为当前 Agent 能力服务。

@@ -38,8 +38,9 @@
 - **注释**：设计说明写中文，对外接口文档写英文，同文件不混；注释解释「为什么」。
 - **状态与桥**：页面从 `src/store.ts` 读快照、只订阅需要的字段；后端调用一律走
   `src/lib/api.ts` 的 `invoke`，新 Tauri 命令在 `src-tauri/src/commands.rs` 注册。
-- **样式**：沿用 `src/index.css` 的设计 token 与 `components/ui.tsx` 的组件；
-  不引入第二套色板、圆角或动画曲线。
+- **样式**：视觉原件一律用 `midou-ui` 组件与语义 token（`src/index.css` 只做
+  Tailwind 入口与 token 桥接）；不写私有组件、私有样式，不引入第二套色板、
+  圆角或动画曲线。
 - 不重新引入 CONTRIBUTING 禁止的能力（本地引擎启停、前端直连模型服务、
   引擎概览 / 日志页等）。
 
