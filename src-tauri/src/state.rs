@@ -282,11 +282,14 @@ impl AppState {
 
     /// Project configured model providers into the same view shape the chat
     /// and model picker use for local engines. They never enter `engines`, so
-    /// the local engine and model management pages stay unchanged.
+    /// the local engine and model management pages stay unchanged. Disabled
+    /// providers are left out: the picker must not offer models that the
+    /// backend would reject with 「提供商已禁用」.
     pub fn provider_engine_views(&self) -> Vec<EngineView> {
         self.providers
             .views()
             .into_iter()
+            .filter(|provider| provider.enabled)
             .map(provider_engine_view)
             .collect()
     }
