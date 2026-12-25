@@ -1,9 +1,9 @@
 name: CI
 
 on:
+  # CI 只在发布版本（打 v* tag）时执行。
   push:
-    branches: [main]
-  pull_request:
+    tags: ["v*"]
 
 concurrency:
   group: ci-${{ github.ref }}
