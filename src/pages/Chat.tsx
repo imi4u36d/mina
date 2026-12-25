@@ -1560,12 +1560,20 @@ function ReasoningRow({
           )}
         />
         {live && !open ? (
-          <ThinkingIndicator
-            variant="shimmer"
-            label={t("chat.thinkingNow")}
-            meta={tail || undefined}
-            className="!min-w-0 !flex-1 !justify-start !border-transparent !bg-transparent !px-0 !py-0"
-          />
+          <>
+            {/* 尾巴不进库的 meta 槽：meta wrapper 不参与收缩（min-content 撑宽），
+                长尾巴会溢出列宽、把滚动容器撑出横向滚动条；改为行内独立 truncate。 */}
+            <ThinkingIndicator
+              variant="shimmer"
+              label={t("chat.thinkingNow")}
+              className="!min-w-0 flex-none !justify-start !border-transparent !bg-transparent !px-0 !py-0"
+            />
+            {tail ? (
+              <span className="min-w-0 flex-1 truncate border-l border-line pl-2 font-mono text-[11px] text-ink3">
+                {tail}
+              </span>
+            ) : null}
+          </>
         ) : (
           <>
             <span className="shrink-0 text-[12.5px] font-medium text-ink2">
@@ -1854,14 +1862,11 @@ function StreamingToolList({
             variant="shimmer"
             label={t("chat.callingTool")}
             meta={
-              <span className="flex min-w-0 items-center gap-1.5">
-                <span className="shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] tabular-nums text-ink3">
-                  {t("chat.itemCount", { count: tools.length })}
-                </span>
-                {tail ? <span className="min-w-0 flex-1 truncate">{tail}</span> : null}
+              <span className="shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] tabular-nums text-ink3">
+                {t("chat.itemCount", { count: tools.length })}
               </span>
             }
-            className="!min-w-0 !flex-1 !justify-start !border-transparent !bg-transparent !px-0 !py-0"
+            className="!min-w-0 flex-none !justify-start !border-transparent !bg-transparent !px-0 !py-0"
           />
         ) : (
           <>
@@ -1878,6 +1883,12 @@ function StreamingToolList({
             )}
           </>
         )}
+        {/* 工具名（omp 侧即命令全文）同理不进 meta 槽，行内 truncate 收口。 */}
+        {active && tail ? (
+          <span className="min-w-0 flex-1 truncate border-l border-line pl-2 font-mono text-[11px] text-ink3">
+            {tail}
+          </span>
+        ) : null}
       </button>
       <Collapsible open={open}>
         <div className="mt-1.5 space-y-2 rounded-r-[10px] border-l-2 border-accent-line/65 bg-well/45 py-2 pl-3 pr-3">
