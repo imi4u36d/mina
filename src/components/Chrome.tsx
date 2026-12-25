@@ -2,6 +2,7 @@
 // Copyright (c) 2026 wangzhuo
 
 import {
+  useCallback,
   useEffect,
   useRef,
   type MouseEvent as ReactMouseEvent,
@@ -209,12 +210,14 @@ export function BootScreen() {
   );
 }
 
+/// useCallback 稳定引用：调用方会把它传给 memo 组件，每次渲染重建会让
+/// 下游 memo 失效。
 export function useOpenPath() {
-  return async (path: string) => {
+  return useCallback(async (path: string) => {
     try {
       await api.openPath(path);
     } catch (error) {
       useApp.getState().toast("error", errorMessage(error));
     }
-  };
+  }, []);
 }
