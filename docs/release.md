@@ -33,12 +33,15 @@ MINA 应用版本的唯一来源是仓库根的 `VERSION`。本文说明从准�
    `[Unreleased]`。
 3. **校验**：`scripts/check-version.sh`。
 4. **提交**：`chore(release): <version>`（只含版本清单、锁文件与 CHANGELOG 变更）。
-5. **构建与测试**：`npm run build`、`cd src-tauri && cargo test`，随后执行
-   `npm run tauri build -- --bundles app,dmg`。未设置 `APPLE_SIGNING_IDENTITY` 时脚本
-   默认使用 `-` 做 ad-hoc 签名，并在发布前校验 App 签名、版本与 DMG 完整性。
+5. **构建与测试**：`npm run build`、`cd src-tauri && cargo fmt --check && cargo clippy
+   --all-targets -- -D warnings && cargo test`，随后执行 `npm run tauri build --
+   --bundles app,dmg`。未设置 `APPLE_SIGNING_IDENTITY` 时脚本默认使用 `-` 做 ad-hoc
+   签名，并在发布前校验 App 签名、版本与 DMG 完整性。
 6. **发布**：产物按 `MINA-<version>.dmg` 收进 `.build/release/` 并计算 SHA-256；
-   `scripts/release-notes.sh` 生成正文，打 tag `v<version>`。若配置了发布目标，再通过
-   `gh release create` 上传产物并推送 tag 与分支。
+   `scripts/release-notes.sh` 生成正文，打 tag `v<version>` 并推送。CI 只在发布 tag
+   （严格 `vX.Y.Z` 数字 tag；`v0.0.91-local` 这类本地 tag 不触发）与手动 dispatch 上
+   运行；脚本等该 tag 的 CI 全部通过后才 `gh release create` 上传产物，CI 失败则不
+   发布，最后推送分支。
 
 选项：
 

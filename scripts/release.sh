@@ -1,5 +1,5 @@
 #!/bin/bash
-# 规范化应用发版：bump → CHANGELOG 收口 → 校验 → 构建 → tag → GitHub Release。
+# 规范化应用发版：bump → CHANGELOG 收口 → 校验 → 构建 → tag → 等 CI → GitHub Release。
 #
 #   scripts/release.sh 2.2.0 --summary "一句总结" [--dry-run] [--no-push] [--skip-build]
 #
@@ -72,6 +72,27 @@ notes_args() {
     done
 }
 
+wait_for_ci() {
+    # tag 推送会触发 CI（gate 只放行严格发布 tag）。发布前必须等 CI 通过，
+    # 失败则不创建 release，避免把未过检的产物发出去。
+    local tag="$1" run_id="" i
+    for i in $(seq 1 24); do
+        run_id="$(gh run list --limit 30 --json databaseId,workflowName,headBranch \
+            --jq "[.[] | select(.workflowName == \"CI\" and .headBranch == \"$tag\")][0].databaseId // empty" || true)"
+        [ -n "$run_id" ] && break
+        sleep 5
+    done
+    if [ -z "$run_id" ]; then
+        echo "error: 未找到 $tag 触发的 CI 运行，取消发布" >&2
+        exit 1
+    fi
+    step "等待 CI 通过（run $run_id）"
+    if ! gh run watch "$run_id" --exit-status --interval 15 >/dev/null 2>&1; then
+        echo "error: $tag 的 CI 未通过，release 未发布。清理远端 tag：git push origin :refs/tags/$tag" >&2
+        exit 1
+    fi
+}
+
 if [ "$DRY" = 1 ]; then
     step "dry-run：以下步骤都不会执行"
     if [ "$VERSION" != "$CUR" ]; then echo "bump: VERSION 与清单 -> $VERSION"; else echo "版本已是 ${VERSION}，无需 bump"; fi
@@ -80,6 +101,7 @@ if [ "$DRY" = 1 ]; then
     echo "check: scripts/check-version.sh"
     if [ "$BUILD" = 1 ]; then echo "build: npm run build + cargo test + tauri build (app,dmg)"; fi
     echo "tag: $TAG"
+    echo "ci: 推送 tag 后等待 CI（仅严格发布 tag 触发）通过"
     echo "release: gh release create $TAG --title \"MINA $VERSION: $SUMMARY\""
     if [ "$PUSH" = 1 ]; then echo "push: origin HEAD + $TAG"; fi
     step "release 正文预览（取自 [Unreleased] 段）"
@@ -132,7 +154,7 @@ fi
 step "5/6 构建与测试"
 if [ "$BUILD" = 1 ]; then
     npm run build
-    (cd src-tauri && cargo test)
+    (cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
     npm run tauri build -- --bundles app,dmg
 fi
 
@@ -146,12 +168,13 @@ git rev-parse --verify "$TAG" >/dev/null 2>&1 || git tag "$TAG"
 ASSETS=("$STAGE/MINA-$VERSION.dmg")
 if [ "$PUSH" = 1 ]; then
     git push origin "$TAG"
+    wait_for_ci "$TAG"
     gh release create "$TAG" --title "MINA $VERSION: $SUMMARY" --notes-file "$STAGE/notes.md" "${ASSETS[@]}"
     git push origin HEAD
 else
     echo "tag $TAG 已在本地创建，release 未发布。准备好后："
     echo "  git push origin HEAD && git push origin $TAG"
-    echo "  gh release create $TAG --title \"MINA $VERSION: $SUMMARY\" --notes-file $STAGE/notes.md ${ASSETS[*]}"
+    echo "  等该 tag 的 CI 通过后：gh release create $TAG --title \"MINA $VERSION: $SUMMARY\" --notes-file $STAGE/notes.md ${ASSETS[*]}"
 fi
 
 printf '\n发版完成：%s\n' "$TAG"
