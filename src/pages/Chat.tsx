@@ -23,6 +23,7 @@ import {
   Button,
   Collapsible,
   Composer,
+  ComposerAction,
   ComposerToggle,
   CopyButton,
   Icon,
@@ -31,6 +32,7 @@ import {
   MenuItem,
   ModelTrigger,
   Modal,
+  PermissionPicker,
   Popover,
   Pill,
   PulseDot,
@@ -2049,9 +2051,9 @@ function SpeakButton({ text }: { text: string }) {
 }
 
 /// 对话输入区：midou Composer 容器 + 库控件（AttachButton / ComposerToggle /
-/// ReasoningPicker / ModelTrigger / SendButton / AttachmentChip），身份、权限、
-/// 项目与模型选择菜单用 Popover + MenuItem 组合；行为（草稿、发送、粘贴、
-/// 拖放、配额、IME 守卫）与旧版完全一致。
+/// ComposerAction / PermissionPicker / ReasoningPicker / ModelTrigger / SendButton /
+/// AttachmentChip），身份与项目选择菜单用 Popover + MenuItem 组合；行为（草稿、
+/// 发送、粘贴、拖放、配额、IME 守卫）与旧版完全一致。
 function ChatComposer({
   value,
   onChange,
@@ -2163,9 +2165,10 @@ function ChatComposer({
 }) {
   const { t } = useTranslation();
   const [personaOpen, setPersonaOpen] = useState(false);
-  // 对话页常驻后，键盘快捷键切走页面也要收起身份 / 权限弹层（工作目录联动
-  // 已移到 ChatPage 侧的分组侧边栏）。
-  const [permissionOpen, setPermissionOpen] = useState(false);
+  // 对话页常驻后，键盘快捷键切走页面也要收起身份 / 项目弹层（工作目录联动
+  // 已移到 ChatPage 侧的分组侧边栏）。PermissionPicker 弹层状态在组件内部，
+  // 切走对话页时用递变的 key 强制收起。
+  const [pickerEpoch, setPickerEpoch] = useState(0);
   const omp = agent === "omp";
   const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
   const [projectOpen, setProjectOpen] = useState(false);
@@ -2177,15 +2180,13 @@ function ChatComposer({
       prev = state.page;
       if (leftChat) {
         setPersonaOpen(false);
-        setPermissionOpen(false);
         setProjectOpen(false);
+        setPickerEpoch((epoch) => epoch + 1);
       }
     });
   }, []);
   const closePersona = useCallback(() => setPersonaOpen(false), []);
   const personaRef = useClickOutside<HTMLDivElement>(closePersona);
-  const closePermission = useCallback(() => setPermissionOpen(false), []);
-  const permissionRef = useClickOutside<HTMLDivElement>(closePermission);
   const closeProject = useCallback(() => setProjectOpen(false), []);
   const projectRef = useClickOutside<HTMLDivElement>(closeProject);
 
@@ -2625,12 +2626,33 @@ function ChatComposer({
                   </Tooltip>
                 ) : null}
                 <div className="relative" ref={personaRef}>
-                  <button
-                    type="button"
-                    onClick={() => setPersonaOpen((open) => !open)}
-                    aria-label={t("chat.switchPersona")}
-                    aria-expanded={personaOpen}
-                    title={
+                  <ComposerAction
+                    size="sm"
+                    className="max-w-[136px]"
+                    leading={
+                      activePersona?.identity?.referenceImages?.[0] ? (
+                        <ImageSlot
+                          path={activePersona.identity.referenceImages[0]}
+                          className="h-3.5 w-3.5 shrink-0 rounded-full object-cover object-top"
+                        />
+                      ) : (
+                        <Icon
+                          name={activePersona ? personaIcon(activePersona.icon) : "sparkles"}
+                          size={14.5}
+                          className="shrink-0"
+                        />
+                      )
+                    }
+                    label={
+                      <span className="block max-w-[84px] truncate">
+                        {activePersona ? activePersona.name : t("chat.persona")}
+                      </span>
+                    }
+                    chevron
+                    hasPopup="menu"
+                    open={personaOpen}
+                    active={Boolean(activePersona)}
+                    tooltip={
                       activePersona
                         ? t("chat.personaCurrentTitle", {
                             name: activePersona.name,
@@ -2640,37 +2662,9 @@ function ChatComposer({
                           })
                         : t("chat.personaSelectTitle")
                     }
-                    className={cx(
-                      "inline-flex h-[30px] max-w-[136px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors",
-                      activePersona
-                        ? "border-accent-line/75 bg-accent-soft text-accent"
-                        : "border-line bg-transparent text-ink2 hover:border-line-strong hover:bg-well/70 hover:text-ink",
-                    )}
-                  >
-                    {activePersona?.identity?.referenceImages?.[0] ? (
-                      <ImageSlot
-                        path={activePersona.identity.referenceImages[0]}
-                        className="h-3.5 w-3.5 shrink-0 rounded-full object-cover object-top"
-                      />
-                    ) : (
-                      <Icon
-                        name={activePersona ? personaIcon(activePersona.icon) : "sparkles"}
-                        size={12.5}
-                        className="shrink-0"
-                      />
-                    )}
-                    <span className="truncate">
-                      {activePersona ? activePersona.name : t("chat.persona")}
-                    </span>
-                    <Icon
-                      name="chevronDown"
-                      size={10}
-                      className={cx(
-                        "shrink-0 opacity-75 transition-transform",
-                        personaOpen && "rotate-180",
-                      )}
-                    />
-                  </button>
+                    ariaLabel={t("chat.switchPersona")}
+                    onClick={() => setPersonaOpen((open) => !open)}
+                  />
                   <Popover
                     open={personaOpen}
                     direction="up"
@@ -2779,82 +2773,53 @@ function ChatComposer({
             ) : null}
             {omp ? (
               <>
-                <div className="relative" ref={permissionRef}>
-                  <IconButton
-                    size="iconMd"
-                    icon="shield"
-                    label={t("chat.ompPermissionMode")}
-                    title={t("chat.ompPermissionModeTitle", {
-                      mode:
-                        permissionMode === "full"
-                          ? t("chat.ompPermissionFull")
-                          : t("chat.ompPermissionAsk"),
-                    })}
-                    aria-expanded={permissionOpen}
-                    className={cx(
-                      permissionMode === "full" &&
-                        "!border-[color-mix(in_oklab,var(--warn)_24%,transparent)] !bg-[color-mix(in_oklab,var(--warn)_12%,transparent)] !text-warn",
-                    )}
-                    onClick={() => setPermissionOpen((open) => !open)}
-                  />
-                  <Popover
-                    open={permissionOpen}
-                    direction="up"
-                    className="absolute bottom-[calc(100%+10px)] left-0 z-40 w-[236px]"
-                  >
-                    <MenuItem
-                      icon="alertCircle"
-                      label={t("chat.ompPermissionAsk")}
-                      active={permissionMode === "ask"}
-                      onClick={() => {
-                        onPermissionModeChange("ask");
-                        setPermissionOpen(false);
-                      }}
-                    />
-                    <MenuItem
-                      icon="shield"
-                      label={t("chat.ompPermissionFull")}
-                      danger
-                      active={permissionMode === "full"}
-                      onClick={() => {
-                        onPermissionModeChange("full");
-                        setPermissionOpen(false);
-                      }}
-                    />
-                    {permissionMode === "full" ? (
-                      <div className="mx-1 mt-1 border-t border-line px-1.5 pb-1 pt-1.5 text-[11px] leading-4 text-warn">
-                        {t("chat.ompPermissionFullHint")}
-                      </div>
-                    ) : null}
-                  </Popover>
-                </div>
+                <PermissionPicker
+                  key={pickerEpoch}
+                  value={permissionMode}
+                  onChange={onPermissionModeChange}
+                  size="sm"
+                  direction="up"
+                  align="left"
+                  title={t("chat.ompPermissionMode")}
+                  ariaLabel={t("chat.ompPermissionMode")}
+                  tooltip={t("chat.ompPermissionModeTitle", {
+                    mode:
+                      permissionMode === "full"
+                        ? t("chat.ompPermissionFull")
+                        : t("chat.ompPermissionAsk"),
+                  })}
+                  options={[
+                    {
+                      value: "ask",
+                      icon: "shield",
+                      label: t("chat.ompPermissionAsk"),
+                    },
+                    {
+                      value: "full",
+                      icon: "warning",
+                      tone: "warn",
+                      label: t("chat.ompPermissionFull"),
+                      description: t("chat.ompPermissionFullHint"),
+                    },
+                  ]}
+                />
                 <div className="relative" ref={projectRef}>
-                  <button
-                    type="button"
+                  <ComposerAction
+                    size="sm"
+                    className="max-w-[140px]"
+                    icon="folder"
+                    label={
+                      <span className="block max-w-[86px] truncate">
+                        {workspaceName ?? t("chat.noProject")}
+                      </span>
+                    }
+                    chevron
+                    open={projectOpen}
+                    active={Boolean(workspacePath)}
+                    tooltip={t("chat.projectTarget")}
+                    ariaLabel={t("chat.projectTarget")}
                     onClick={() => setProjectOpen((open) => !open)}
-                    aria-expanded={projectOpen}
-                    aria-label={t("chat.projectTarget")}
-                    title={t("chat.projectTarget")}
-                    className={cx(
-                      "inline-flex h-[30px] max-w-[140px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors",
-                      workspacePath
-                        ? "border-accent-line/75 bg-accent-soft text-accent"
-                        : "border-line bg-transparent text-ink2 hover:border-line-strong hover:bg-well/70 hover:text-ink",
-                    )}
-                  >
-                    <Icon name="folder" size={12.5} className="shrink-0" />
-                    <span className="truncate">
-                      {workspaceName ?? t("chat.noProject")}
-                    </span>
-                    <Icon
-                      name="chevronDown"
-                      size={10}
-                      className={cx(
-                        "shrink-0 opacity-75 transition-transform",
-                        projectOpen && "rotate-180",
-                      )}
-                    />
-                  </button>
+                  />
                   <Popover
                     open={projectOpen}
                     direction="up"
