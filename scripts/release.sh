@@ -86,7 +86,7 @@ wait_for_ci() {
         echo "error: 未找到 $tag 触发的 CI 运行，取消发布" >&2
         exit 1
     fi
-    step "等待 CI 通过（run $run_id）"
+    step "等待 CI 通过（run ${run_id}）"
     if ! gh run watch "$run_id" --exit-status --interval 15 >/dev/null 2>&1; then
         echo "error: $tag 的 CI 未通过，release 未发布。清理远端 tag：git push origin :refs/tags/$tag" >&2
         exit 1
