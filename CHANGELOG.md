@@ -15,6 +15,12 @@
   代码）在列宽内折行。依赖 midou-ui 升级至 0.4.2：库侧 ThinkingIndicator meta 槽参与收缩
   （上游 imi4u36d/midou-ui#4）。
 
+- **对话输入框工具栏重构为 midou-ui 0.4.3 统一控件。** 身份切换与项目选择触发器由手写胶囊
+  按钮改为 `ComposerAction` 幽灵工具栏按钮（等高、激活态与弹层箭头由库统一）；omp 权限模式
+  由 IconButton + 手写 Popover 改为 `PermissionPicker`：选项带风险色 tone 与描述行（完全访问
+  的自动放行警示随选项展示），内置 listbox 键盘导航与焦点归还；思考等级触发器由信号柱改为
+  随档位点亮的星芒图标。工具栏 sm 档高度由 30px 收紧为 28px，整行严格等高。
+
 ## [0.2.2] - 2026-12-25
 
 本次更新把界面全量迁移到 midou-ui 组件库，强调色改为七套内置主题；新增编码 Agent（omp）
