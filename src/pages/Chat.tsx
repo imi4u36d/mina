@@ -984,6 +984,7 @@ export function ChatPage() {
               onRemoveImage={(index) => setImages((current) => current.filter((_, at) => at !== index))}
               onOpenParams={() => setParamsOpen(true)}
               textareaRef={textareaRef}
+              scrollRef={scrollRef}
               onKeyDown={onKeyDown}
               thinkingMode={activePersona?.thinkingMode ?? settings.thinkingMode}
               reasoningEffort={activePersona?.reasoningEffort ?? settings.reasoningEffort}
@@ -2088,6 +2089,7 @@ function ChatComposer({
   onRemoveImage,
   onOpenParams,
   textareaRef,
+  scrollRef,
   onKeyDown,
   thinkingMode,
   reasoningEffort,
@@ -2143,6 +2145,8 @@ function ChatComposer({
   onRemoveImage: (index: number) => void;
   onOpenParams: () => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
+  /// 消息滚动容器：输入框重测高度时保存 / 恢复滚动位置用。
+  scrollRef: RefObject<HTMLDivElement | null>;
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   thinkingMode: Settings["thinkingMode"];
   reasoningEffort: Settings["reasoningEffort"];
@@ -2399,11 +2403,22 @@ function ChatComposer({
   // --- 输入框：自动增高（30–220px）+ IME 组合态守卫 ---
   const composingRef = useRef(false);
   const pendingCommitRef = useRef(false);
-  useLayoutEffect(() => {
+  // 重测先压 0 高度再读 scrollHeight，这次瞬时布局会触发 WebKit 对滚动位置
+  // 的钳制：贴在底部的 scrollTop 被压小，高度恢复后位置不跟回，对话内容视觉
+  // 上下沉一截且一直停在那里（首次键入与输入框 ResizeObserver 重测都会触发，
+  // 不区分中英文输入）。重测前记录滚动位置、量完恢复，输入框无论怎样变高，
+  // 贴底或已滚动的位置都保持不动。
+  const remeasure = () => {
     const area = textareaRef.current;
     if (!area) return;
+    const scroller = scrollRef.current;
+    const prevTop = scroller ? scroller.scrollTop : 0;
     area.style.height = "0px";
     area.style.height = `${Math.min(220, Math.max(30, area.scrollHeight))}px`;
+    if (scroller) scroller.scrollTop = prevTop;
+  };
+  useLayoutEffect(() => {
+    remeasure();
   }, [value, textareaRef]);
   useEffect(() => {
     const area = textareaRef.current;
@@ -2418,10 +2433,7 @@ function ChatComposer({
       if (raf) return;
       raf = window.requestAnimationFrame(() => {
         raf = 0;
-        const node = textareaRef.current;
-        if (!node) return;
-        node.style.height = "0px";
-        node.style.height = `${Math.min(220, Math.max(30, node.scrollHeight))}px`;
+        remeasure();
       });
     });
     observer.observe(area);
