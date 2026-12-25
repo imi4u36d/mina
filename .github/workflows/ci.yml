@@ -1,16 +1,37 @@
 name: CI
 
 on:
+  # CI 只在发布版本时执行：推送发布 tag，或手动 workflow_dispatch。
+  # v* 通配也会匹配 v0.0.91-local 这类本地 tag，由 gate 过滤掉。
   push:
-    branches: [main]
-  pull_request:
+    tags: ["v*"]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  gate:
+    # 只放行严格发布 tag（v 后跟纯数字点分版本，如 v0.2.1）或手动触发；
+    # 其余 tag（如 v0.0.91-local）直接跳过，不跑构建。
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.tag.outputs.run }}
+    steps:
+      - id: tag
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+(\.[0-9]+)+$ ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
   version-consistency:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     # The release that ships must agree with the tag that names it.
     runs-on: ubuntu-latest
     steps:
@@ -35,6 +56,8 @@ jobs:
           fi
 
   frontend:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -47,6 +70,8 @@ jobs:
         run: npm run build
 
   rust:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
