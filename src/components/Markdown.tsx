@@ -25,7 +25,9 @@ const REMARK_PLUGINS = [remarkGfm];
 
 /// 正文排版基线：旧版 .md 私有样式的 token 等价物（字号 / 行高 / 墨色），
 /// 各 Markdown 元素的具体样式全部落在 components 映射里。
-const PROSE = "text-[13.5px] leading-[1.7] text-ink";
+/// overflow-wrap:anywhere 继承到全部后代：长 URL / 行内代码在列宽内折行，
+/// 不撑出横向滚动条。
+const PROSE = "text-[13.5px] leading-[1.7] text-ink [overflow-wrap:anywhere]";
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const { t } = useTranslation();
