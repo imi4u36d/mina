@@ -341,6 +341,23 @@ function clearPendingDelta(turnId: string) {
   if (!pendingDeltas.size) cancelDeltaFlush();
 }
 
+/// Turn ids already terminal on the backend, seen via `chat://done` /
+/// `chat://error`. A send receipt can resolve after an instantly failed turn
+/// (disabled provider, rejected model) has ended: the optimistic streaming
+/// entry added from the receipt would then outlive the turn, sticking the
+/// bubble on 工作中 with 停止 and model switching blocked forever. Bounded
+/// FIFO — only receipts racing a just-ended turn ever consult it.
+const FINISHED_TURNS_LIMIT = 256;
+const finishedTurns = new Set<string>();
+
+function markTurnFinished(turnId: string) {
+  if (finishedTurns.size >= FINISHED_TURNS_LIMIT) {
+    const oldest = finishedTurns.values().next().value;
+    if (oldest !== undefined) finishedTurns.delete(oldest);
+  }
+  finishedTurns.add(turnId);
+}
+
 function flushLogs() {
   logFlushTimer = null;
   if (!pendingLogs.length) return;
@@ -942,6 +959,7 @@ export const useApp = create<AppStore>((set, get) => ({
       }),
       on<Payloads["chat://done"]>("chat://done", (payload) => {
         clearPendingDelta(payload.turnId);
+        markTurnFinished(payload.turnId);
         const { snapshot, streaming, acpPermissions } = get();
         if (!snapshot) return;
         const nextStreaming = { ...streaming };
@@ -975,6 +993,7 @@ export const useApp = create<AppStore>((set, get) => ({
       }),
       on<Payloads["chat://error"]>("chat://error", (payload) => {
         clearPendingDelta(payload.turnId);
+        markTurnFinished(payload.turnId);
         const { snapshot, streaming, acpPermissions } = get();
         if (!snapshot) return;
         const nextStreaming = { ...streaming };
@@ -1539,6 +1558,28 @@ export const useApp = create<AppStore>((set, get) => ({
               ...current.chat.threads,
             ];
         const streaming = get().streaming;
+        // An instantly failed turn can end before this receipt lands; its
+        // streaming entry must not be resurrected (see finishedTurns).
+        const nextStreaming: Record<string, StreamState> = finishedTurns.has(
+          receipt.turnId,
+        )
+          ? streaming
+          : {
+              ...streaming,
+              [receipt.turnId]: {
+                threadId: receipt.threadId,
+                turnId: receipt.turnId,
+                content: "",
+                reasoning: "",
+                toolCalls: [],
+                tools: [],
+                speech: [],
+                kind: "chat",
+                engine: selectedEngine,
+                startedAt: Date.now(),
+                firstTokenAt: null,
+              },
+            };
         set({
           snapshot: {
             ...current,
@@ -1552,22 +1593,7 @@ export const useApp = create<AppStore>((set, get) => ({
               threads,
             },
           },
-          streaming: {
-            ...streaming,
-            [receipt.turnId]: {
-              threadId: receipt.threadId,
-              turnId: receipt.turnId,
-              content: "",
-              reasoning: "",
-              toolCalls: [],
-              tools: [],
-              speech: [],
-              kind: "chat",
-              engine: selectedEngine,
-              startedAt: Date.now(),
-              firstTokenAt: null,
-            },
-          },
+          streaming: nextStreaming,
         });
       }
       return true;
@@ -1660,6 +1686,29 @@ export const useApp = create<AppStore>((set, get) => ({
               },
               ...current.chat.threads,
             ];
+        const streaming = get().streaming;
+        // Same receipt-vs-terminal-event race as send(): never resurrect a
+        // streaming entry for a turn that already ended.
+        const nextStreaming: Record<string, StreamState> = finishedTurns.has(
+          receipt.turnId,
+        )
+          ? streaming
+          : {
+              ...streaming,
+              [receipt.turnId]: {
+                threadId: receipt.threadId,
+                turnId: receipt.turnId,
+                content: "",
+                reasoning: "",
+                toolCalls: [],
+                tools: [],
+                speech: [],
+                kind: "video",
+                engine: selectedEngine,
+                startedAt: Date.now(),
+                firstTokenAt: null,
+              },
+            };
         set({
           snapshot: {
             ...current,
@@ -1673,22 +1722,7 @@ export const useApp = create<AppStore>((set, get) => ({
               threads,
             },
           },
-          streaming: {
-            ...get().streaming,
-            [receipt.turnId]: {
-              threadId: receipt.threadId,
-              turnId: receipt.turnId,
-              content: "",
-              reasoning: "",
-              toolCalls: [],
-              tools: [],
-              speech: [],
-              kind: "video",
-              engine: selectedEngine,
-              startedAt: Date.now(),
-              firstTokenAt: null,
-            },
-          },
+          streaming: nextStreaming,
         });
       }
       return true;
@@ -1708,7 +1742,15 @@ export const useApp = create<AppStore>((set, get) => ({
       if (isAcp && threadId) {
         await api.acpCancel(threadId);
       } else {
-        await api.stopMessage(turnId);
+        const stopped = await api.stopMessage(turnId);
+        // The backend only cancels turns it still tracks; `false` means the
+        // turn already ended, so no terminal event will arrive to clear a
+        // stale local entry. Drop it here or 停止 leaves the UI stuck.
+        if (!stopped) {
+          const nextStreaming = { ...get().streaming };
+          delete nextStreaming[turnId];
+          set({ streaming: nextStreaming });
+        }
       }
     } catch (error) {
       get().toast("error", errorMessage(error));
