@@ -347,6 +347,15 @@ export function ChatPage() {
   }, []);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  /// 常留滚动条轨道的宽度：滚动容器内容区比窗口窄这条轨道，居中列因此偏左。
+  /// 补同宽左内边距把消息列中线拉回窗口中心，与按全窗宽居中的输入框对齐；
+  /// overlay 滚动条系统上该值为 0。
+  const [gutter, setGutter] = useState(0);
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    setGutter(element.offsetWidth - element.clientWidth);
+  }, []);
   const stickRef = useRef(true);
   const jumpVisibleRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -842,7 +851,7 @@ export function ChatPage() {
           // 空态的强调色微光：token 变量拼出的径向渐变（取代旧私有辉光层）。
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-28 z-0 h-[240px] bg-[radial-gradient(ellipse_at_center,color-mix(in_oklab,var(--accent)_7%,transparent),transparent_70%)]"
+            className="pointer-events-none absolute inset-x-0 top-1/2 z-0 h-[240px] -translate-y-1/2 bg-[radial-gradient(ellipse_at_center,color-mix(in_oklab,var(--accent)_7%,transparent),transparent_70%)]"
           />
         ) : null}
         {/* 始终预留滚动条轨道：思考展开等导致内容变高时，滚动条只是出现，
@@ -850,19 +859,13 @@ export function ChatPage() {
         <div
           ref={scrollRef}
           onScroll={onScroll}
+          style={{ paddingLeft: gutter }}
           className={cx(
             "relative z-[1] overflow-y-scroll",
-            isEmpty
-              ? "flex flex-auto min-h-0 flex-col items-center justify-end pb-3"
-              : "min-h-0 flex-1",
+            isEmpty ? "min-h-0 flex-none" : "min-h-0 flex-1",
           )}
         >
-          {isEmpty ? (
-            // 与空态输入框同宽，左右边缘对齐。
-            <div className="mx-auto w-full max-w-[768px] px-4">
-              <Welcome threadId={activeThreadId} />
-            </div>
-          ) : (
+          {isEmpty ? null : (
             <div className="mx-auto w-full max-w-[768px] px-4 pb-6 pt-14">
               {activePersona ? (
                 <div className="mb-3 flex flex-wrap items-center justify-center gap-1.5">
@@ -911,7 +914,12 @@ export function ChatPage() {
           )}
         </div>
 
-        <div className={cx("relative shrink-0", isEmpty ? "pb-4 pt-0" : "pb-5 pt-2")}>
+        <div
+          className={cx(
+            "relative shrink-0",
+            isEmpty ? "my-auto pb-4 pt-0" : "pb-5 pt-2",
+          )}
+        >
           {!isEmpty ? (
             <div
               aria-hidden="true"
@@ -928,6 +936,13 @@ export function ChatPage() {
                 setJumpVisible(false);
               }}
             />
+          ) : null}
+
+          {isEmpty ? (
+            // 与输入框同处一个垂直居中块：同宽、左右边缘对齐。
+            <div className="mx-auto w-full max-w-[768px] px-4 pb-3">
+              <Welcome threadId={activeThreadId} />
+            </div>
           ) : null}
 
           <div className="mx-auto w-full max-w-[768px] px-4">
@@ -2876,14 +2891,6 @@ function ChatComposer({
         }
         right={
           <>
-            <ReasoningPicker
-              value={thinkingLevel}
-              onChange={handleThinkingLevel}
-              options={reasoningOptions}
-              direction="up"
-              align="right"
-              size="sm"
-            />
             <div className="relative" ref={pickerRootRef}>
               <div ref={triggerWrapRef} className="inline-flex" onKeyDown={handleTriggerKeyDown}>
                 <ModelTrigger
@@ -2964,6 +2971,14 @@ function ChatComposer({
                 </div>
               </Popover>
             </div>
+            <ReasoningPicker
+              value={thinkingLevel}
+              onChange={handleThinkingLevel}
+              options={reasoningOptions}
+              direction="up"
+              align="right"
+              size="sm"
+            />
             <SendButton
               size="sm"
               state={sendState}
