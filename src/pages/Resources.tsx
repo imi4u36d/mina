@@ -8,13 +8,25 @@
 /// 性能约定：本页只在激活时挂载（离开即卸载，释放视频元素）；缩略图走
 /// useLocalImage 的 asset 协议 + loading="lazy"；视频进入视口附近才设 src；
 /// 卡片加 content-visibility 让视口外的 DOM 跳过渲染；查询与排序全部 memo。
+/// 列表分批渲染：首屏 60 张，哨兵接近视口底部再追加 120 张，DOM 量只随
+/// 滚动深度增长；ResourceCard 经 memo + collectResources 的对象身份缓存，
+/// 后台生成/标记事件只重渲染变化的卡片；搜索过滤走 useDeferredValue，
+/// 输入不被大列表过滤阻塞。
 ///
 /// 视觉全部来自 midou-ui 组件与语义 token（Card/Grid/Segmented/Select/
 /// SearchInput/Switch/Empty/Modal/IconButton/Skeleton）。18+ 徽标与打码遮罩
 /// 保持截图 harness 依赖的 DOM 契约：徽标是文本恰为 "18+" 的 <span>，遮罩是
 /// 带 backdrop-blur-xl 的 span[aria-hidden]——改类名会让 render.mjs 断言失效。
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 
@@ -44,6 +56,11 @@ type ResourceKind = "image" | "video";
 type KindFilter = "all" | ResourceKind;
 type SortOrder = "newest" | "oldest" | "name";
 
+/// 分批渲染参数：首屏 60 张（约两三屏），哨兵进入视口附近后每次追加 120 张；
+/// 配合卡片 content-visibility，DOM 量只随滚动深度增长。
+const CHUNK_FIRST = 60;
+const CHUNK_MORE = 120;
+
 export interface ResourceItem {
   path: string;
   kind: ResourceKind;
@@ -58,7 +75,13 @@ function fileName(path: string): string {
   return path.split("/").pop() ?? path;
 }
 
-function collectResources(chat: ChatSnapshot | null): ResourceItem[] {
+/// cache 保存上一轮扫描的资源对象：chat 事件（后台生成完成、线程改名等）
+/// 触发整表重扫，但字段没变的资源复用旧引用，ResourceCard 的 memo 才能
+/// 跳过未变化的卡片；扫描后清掉已删除产物的条目，缓存不会随删除史膨胀。
+function collectResources(
+  chat: ChatSnapshot | null,
+  cache: Map<string, ResourceItem>,
+): ResourceItem[] {
   if (!chat) return [];
   const found = new Map<string, ResourceItem>();
   for (const thread of chat.threads) {
@@ -70,7 +93,7 @@ function collectResources(chat: ChatSnapshot | null): ResourceItem[] {
           : [];
       const add = (path: string | null, kind: ResourceKind, note: string | null) => {
         if (!path || found.has(path)) return;
-        found.set(path, {
+        const candidate: ResourceItem = {
           path,
           kind,
           note,
@@ -78,23 +101,39 @@ function collectResources(chat: ChatSnapshot | null): ResourceItem[] {
           createdAt: message.createdAt,
           threadId: thread.id,
           threadTitle: thread.title,
-        });
+        };
+        const prev = cache.get(path);
+        const unchanged =
+          prev !== undefined &&
+          prev.kind === candidate.kind &&
+          prev.note === candidate.note &&
+          prev.model === candidate.model &&
+          prev.createdAt === candidate.createdAt &&
+          prev.threadId === candidate.threadId &&
+          prev.threadTitle === candidate.threadTitle;
+        const item = unchanged && prev ? prev : candidate;
+        cache.set(path, item);
+        found.set(path, item);
       };
       for (const path of imagePaths) add(path, "image", message.imageNote);
       add(message.videoPath, "video", message.videoNote);
     }
+  }
+  for (const key of cache.keys()) {
+    if (!found.has(key)) cache.delete(key);
   }
   // collect 即新→旧；排序选项在此基础上再排。
   return [...found.values()].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
 }
 
 /// 视口附近才挂载视频：几百个 mp4 不会同时发起 metadata 请求。
-function useNearView<T extends HTMLElement>(rootMargin = "240px") {
+/// 只有视频卡片需要这个观察；图片卡片传 enabled=false，连观察者都不创建。
+function useNearView<T extends HTMLElement>(enabled: boolean, rootMargin = "240px") {
   const ref = useRef<T | null>(null);
   const [near, setNear] = useState(false);
   useEffect(() => {
     const node = ref.current;
-    if (!node || near) return;
+    if (!enabled || !node || near) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) setNear(true);
@@ -103,7 +142,7 @@ function useNearView<T extends HTMLElement>(rootMargin = "240px") {
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [near, rootMargin]);
+  }, [enabled, near, rootMargin]);
   return { ref, near };
 }
 
@@ -128,15 +167,20 @@ export function ResourcesPage() {
   // 开关缺失（旧快照）时跟随后端默认：开启。
   const mosaic = settings?.mosaicAdult ?? true;
 
-  const items = useMemo(() => collectResources(chat), [chat]);
+  // 身份缓存挂在页面实例上：chat 事件触发重扫时复用未变化资源的对象引用。
+  const itemCache = useRef(new Map<string, ResourceItem>());
+  const items = useMemo(() => collectResources(chat, itemCache.current), [chat]);
   const imageCount = useMemo(
     () => items.reduce((count, item) => count + (item.kind === "image" ? 1 : 0), 0),
     [items],
   );
   const videoCount = items.length - imageCount;
 
+  // 搜索过滤走 useDeferredValue：输入立即回显，大列表过滤降优先级跑，
+  // 打字不被几百上千张卡片的过滤卡住。
+  const deferredQuery = useDeferredValue(query);
   const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+    const needle = deferredQuery.trim().toLowerCase();
     let list = kind === "all" ? items : items.filter((item) => item.kind === kind);
     if (needle) {
       list = list.filter((item) =>
@@ -150,16 +194,44 @@ export function ResourcesPage() {
       list = [...list].sort((a, b) => fileName(a.path).localeCompare(fileName(b.path)));
     }
     return list;
-  }, [items, query, kind, sort]);
+  }, [items, deferredQuery, kind, sort]);
 
-  const reveal = (path: string) => {
-    void api.revealPath(path).catch((error) => toast("error", errorMessage(error)));
-  };
+  // 分批渲染：只渲染前 limit 张，哨兵进入滚动容器底部附近再追加一批。
+  // 过滤/排序变化不重置 limit：新结果集比 limit 短就少渲染，更长则由
+  // 哨兵继续追加，不会出现「收起后重新加载」的跳动。
+  const [limit, setLimit] = useState(CHUNK_FIRST);
+  const more = limit < visible.length;
+  const shown = more ? visible.slice(0, limit) : visible;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!more || !node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setLimit((count) => count + CHUNK_MORE);
+        }
+      },
+      { root: scrollRef.current, rootMargin: "600px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [more, limit]);
 
-  const requestDelete = (item: ResourceItem) => {
+  // 传给卡片的回调必须引用稳定：ResourceCard 是 memo 的，回调每次渲染
+  // 重建会让 memo 失效。
+  const reveal = useCallback(
+    (path: string) => {
+      void api.revealPath(path).catch((error) => toast("error", errorMessage(error)));
+    },
+    [toast],
+  );
+
+  const requestDelete = useCallback((item: ResourceItem) => {
     setConfirmTarget(item);
     setConfirmOpen(true);
-  };
+  }, []);
 
   const remove = async (item: ResourceItem) => {
     setDeleting(true);
@@ -240,7 +312,10 @@ export function ResourcesPage() {
           />
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-4">
+      <div
+        ref={scrollRef}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-4"
+      >
         {visible.length === 0 ? (
           <Empty
             icon={kind === "video" ? "film" : "image"}
@@ -249,19 +324,22 @@ export function ResourcesPage() {
             }
           />
         ) : (
-          <Grid cols="auto" minItemWidth={180} gap="sm">
-            {visible.map((item) => (
-              <ResourceCard
-                key={item.path}
-                item={item}
-                adult={Boolean(flags[item.path])}
-                mosaic={mosaic}
-                onOpen={open}
-                onReveal={reveal}
-                onRequestDelete={requestDelete}
-              />
-            ))}
-          </Grid>
+          <>
+            <Grid cols="auto" minItemWidth={180} gap="sm">
+              {shown.map((item) => (
+                <ResourceCard
+                  key={item.path}
+                  item={item}
+                  adult={Boolean(flags[item.path])}
+                  mosaic={mosaic}
+                  onOpen={open}
+                  onReveal={reveal}
+                  onRequestDelete={requestDelete}
+                />
+              ))}
+            </Grid>
+            {more ? <div ref={sentinelRef} aria-hidden className="h-px" /> : null}
+          </>
         )}
       </div>
       <Modal
@@ -310,7 +388,9 @@ export function ResourcesPage() {
   );
 }
 
-function ResourceCard({
+/// memo 挡掉与本页内容无关的重渲染（toast、标记事件、设置变更等）；
+/// item 的引用由 collectResources 的身份缓存稳定，回调由 useCallback 稳定。
+const ResourceCard = memo(function ResourceCard({
   item,
   adult,
   mosaic,
@@ -326,7 +406,7 @@ function ResourceCard({
   onRequestDelete: (item: ResourceItem) => void;
 }) {
   const { t } = useTranslation();
-  const { ref, near } = useNearView<HTMLDivElement>();
+  const { ref, near } = useNearView<HTMLDivElement>(item.kind === "video");
   // 视频卡片不查图片缓存：useLocalImage 收 null 即闲置。
   const image = useLocalImage(item.kind === "image" ? item.path : null);
   const kindLabel = item.kind === "image" ? t("resources.images") : t("resources.videos");
@@ -440,4 +520,4 @@ function ResourceCard({
       </div>
     </Card>
   );
-}
+});
