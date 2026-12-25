@@ -12,25 +12,27 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-
-import i18n from "../i18n";
-import { api, errorMessage } from "../lib/api";
-import { cx, relativeTime } from "../lib/format";
-import type { ChatThread, Workspace } from "../lib/types";
-import { threadHasContent, useApp } from "../store";
-import { Icon } from "./Icon";
 import {
   Button,
   Empty,
+  Icon,
   IconButton,
   Input,
   MenuDivider,
   MenuItem,
   MenuLabel,
   Modal,
+  PulseDot,
   SearchInput,
+  cx,
   useOverlayEscape,
-} from "./ui";
+} from "midou-ui";
+
+import i18n from "../i18n";
+import { api, errorMessage } from "../lib/api";
+import { relativeTime } from "../lib/format";
+import type { ChatThread, Workspace } from "../lib/types";
+import { threadHasContent, useApp } from "../store";
 
 /// 对话侧边栏，两种形态按模式切换：Mina 模式的会话列表与项目无关（平铺全部、
 /// 按日期分组）；code 模式会话与 Mina 完全独立，omp 会话按归属项目分组平铺
@@ -404,6 +406,7 @@ export function ChatSidebar({
             value={query}
             onChange={setQuery}
             placeholder={t("chat.searchTitles")}
+            clearLabel={t("common.clearSearch")}
             containerClassName="min-w-0 flex-1"
           />
           <IconButton
@@ -436,7 +439,7 @@ export function ChatSidebar({
     // 宽度滑动 260ms spring，推动式布局（与最初版本一致）。
     <aside
       className={cx(
-        "relative h-full shrink-0 overflow-hidden bg-shell",
+        "relative h-full shrink-0 overflow-hidden bg-canvas",
         dragWidth === null
           ? "transition-[width] duration-[260ms] ease-[var(--ease-spring)]"
           : null,
@@ -463,6 +466,7 @@ export function ChatSidebar({
                   value={query}
                   onChange={setQuery}
                   placeholder={t("chat.searchTitles")}
+                  clearLabel={t("common.clearSearch")}
                   containerClassName="min-w-0 flex-1"
                 />
               ) : (
@@ -497,7 +501,7 @@ export function ChatSidebar({
               />
             </div>
             <div
-              className="sidebar-scroll-mask min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1.5"
+              className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1.5"
               onScroll={() => {
                 if (menu) setMenu(null);
               }}
@@ -508,7 +512,7 @@ export function ChatSidebar({
                   <button
                     type="button"
                     onClick={() => setQuery("")}
-                    className="mt-1.5 text-[11.5px] font-medium text-accent hover:underline"
+                    className="mt-1.5 cursor-pointer text-[11.5px] font-medium text-accent hover:underline"
                   >
                     {t("chat.clearSearch")}
                   </button>
@@ -539,7 +543,7 @@ export function ChatSidebar({
                           aria-expanded={!collapsed}
                           aria-controls={collapsed ? undefined : listId}
                           title={path ?? undefined}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
                         >
                           <Icon name="folder" size={16} className="shrink-0 text-ink3" />
                           <span className="truncate text-[14px] font-semibold tracking-[-0.01em] text-ink">
@@ -552,7 +556,7 @@ export function ChatSidebar({
                           aria-expanded={!collapsed}
                           aria-label={group.label}
                           className={cx(
-                            "flex h-[26px] w-[28px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100",
+                            "flex h-[26px] w-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100",
                             collapsed && "text-ink2",
                           )}
                         >
@@ -573,7 +577,7 @@ export function ChatSidebar({
                             onClick={(event) =>
                               openMenuAt(event, { kind: "project", id: path }, false)
                             }
-                            className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100"
+                            className="flex h-[26px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100"
                           >
                             <Icon name="more" size={13} />
                           </button>
@@ -583,7 +587,7 @@ export function ChatSidebar({
                           onClick={() => void useApp.getState().startNewChat(path, "omp")}
                           title={t("chat.newChatAction")}
                           aria-label={t("chat.newChatAction")}
-                          className="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100"
+                          className="flex h-[26px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100"
                         >
                           <Icon name="plus" size={13} strokeWidth={1.8} />
                         </button>
@@ -630,7 +634,7 @@ export function ChatSidebar({
           {searchHeader}
 
           <div
-            className="sidebar-scroll-mask min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1"
+            className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1"
             onScroll={() => {
               if (menu) setMenu(null);
             }}
@@ -642,7 +646,7 @@ export function ChatSidebar({
                   <button
                     type="button"
                     onClick={() => setQuery("")}
-                    className="mt-1.5 text-[11.5px] font-medium text-accent hover:underline"
+                    className="mt-1.5 cursor-pointer text-[11.5px] font-medium text-accent hover:underline"
                   >
                     {t("chat.clearSearch")}
                   </button>
@@ -797,6 +801,7 @@ export function ChatSidebar({
         onClose={() => setRenameTarget(null)}
         title={t("chat.renameConversation")}
         width={380}
+        closeLabel={t("common.close")}
         footer={
           <>
             <Button variant="ghost" onClick={() => setRenameTarget(null)}>
@@ -824,6 +829,7 @@ export function ChatSidebar({
         onClose={() => setDeleteTarget(null)}
         title={t("chat.deleteConversation")}
         width={400}
+        closeLabel={t("common.close")}
         footer={
           <>
             <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
@@ -848,6 +854,7 @@ export function ChatSidebar({
         onClose={() => setRemoveTarget(null)}
         title={t("chat.removeProject")}
         width={400}
+        closeLabel={t("common.close")}
         footer={
           <>
             <Button variant="ghost" onClick={() => setRemoveTarget(null)}>
@@ -904,28 +911,27 @@ function ThreadRow({
         onContextMenu={(event) => onMenu(event, true)}
         title={thread.title || "…"}
         className={cx(
-          "flex h-[31px] w-full items-center gap-1.5 rounded-[8px] pl-2.5 pr-2 text-left text-[12.5px] transition-colors duration-150 tactile",
+          "flex h-[31px] w-full cursor-pointer items-center gap-1.5 rounded-[8px] pl-2.5 pr-2 text-left text-[12.5px] transition-colors duration-150",
           active
-            ? "bg-surface font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06),0_0_0_0.5px_rgba(0,0,0,0.05)] dark:bg-raised/90 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+            ? "bg-surface font-medium text-ink shadow-[var(--shadow-control)]"
             : "font-normal text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
         )}
       >
         {active ? (
-          <span className="animate-pop-in absolute left-1 top-1/2 h-3.5 w-[3px] -translate-y-1/2 rounded-full bg-accent" />
+          <span className="absolute left-1 top-1/2 h-3.5 w-[3px] -translate-y-1/2 rounded-full bg-accent" />
         ) : null}
         {thread.pinnedAt ? (
           <Icon name="pin" size={10} className="shrink-0 text-ink3" />
         ) : null}
         <span className="truncate">{thread.title || "…"}</span>
         {streaming ? (
-          <span
-            className="breathing-dot h-[6px] w-[6px] shrink-0 rounded-full bg-accent"
-            title={t("chat.generating")}
-          />
+          <span title={t("chat.generating")} className="inline-flex shrink-0">
+            <PulseDot color="var(--accent)" size={6} active />
+          </span>
         ) : null}
         <span
           className={cx(
-            "num ml-auto w-[36px] shrink-0 text-right text-[10.5px] text-ink3 transition-opacity duration-150",
+            "ml-auto w-[36px] shrink-0 text-right text-[10.5px] tabular-nums text-ink3 transition-opacity duration-150",
             menuOpen ? "opacity-0" : "group-hover:opacity-0",
           )}
         >
@@ -938,7 +944,7 @@ function ThreadRow({
         aria-label={t("chat.threadActions")}
         onClick={(event) => onMenu(event, false)}
         className={cx(
-          "absolute right-1.5 top-1/2 -translate-y-1/2 rounded-[6px] p-0.5 text-ink3 transition-opacity duration-150 hover:bg-well hover:text-ink",
+          "absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-[6px] p-0.5 text-ink3 transition-opacity duration-150 hover:bg-well hover:text-ink",
           menuOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100",
         )}
       >
@@ -948,6 +954,9 @@ function ThreadRow({
   );
 }
 
+/// 视口系浮层菜单：锚点坐标来自触发元素（含右键菜单），midou Popover 只做
+/// 容器内相对定位，这里保留 portal + 手动 clamp；表面用 token 变量拼出与
+/// Popover 一致的玻璃质感。
 function FloatingMenu({
   left,
   top,
@@ -967,7 +976,7 @@ function FloatingMenu({
   return createPortal(
     <div
       data-sidebar-floating-menu
-      className="glass-panel animate-popover-in fixed z-[80] max-h-[250px] overflow-y-auto rounded-[12px] p-1"
+      className="fixed z-[80] max-h-[250px] overflow-y-auto rounded-[12px] border border-line bg-raised p-1 shadow-[var(--shadow-float)]"
       style={{ left: clampedLeft, top: clampedTop, width }}
     >
       {children}

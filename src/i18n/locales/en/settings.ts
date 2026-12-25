@@ -52,9 +52,6 @@ export default {
   restoreDefaults: "Restore defaults",
   accentPicked: "Accent color: {{label}}",
   custom: "Custom",
-  accentCustomTitle: "Choose a custom accent color",
-  accentUpdated: "Accent color updated",
-  accentPreview: "Accent",
   // general — toggles
   reduceMotion: "Reduce motion",
   reduceMotionDetail: "Turns off fade-in, breathing, and orbit animations",
@@ -134,6 +131,7 @@ export default {
   newVoice: "New voice",
   voicePresets: "Voice presets",
   builtin: "Built-in",
+  seedLabel: "Seed",
   edit: "Edit",
   voiceDeleted: "Deleted \"{{name}}\"",
   confirmDelete: "Confirm delete",
@@ -163,6 +161,7 @@ export default {
   personaRestored: "Restored \"{{name}}\" to defaults",
   personaDeleted: "Deleted \"{{name}}\"",
   // about
+  aboutName: "MINA",
   aboutTagline: "Conversational agent for cloud and local mimi model providers",
   aboutDesktopRebuild: "Agent client",
   supportDir: "Support directory",

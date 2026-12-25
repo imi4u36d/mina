@@ -3,12 +3,10 @@
 export default {
   // Chrome.tsx — Topbar
   settings: "Settings",
-  settingsTooltip: "Settings  ⌘,",
   engineStarting: "{{name}} is starting",
   engineStopped: "{{name}} stopped",
   overview: "Overview",
   chat: "Chat",
-  pageSwitch: "Switch pages",
   decodeRate: "Live decode rate",
   // Chrome.tsx — engine status glyph
   noEngineInstalled: "No engine installed",
@@ -28,18 +26,11 @@ export default {
   bootFatal: "The UI couldn't connect to the Rust backend",
   retry: "Retry",
   bootLoading: "Reading engines, models and sessions…",
-  // ui.tsx — shared primitives
-  search: "Search",
+  // 共享 primitive——midou 组件 label props 用词
   clearSearch: "Clear search",
-  selectPlaceholder: "Select…",
   close: "Close",
-  copy: "Copy",
   copied: "Copied",
   attachment: "Attachment",
-  // ToastHost.tsx
-  copyErrorDetails: "Copy error details",
+  
   copyDetails: "Copy details",
-  dismissNotification: "Dismiss notification",
-  clickToDismiss: "Click to dismiss",
-  notifications: "Notifications",
 };

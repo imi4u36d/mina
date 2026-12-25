@@ -2,6 +2,7 @@
 // Copyright (c) 2026 wangzhuo
 
 import { create } from "zustand";
+import { toast as midouToast, type Tone } from "midou-ui";
 
 import { api, errorMessage, on, type FullscreenMode } from "./lib/api";
 import {
@@ -76,15 +77,8 @@ function emaStep(previous: number | null, next: number, alpha = 0.35): number {
   return previous * (1 - alpha) + next * alpha;
 }
 
-export interface Toast {
-  id: string;
-  kind: "info" | "success" | "warning" | "error";
-  message: string;
-  duration: number;
-  count: number;
-  createdAt: number;
-  leaving?: boolean;
-}
+/// 通知类型：与 midou-ui toast 队列的 tone 一一对应（见 TOAST_TONES）。
+type ToastKind = "info" | "success" | "warning" | "error";
 
 interface Payloads {
   "engine://status": { engineId: string; runtime: RuntimeView };
@@ -188,14 +182,12 @@ interface AppStore {
   chatPhase: { threadId: string; turnId: string; phase: string } | null;
   /// 当前由后端原生播放器播放的语音文件；null 表示没有在播。
   speechPlayback: { path: string; playing: boolean } | null;
-  toasts: Toast[];
   /// 待应答的 omp 权限请求，按到达顺序排队；一次只展示第一条。
   acpPermissions: AcpPermissionRequest[];
   fullscreenMode: FullscreenMode;
   activeWorkspaceId: string | null;
   composerDraft: string;
   logsPaused: boolean;
-  modelSquareOpen: boolean;
   settingsSection: string;
   commandPaletteOpen: boolean;
   init: () => Promise<void>;
@@ -224,13 +216,9 @@ interface AppStore {
   ) => Promise<void>;
   generateVideo: (prompt: string, images?: string[]) => Promise<boolean>;
   stop: (turnId: string) => Promise<void>;
-  toast: (kind: Toast["kind"], message: string) => void;
-  dismissToast: (id: string) => void;
-  pauseToasts: () => void;
-  resumeToasts: () => void;
+  toast: (kind: ToastKind, message: string) => void;
   setComposerDraft: (draft: string) => void;
   setLogsPaused: (paused: boolean) => void;
-  setModelSquareOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   applyChat: (chat: ChatSnapshot) => void;
   startNewChat: (workspaceId?: string | null, agent?: "mina" | "omp") => Promise<void>;
@@ -262,46 +250,20 @@ let decodeLastLiveAt = 0;
 let decodeHoldTimer: number | null = null;
 let decodeResetKey = "";
 
-const TOAST_DURATIONS: Record<Toast["kind"], number> = {
+const TOAST_DURATIONS: Record<ToastKind, number> = {
   success: 2800,
   info: 3600,
   warning: 4800,
   error: 6800,
 };
-const MAX_VISIBLE_TOASTS = 3;
-const TOAST_EXIT_MS = 190;
-const TOAST_RESUME_MIN_MS = 900;
 
-interface ToastTimerEntry {
-  timer: number | null;
-  remaining: number;
-  startedAt: number;
-}
-
-const toastTimers = new Map<string, ToastTimerEntry>();
-let toastsPaused = false;
-
-function clearToastTimer(id: string) {
-  const entry = toastTimers.get(id);
-  if (!entry) return;
-  if (entry.timer !== null) {
-    window.clearTimeout(entry.timer);
-  }
-  toastTimers.delete(id);
-}
-
-function scheduleToastTimer(id: string, duration: number) {
-  clearToastTimer(id);
-  const entry: ToastTimerEntry = {
-    timer: null,
-    remaining: duration,
-    startedAt: Date.now(),
-  };
-  toastTimers.set(id, entry);
-  if (!toastsPaused) {
-    entry.timer = window.setTimeout(() => useApp.getState().dismissToast(id), duration);
-  }
-}
+/// toast kind → midou-ui 语义 tone。
+const TOAST_TONES: Record<ToastKind, Tone> = {
+  info: "info",
+  success: "good",
+  warning: "warn",
+  error: "bad",
+};
 
 let pendingLogs: LogLine[] = [];
 let logFlushTimer: number | null = null;
@@ -773,13 +735,11 @@ export const useApp = create<AppStore>((set, get) => ({
   streaming: {},
   chatPhase: null,
   speechPlayback: null,
-  toasts: [],
   acpPermissions: [],
   fullscreenMode: "none",
   activeWorkspaceId: null,
   composerDraft: "",
   logsPaused: false,
-  modelSquareOpen: false,
   settingsSection: "general",
   commandPaletteOpen: false,
 
@@ -1758,122 +1718,29 @@ export const useApp = create<AppStore>((set, get) => ({
   toast: (kind, message) => {
     const text = message.trim();
     if (!text) return;
-    const duration = TOAST_DURATIONS[kind];
-    const now = Date.now();
-    const current = get().toasts;
-    const existing = current.find(
-      (toast) => !toast.leaving && toast.kind === kind && toast.message === text,
-    );
-
-    if (existing) {
-      const updated: Toast = {
-        ...existing,
-        duration,
-        count: existing.count + 1,
-        createdAt: now,
-      };
-      set({
-        toasts: [updated, ...current.filter((toast) => toast.id !== existing.id)],
-      });
-      scheduleToastTimer(existing.id, duration);
-      return;
-    }
-
-    const id = `${now}-${Math.random().toString(16).slice(2)}`;
-    const nextToast: Toast = {
-      id,
-      kind,
-      message: text,
-      duration,
-      count: 1,
-      createdAt: now,
-    };
-    const nextToasts = [nextToast, ...current];
-    set({ toasts: nextToasts });
-    scheduleToastTimer(id, duration);
-
-    const activeToasts = nextToasts.filter((toast) => !toast.leaving);
-    for (const extra of activeToasts.slice(MAX_VISIBLE_TOASTS)) {
-      get().dismissToast(extra.id);
-    }
-  },
-
-  dismissToast: (id) => {
-    clearToastTimer(id);
-    const current = get().toasts;
-    const target = current.find((toast) => toast.id === id);
-    if (!target) return;
-    const reduced =
-      typeof document !== "undefined" &&
-      (document.documentElement.classList.contains("reduce-motion") ||
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-    if (target.leaving || reduced) {
-      const next = current.filter((toast) => toast.id !== id);
-      if (next.every((toast) => toast.leaving)) {
-        toastsPaused = false;
-      }
-      set({ toasts: next });
-      return;
-    }
-    const leavingList = current.map((toast) =>
-      toast.id === id ? { ...toast, leaving: true } : toast,
-    );
-    if (leavingList.every((toast) => toast.leaving)) {
-      toastsPaused = false;
-    }
-    set({ toasts: leavingList });
-    window.setTimeout(() => {
-      const remaining = get().toasts.filter((toast) => toast.id !== id);
-      if (remaining.every((toast) => toast.leaving)) {
-        toastsPaused = false;
-      }
-      set({ toasts: remaining });
-    }, TOAST_EXIT_MS);
-  },
-
-  pauseToasts: () => {
-    if (toastsPaused) return;
-    toastsPaused = true;
-    const now = Date.now();
-    for (const entry of toastTimers.values()) {
-      if (entry.timer !== null) {
-        window.clearTimeout(entry.timer);
-        entry.remaining = Math.max(
-          TOAST_RESUME_MIN_MS,
-          entry.remaining - (now - entry.startedAt),
-        );
-        entry.timer = null;
-      }
-    }
-  },
-
-  resumeToasts: () => {
-    if (!toastsPaused) return;
-    toastsPaused = false;
-    const activeIds = new Set(
-      get()
-        .toasts.filter((toast) => !toast.leaving)
-        .map((toast) => toast.id),
-    );
-    const now = Date.now();
-    for (const [id, entry] of toastTimers.entries()) {
-      if (!activeIds.has(id)) {
-        toastTimers.delete(id);
-        continue;
-      }
-      entry.startedAt = now;
-      entry.timer = window.setTimeout(
-        () => useApp.getState().dismissToast(id),
-        entry.remaining,
-      );
-    }
+    // 委托 midou-ui 的全局通知队列：相同 id 替换旧通知（等价于旧版
+    // 「同内容不堆叠」），error 类型保留「复制详情」动作入口。
+    midouToast({
+      id: `${kind}:${text}`,
+      title: text,
+      tone: TOAST_TONES[kind],
+      duration: TOAST_DURATIONS[kind],
+      ...(kind === "error"
+        ? {
+            action: {
+              label: i18n.t("common.copyDetails"),
+              onClick: () => {
+                void copyText(text);
+              },
+            },
+          }
+        : {}),
+    });
   },
 
   setComposerDraft: (draft) => set({ composerDraft: draft }),
 
   setLogsPaused: (paused) => set({ logsPaused: paused }),
-
-  setModelSquareOpen: (open) => set({ modelSquareOpen: open }),
 
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 

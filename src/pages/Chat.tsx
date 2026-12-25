@@ -10,7 +10,6 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
-  type CSSProperties,
   type DragEvent,
   type KeyboardEvent,
   type RefObject,
@@ -18,40 +17,67 @@ import {
 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
+import {
+  AttachButton,
+  AttachmentChip,
+  Button,
+  Collapsible,
+  Composer,
+  ComposerToggle,
+  CopyButton,
+  Icon,
+  IconButton,
+  Input,
+  MenuItem,
+  ModelTrigger,
+  Modal,
+  Popover,
+  Pill,
+  PulseDot,
+  ReasoningPicker,
+  SearchInput,
+  SendButton,
+  Segmented,
+  Skeleton,
+  Slider,
+  Spinner,
+  StreamingText,
+  SwitcherList,
+  Tag,
+  Textarea,
+  ThinkingIndicator,
+  Tooltip,
+  cx,
+  useClickOutside,
+  useOverlayEscape,
+  type IconName,
+  type SwitcherGroup,
+} from "midou-ui";
 
+import appIcon from "../assets/app-icon.png";
+import mlxserveLogo from "../assets/engine-mlxserve.png";
+import mtplxLogo from "../assets/engine-mtplx.png";
+import omlxLogo from "../assets/engine-omlx.png";
+import splashLogo from "../assets/engine-splash.png";
 import { ChatSidebar } from "../components/ChatSidebar";
-import { Icon } from "../components/Icon";
 import { MarkdownView } from "../components/Markdown";
-import { ModelThinkingPicker } from "../components/ModelThinkingPicker";
 import {
   PersonaEditorModal,
   resolvePersonaIcon,
 } from "../components/PersonaEditorModal";
-import { TypedTextarea } from "../components/TypedTextarea";
-import {
-  AppMark,
-  Button,
-  Collapsible,
-  Input,
-  LocalImage,
-  Modal,
-  Pill,
-  Popover,
-  PulseDot,
-  Segmented,
-  Slider,
-  Spinner,
-  Tag,
-  Textarea,
-  cx,
-  useClickOutside,
-  usePresence,
-} from "../components/ui";
 import i18n from "../i18n";
 import { api, errorMessage } from "../lib/api";
+import { isImageModel, isSpeechModel } from "../lib/capabilities";
 import { resolvePersonaId } from "../lib/defaults";
 import { classifyDrop, takeAttachmentQuota } from "../lib/drop";
-import { copyText, duration, maskToolMarkup, stateLabel } from "../lib/format";
+import { useLocalImage } from "../lib/image";
+import { duration, maskToolMarkup, shortModel, stateLabel } from "../lib/format";
+import {
+  THINKING_LEVELS,
+  thinkingLevelFromSettings,
+  thinkingLevelToSettings,
+  type ThinkingLevel,
+} from "../lib/thinking";
 import type {
   AcpPermissionRequest,
   ChatMessage,
@@ -64,6 +90,108 @@ import { useApp, type StreamState } from "../store";
 
 /// 输入框一次最多几张附件：与原生版的视觉输入上限一致。
 const MAX_ATTACHMENTS = 4;
+
+/// 引擎 logo 资产：与旧 EngineMark 的映射一致（provider 引擎没有 logo，
+/// 用 Icon "chip" 兜底，不再做渐变字母砖）。
+const ENGINE_LOGOS: Record<string, string> = {
+  splash: splashLogo,
+  omlx: omlxLogo,
+  mtplx: mtplxLogo,
+  "mlx-serve": mlxserveLogo,
+};
+
+function engineLogo(id: string) {
+  const logo = ENGINE_LOGOS[id];
+  if (logo) {
+    return (
+      <img
+        src={logo}
+        alt={id}
+        title={id}
+        draggable={false}
+        className="h-3.5 w-3.5 shrink-0 rounded-[4px] object-contain"
+      />
+    );
+  }
+  return <Icon name="chip" size={13} className="shrink-0 text-ink3" />;
+}
+
+/// resolvePersonaIcon（PersonaEditorModal 的冻结导出）历史上可能返回旧图标名
+/// "persona"；midou-ui 的对应图标是 "sparkles"。在这里收口，两种状态下都
+/// 能编译并渲染出正确图标。
+function personaIcon(icon: string | null | undefined): IconName {
+  const resolved: string = resolvePersonaIcon(icon);
+  return resolved === "persona" ? "sparkles" : (resolved as IconName);
+}
+
+/// 本地图片三态（asset 协议 → IPC data URL 回退）收进一个最小渲染单元：
+/// hook 不能在循环里调用，列表类调用点（用户附图、生成图、身份头像）复用它；
+/// 只输出 <img> / Skeleton / 占位砖，全部是 token 化的库组件与工具类。
+function ImageSlot({ path, className }: { path: string; className?: string }) {
+  const { t } = useTranslation();
+  const { src, failed, pending, handleImageError } = useLocalImage(path);
+  if (failed) {
+    return (
+      <div
+        className={cx(
+          "flex items-center justify-center bg-well text-ink3",
+          className ?? "h-24 w-24 rounded-lg",
+        )}
+      >
+        <Icon name="image" size={18} />
+      </div>
+    );
+  }
+  if (pending || !src) {
+    return (
+      <div aria-hidden="true" className={cx(className, "overflow-hidden")}>
+        <Skeleton variant="rect" width="100%" height="100%" />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={t("common.attachment")}
+      onError={handleImageError}
+      loading="lazy"
+      decoding="async"
+      draggable={false}
+      className={className}
+    />
+  );
+}
+
+/// 用户附图 chip：缩略图状态机经 preview 自渲染——库内 AttachmentChip 的
+/// thumbnail 是裸 <img>、没有 onError 入口，asset 协议被拒（scope 外附件，
+/// 如 ~/Pictures、~/Desktop）时只能由我们自己的 onError 触发 IPC data URL
+/// 回退；pending 用库内 loading 瓦片，回退也失败时 preview/thumbnail 都不给，
+/// 由库退回 kind 图标瓦片。尺寸类与库内缩略图一致。
+function ImageAttachmentChip({ path, onRemove }: { path: string; onRemove: () => void }) {
+  const name = path.split("/").pop() ?? path;
+  const image = useLocalImage(path);
+  return (
+    <AttachmentChip
+      name={name}
+      kind="image"
+      loading={image.pending}
+      preview={
+        image.failed || image.pending || !image.src ? undefined : (
+          <img
+            src={image.src}
+            alt={name}
+            onError={image.handleImageError}
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            className="h-7 w-7 shrink-0 rounded-[7px] border border-line object-cover"
+          />
+        )
+      }
+      onRemove={onRemove}
+    />
+  );
+}
 
 /// 有些截图工具会在剪贴板里顺带留一段图片名；只有这种文字才让位给位图，
 /// 普通整句正文仍然走正常粘贴。
@@ -97,8 +225,7 @@ export function ChatPage() {
   const { t } = useTranslation();
   // 分开订阅热字段：日志、下载进度和引擎状态不再带动整段对话重渲染。
   const chat = useApp((state) => state.snapshot?.chat);
-  const providerEngines = useApp((state) => state.snapshot?.providerEngines) ?? [];
-  const engines = providerEngines;
+  const engines = useApp((state) => state.snapshot?.providerEngines) ?? [];
   const personas = useApp((state) => state.snapshot?.personas) ?? [];
   const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
   const activeWorkspaceId = useApp((state) => state.activeWorkspaceId);
@@ -382,7 +509,6 @@ export function ChatPage() {
       toast("error", errorMessage(error));
     }
   };
-
 
   const handleChooseWorkspace = async () => {
     const before = new Set(workspaces.map((workspace) => workspace.path));
@@ -683,158 +809,129 @@ export function ChatPage() {
         onClose={() => setSidebarOpen(false)}
         agent={isOmp ? "omp" : "mina"}
       />
-      <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-[14px] bg-canvas chat-stage-bg">
-        {/* 舞台圆角描边层：独立于舞台容器，盖得住顶部渐变层，圆角显形。 */}
-        <div
-          aria-hidden="true"
-          className="stage-ring pointer-events-none absolute inset-0 z-40"
-        />
-        {/* 页内页头：标题居中；新建与历史合成左侧一组悬浮按钮组：与顶栏页面
-            切换同款分段样式（凹槽底座、圆角胶囊、选中格一枚弹簧小药丸），只是
-            纵向排列；整组绝对定位，滚动消息时仍留在页头。 */}
+      <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-[14px] bg-canvas">
+        {/* 页头渐隐：滚动消息从标题下方淡出（token 渐变，取代旧舞台渐变层）。 */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 top-0 z-10 h-12 rounded-t-[14px] bg-gradient-to-b from-canvas via-canvas/90 to-transparent"
         />
         {threadTitle ? (
-          <h2
-            className="chat-title-pill pointer-events-none absolute left-1/2 top-2.5 z-20 flex h-[30px] w-max -translate-x-1/2 items-center truncate rounded-full px-3.5 text-center text-[13px] font-semibold tracking-[-0.01em] text-ink"
-            style={{ maxWidth: "min(520px, calc(100% - 160px))" }}
-          >
+          <h2 className="pointer-events-none absolute left-1/2 top-2.5 z-20 flex h-[30px] w-max max-w-[min(520px,calc(100%-160px))] -translate-x-1/2 items-center truncate rounded-full px-3.5 text-center text-[13px] font-semibold tracking-[-0.01em] text-ink">
             {threadTitle}
           </h2>
         ) : null}
-        <div className="chat-toolbar-group absolute left-3 top-2.5 z-30 flex w-[32px] flex-col rounded-full p-[3px]">
-          {sidebarOpen ? (
-            <span
-              aria-hidden="true"
-              className="chat-toolbar-thumb absolute left-[3px] top-[29px] h-[26px] w-[26px] rounded-full"
-            />
-          ) : null}
-          <button
-            type="button"
-            // Mina 会话与项目无关：新建显式不带工作区。code 模式新建目标 =
-            // 当前 omp 会话的项目（composer 选择器所显示的值）。
-            onClick={() => void startNewChat(isOmp ? activeWorkspaceId : null)}
+        {/* 新建 + 历史开关：竖排图标按钮组，悬浮在页头左侧。 */}
+        <div className="absolute left-3 top-2.5 z-30 flex w-[32px] flex-col items-center gap-1 rounded-full border border-line bg-surface/80 p-1 shadow-[var(--shadow-control)]">
+          <IconButton
+            size="iconXs"
+            icon="compose"
+            label={t("chat.newChatAction")}
             title={t("chat.newChatTooltip")}
-            aria-label={t("chat.newChatAction")}
-            className="relative z-10 flex h-[26px] w-[26px] items-center justify-center rounded-full text-ink3 transition-colors duration-[250ms] hover:text-ink2 tactile"
-          >
-            <Icon name="compose" size={13} className="shrink-0 opacity-75" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setSidebarOpen((value) => !value)}
-            title={sidebarOpen ? t("chat.collapseSidebar") : t("chat.sidebar")}
-            aria-label={sidebarOpen ? t("chat.collapseSidebar") : t("chat.sidebar")}
+            onClick={() => void startNewChat(isOmp ? activeWorkspaceId : null)}
+          />
+          <IconButton
+            size="iconXs"
+            icon="clock"
+            label={sidebarOpen ? t("chat.collapseSidebar") : t("chat.sidebar")}
             aria-pressed={sidebarOpen}
-            className={cx(
-              "relative z-10 flex h-[26px] w-[26px] items-center justify-center rounded-full transition-colors duration-[250ms] tactile",
-              sidebarOpen ? "text-ink" : "text-ink3 hover:text-ink2",
-            )}
-          >
-            <Icon
-              name="clock"
-              size={13}
-              className={cx(
-                "shrink-0 transition-colors duration-[250ms]",
-                sidebarOpen ? "text-accent" : "opacity-75",
-              )}
-            />
-          </button>
+            className={cx(sidebarOpen && "!text-accent")}
+            onClick={() => setSidebarOpen((value) => !value)}
+          />
         </div>
-        {isEmpty ? <div className="welcome-glow" aria-hidden="true" /> : null}
-      <div
-        ref={scrollRef}
-        onScroll={onScroll}
-        className={cx(
-          // 始终预留滚动条轨道：思考展开等导致内容变高时，滚动条只是出现，
-          // 不会把整列内容往左挤。左侧补回轨道宽度，内容列才会和下方输入框
-          // 共用同一条中线（否则会被轨道挤偏半个滚动条）。
-          "chat-scroll overflow-y-scroll",
-          isEmpty
-            ? "flex flex-auto min-h-0 flex-col items-center justify-end pb-3"
-            : "min-h-0 flex-1",
-        )}
-      >
         {isEmpty ? (
-          // 与空态输入框同宽，左右边缘对齐。
-          <div className="composer-column composer-column-compact">
-            <Welcome threadId={activeThreadId} />
-          </div>
-        ) : (
-          <div className="chat-column pb-6 pt-14">
-            {activePersona ? (
-              <div className="mb-3 flex flex-wrap items-center justify-center gap-1.5">
-                {activePersona ? (
+          // 空态的强调色微光：token 变量拼出的径向渐变（取代旧私有辉光层）。
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-28 z-0 h-[240px] bg-[radial-gradient(ellipse_at_center,color-mix(in_oklab,var(--accent)_7%,transparent),transparent_70%)]"
+          />
+        ) : null}
+        {/* 始终预留滚动条轨道：思考展开等导致内容变高时，滚动条只是出现，
+            不会把整列内容往左挤。 */}
+        <div
+          ref={scrollRef}
+          onScroll={onScroll}
+          className={cx(
+            "relative z-[1] overflow-y-scroll",
+            isEmpty
+              ? "flex flex-auto min-h-0 flex-col items-center justify-end pb-3"
+              : "min-h-0 flex-1",
+          )}
+        >
+          {isEmpty ? (
+            // 与空态输入框同宽，左右边缘对齐。
+            <div className="mx-auto w-full max-w-[768px] px-4">
+              <Welcome threadId={activeThreadId} />
+            </div>
+          ) : (
+            <div className="mx-auto w-full max-w-[768px] px-4 pb-6 pt-14">
+              {activePersona ? (
+                <div className="mb-3 flex flex-wrap items-center justify-center gap-1.5">
                   <span className="inline-flex h-[22px] items-center gap-1.5 rounded-full border border-accent-line/55 bg-accent-soft/80 px-2.5 text-[11px] font-medium text-accent">
                     {activePersona.identity?.referenceImages?.[0] ? (
-                      <LocalImage
+                      <ImageSlot
                         path={activePersona.identity.referenceImages[0]}
                         className="h-3.5 w-3.5 shrink-0 rounded-full object-cover object-top"
                       />
                     ) : (
-                      <Icon name={resolvePersonaIcon(activePersona.icon)} size={11} />
+                      <Icon name={personaIcon(activePersona.icon)} size={11} />
                     )}
                     {activePersona.name}
                   </span>
-                ) : null}
-              </div>
-            ) : null}
-            {visibleMessages.map((message) => {
-              if (message.role === "user") {
-                return <UserMessage key={message.id} message={message} />;
-              }
-              const messagePersona =
-                (message.personaId
-                  ? personas.find((persona) => persona.id === message.personaId)
-                  : null) ?? activePersona;
-              return (
-                <AssistantMessage
-                  key={message.id}
-                  message={message}
-                  turnId={message.id}
-                  voiceMode={voiceMode}
-                  stage={message.id === activeTurnId ? (livePhase ?? inferPhase(runtime)) : null}
-                  activePersona={messagePersona}
-                  activePersonaId={activePersona?.id ?? activePersonaId}
-                  activeIdentityName={
-                    activePersona
-                      ? activePersona.identity?.name || activePersona.name
-                      : t("chat.persona")
-                  }
-                  scrollRef={scrollRef}
-                  stickRef={stickRef}
-                />
-              );
-            })}
-            <div className="h-2" />
-          </div>
-        )}
-      </div>
+                </div>
+              ) : null}
+              {visibleMessages.map((message) => {
+                if (message.role === "user") {
+                  return <UserMessage key={message.id} message={message} />;
+                }
+                const messagePersona =
+                  (message.personaId
+                    ? personas.find((persona) => persona.id === message.personaId)
+                    : null) ?? activePersona;
+                return (
+                  <AssistantMessage
+                    key={message.id}
+                    message={message}
+                    turnId={message.id}
+                    voiceMode={voiceMode}
+                    stage={message.id === activeTurnId ? (livePhase ?? inferPhase(runtime)) : null}
+                    activePersona={messagePersona}
+                    activePersonaId={activePersona?.id ?? activePersonaId}
+                    activeIdentityName={
+                      activePersona
+                        ? activePersona.identity?.name || activePersona.name
+                        : t("chat.persona")
+                    }
+                    scrollRef={scrollRef}
+                    stickRef={stickRef}
+                  />
+                );
+              })}
+              <div className="h-2" />
+            </div>
+          )}
+        </div>
 
-      <div className={cx("relative shrink-0", isEmpty ? "pb-4 pt-0" : "pb-5 pt-2")}>
-        {!isEmpty ? (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 -top-10 h-10 bg-gradient-to-t from-canvas via-canvas/85 to-transparent"
-          />
-        ) : null}
-        {!isEmpty ? (
-          <JumpToBottom
-            visible={jumpVisible}
-            onClick={() => {
-              stickRef.current = true;
-              scrollToBottom(scrollRef);
-              jumpVisibleRef.current = false;
-              setJumpVisible(false);
-            }}
-          />
-        ) : null}
+        <div className={cx("relative shrink-0", isEmpty ? "pb-4 pt-0" : "pb-5 pt-2")}>
+          {!isEmpty ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 -top-10 h-10 bg-gradient-to-t from-canvas via-canvas/85 to-transparent"
+            />
+          ) : null}
+          {!isEmpty ? (
+            <JumpToBottom
+              visible={jumpVisible}
+              onClick={() => {
+                stickRef.current = true;
+                scrollToBottom(scrollRef);
+                jumpVisibleRef.current = false;
+                setJumpVisible(false);
+              }}
+            />
+          ) : null}
 
-        <div className={cx("composer-column", isEmpty && "composer-column-compact")}>
-          <div className="relative">
-            <Composer
+          <div className="mx-auto w-full max-w-[768px] px-4">
+            <ChatComposer
               value={draft}
               onChange={setDraft}
               onSend={() => void submit()}
@@ -933,57 +1030,53 @@ export function ChatPage() {
             />
           </div>
         </div>
-      </div>
 
-      <div
-        aria-hidden="true"
-        className={cx("chat-stage-spacer", isEmpty && "chat-stage-spacer-active")}
-      />
-
-      <ParamsModal
-        open={paramsOpen}
-        onClose={() => setParamsOpen(false)}
-        settings={settings}
-        activePersona={activePersona}
-        onEditPersona={(persona) => {
-          setParamsOpen(false);
-          setPersonaEditor({ open: true, target: persona, selectOnCreate: false });
-        }}
-        onSave={(patch) => void useApp.getState().updateSettings(patch)}
-      />
-
-      <PersonaEditorModal
-        open={personaEditor.open}
-        onClose={() =>
-          setPersonaEditor({ open: false, target: null, selectOnCreate: false })
-        }
-        persona={personaEditor.target}
-        settings={settings}
-        onSaved={(_list, savedId) => {
-          if (personaEditor.selectOnCreate && savedId) {
-            void handleSelectPersona(savedId);
-          }
-        }}
-      />
-
-      {acpPermissions.length ? (
-        <AcpPermissionModal
-          key={`${acpPermissions[0].threadId}:${acpPermissions[0].requestId}`}
-          request={acpPermissions[0]}
-          onRespond={(optionId) =>
-            void respondPermission(
-              acpPermissions[0].threadId,
-              acpPermissions[0].requestId,
-              optionId,
-            )
-          }
+        <ParamsModal
+          open={paramsOpen}
+          onClose={() => setParamsOpen(false)}
+          settings={settings}
+          activePersona={activePersona}
+          onEditPersona={(persona) => {
+            setParamsOpen(false);
+            setPersonaEditor({ open: true, target: persona, selectOnCreate: false });
+          }}
+          onSave={(patch) => void useApp.getState().updateSettings(patch)}
         />
-      ) : null}
+
+        <PersonaEditorModal
+          open={personaEditor.open}
+          onClose={() =>
+            setPersonaEditor({ open: false, target: null, selectOnCreate: false })
+          }
+          persona={personaEditor.target}
+          settings={settings}
+          onSaved={(_list, savedId) => {
+            if (personaEditor.selectOnCreate && savedId) {
+              void handleSelectPersona(savedId);
+            }
+          }}
+        />
+
+        {acpPermissions.length ? (
+          <AcpPermissionModal
+            key={`${acpPermissions[0].threadId}:${acpPermissions[0].requestId}`}
+            request={acpPermissions[0]}
+            onRespond={(optionId) =>
+              void respondPermission(
+                acpPermissions[0].threadId,
+                acpPermissions[0].requestId,
+                optionId,
+              )
+            }
+          />
+        ) : null}
       </div>
     </div>
   );
 }
 
+/// omp 权限请求弹窗：标题绑定 chat.ompPermissionTitle（截图 harness 以该文案
+/// 等待弹窗出现）；应答队列逻辑（optionId / 取消 = null）保持不变。
 function AcpPermissionModal({
   request,
   onRespond,
@@ -998,6 +1091,7 @@ function AcpPermissionModal({
       onClose={() => onRespond(null)}
       title={t("chat.ompPermissionTitle")}
       width={480}
+      closeLabel={t("common.close")}
       footer={
         <Button variant="ghost" onClick={() => onRespond(null)}>
           {t("chat.cancel")}
@@ -1066,25 +1160,16 @@ function JumpToBottom({
   onClick: () => void;
 }) {
   const { t } = useTranslation();
-  const { mounted, state } = usePresence(visible, 150);
-  if (!mounted) return null;
-  const closing = state === "closing";
+  if (!visible) return null;
   return (
-    <button
-      type="button"
+    <IconButton
+      size="iconMd"
+      variant="secondary"
+      icon="arrowDown"
+      label={t("chat.jumpToLatest")}
       onClick={onClick}
-      className={cx(
-        "glass-panel group absolute -top-11 left-1/2 z-20 flex h-[32px] w-[32px] -translate-x-1/2 items-center justify-center rounded-full text-ink2 transition-colors hover:text-ink tactile",
-        closing ? "animate-popover-out pointer-events-none" : "animate-pop-in",
-      )}
-      aria-label={t("chat.jumpToLatest")}
-    >
-      <Icon
-        name="arrowDown"
-        size={14}
-        className="transition-transform duration-150 group-hover:translate-y-0.5"
-      />
-    </button>
+      className="absolute -top-11 left-1/2 z-20 -translate-x-1/2 !rounded-full"
+    />
   );
 }
 
@@ -1109,6 +1194,8 @@ function pickWelcomeIndex(): number {
   return index;
 }
 
+/// 空态欢迎语：库的打字机流式文本取代旧的逐字私有动画；换会话时以 replay
+/// 为 key 重放。role="heading" 保住旧 h2 的大纲语义与可访问名。
 function Welcome({ threadId }: { threadId: string | null }) {
   const { t } = useTranslation();
   const [welcome, setWelcome] = useState(() => ({ index: pickWelcomeIndex(), replay: 0 }));
@@ -1127,32 +1214,16 @@ function Welcome({ threadId }: { threadId: string | null }) {
   }, [threadId]);
 
   const phrase = t(WELCOME_QUESTIONS[welcome.index]);
-  const chars = Array.from(phrase);
-  const stagger =
-    chars.length > 1
-      ? Math.min(34, Math.max(16, Math.round(500 / (chars.length - 1))))
-      : 34;
 
   return (
     <div className="relative z-[1] flex flex-col items-center py-4">
-      <div className="welcome-phrase-wrap">
-        <h2
+      <div role="heading" aria-level={2} aria-label={phrase} className="flex justify-center">
+        <StreamingText
           key={welcome.replay}
-          className="welcome-phrase"
-          style={{ "--stagger": `${stagger}ms` } as CSSProperties}
-          aria-label={phrase}
-        >
-          {chars.map((char, index) => (
-            <span
-              key={index}
-              className="welcome-char"
-              style={{ "--i": index } as CSSProperties}
-              aria-hidden="true"
-            >
-              {char}
-            </span>
-          ))}
-        </h2>
+          text={phrase}
+          active
+          className="text-center text-[17px] font-semibold tracking-[-0.01em] text-ink"
+        />
       </div>
     </div>
   );
@@ -1161,27 +1232,27 @@ function Welcome({ threadId }: { threadId: string | null }) {
 const UserMessage = memo(function UserMessage({ message }: { message: ChatMessage }) {
   const { t } = useTranslation();
   return (
-    <div className="group flex flex-col items-end py-3 animate-message-in">
+    <div className="group flex flex-col items-end py-3">
       {message.userImagePaths.length ? (
         <div className="mb-2 flex max-w-[80%] flex-wrap justify-end gap-1.5">
           {message.userImagePaths.map((path) => (
-            <LocalImage
+            <ImageSlot
               key={path}
               path={path}
-              className="h-[96px] w-[96px] rounded-[12px] border border-line object-cover shadow-sm"
+              className="h-[96px] w-[96px] rounded-[12px] border border-line object-cover"
             />
           ))}
         </div>
       ) : null}
       {message.content ? (
-        <div className="user-bubble min-w-0 max-w-[84%] rounded-[20px] rounded-tr-[6px] px-4 py-2.5">
-          <div className="selectable whitespace-pre-wrap [overflow-wrap:anywhere] text-[14.5px] leading-[1.62] text-[var(--user-bubble-ink)]">
+        <div className="min-w-0 max-w-[84%] rounded-[20px] rounded-tr-[6px] border border-line bg-well px-4 py-2.5 text-ink">
+          <div className="select-text whitespace-pre-wrap [overflow-wrap:anywhere] text-[14.5px] leading-[1.62]">
             {message.content}
           </div>
         </div>
       ) : null}
       <div className="mt-1 flex h-5 items-center gap-1 pr-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-        <span className="mr-1 font-mono text-[10.5px] text-ink3">
+        <span className="mr-1 font-mono text-[10.5px] tabular-nums text-ink3">
           {message.createdAt
             ? new Date(message.createdAt * 1000).toLocaleTimeString([], {
                 hour: "2-digit",
@@ -1189,7 +1260,7 @@ const UserMessage = memo(function UserMessage({ message }: { message: ChatMessag
               })
             : ""}
         </span>
-        <CopyButtonIcon text={message.content} label={t("chat.copyMessage")} />
+        <CopyButton text={message.content} label={t("chat.copyMessage")} size="iconXs" />
       </div>
     </div>
   );
@@ -1302,19 +1373,19 @@ const AssistantMessage = memo(function AssistantMessage({
   const personaName = activePersona?.name || "MINA";
   const personaAvatar = activePersona?.identity?.referenceImages?.[0] ?? null;
   return (
-    <div className="group py-4 animate-message-in">
+    <div className="group py-4">
       <div className="mb-2 flex items-center gap-2" title={personaName}>
         {personaAvatar ? (
-          <LocalImage
+          <ImageSlot
             path={personaAvatar}
             className="h-5 w-5 shrink-0 rounded-[6px] border border-line object-cover object-top"
           />
         ) : (
-          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] border border-accent-line/45 bg-accent-soft text-accent">
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-accent-line/45 bg-accent-soft text-accent">
             {activePersona ? (
-              <Icon name={resolvePersonaIcon(activePersona.icon)} size={12} />
+              <Icon name={personaIcon(activePersona.icon)} size={12} />
             ) : (
-              <AppMark size={14} />
+              <img src={appIcon} alt="MINA" draggable={false} className="h-3.5 w-3.5 scale-[1.2] object-contain" />
             )}
           </span>
         )}
@@ -1388,26 +1459,28 @@ const AssistantMessage = memo(function AssistantMessage({
         </div>
       ) : (
         <div className="mt-2 flex h-[24px] items-center gap-1.5 text-[11px] text-ink3 opacity-80 transition-opacity duration-150 group-hover:opacity-100">
-          {content || message.error ? <CopyButtonIcon text={content} label={t("chat.copyReply")} /> : null}
+          {content || message.error ? (
+            <CopyButton text={content} label={t("chat.copyReply")} size="iconXs" />
+          ) : null}
           {content && !message.speechPath && !(message.speechPaths?.length) ? (
             <SpeakButton text={content} />
           ) : null}
           {message.finishReason === "length" ? (
-            <Pill tone="warn" className="h-[17px] px-1.5 text-[8.5px]">
+            <Pill tone="warn" className="!h-[17px] !px-1.5 !text-[8.5px]">
               {t("chat.outputLimitReached")}
             </Pill>
           ) : null}
           {message.interrupted ? (
             <span className="text-[9.5px] text-warn">{t("chat.stopped")}</span>
           ) : null}
-          <span className="num truncate">{details}</span>
+          <span className="truncate tabular-nums">{details}</span>
         </div>
       )}
     </div>
   );
 });
 
-/// 运行中的唯一状态行：Orbit 图标 + 扫光「工作中」+ 连续计时。
+/// 运行中的唯一状态行：库的 orbital 指示器 + 连续计时。
 /// 快速回答不闪一下，所以 350ms 后才出现（与原生一致）。
 function WorkingRow({ startedAt }: { startedAt: number }) {
   const { t } = useTranslation();
@@ -1427,15 +1500,15 @@ function WorkingRow({ startedAt }: { startedAt: number }) {
 
   if (!visible) return null;
   return (
-    <div className="flex h-[22px] items-center gap-2 text-ink3">
-      <Spinner size={14} />
-      <span className="shimmer-row flex min-w-0 items-center gap-2 text-[12.5px]">
-        <span className="shrink-0 font-medium">{t("chat.working")}</span>
-        <span className="font-mono text-[10.5px]">
+    <ThinkingIndicator
+      variant="orbital"
+      label={t("chat.working")}
+      meta={
+        <span className="tabular-nums">
           {duration(Math.max(0, (now - startedAt) / 1000))}
         </span>
-      </span>
-    </div>
+      }
+    />
   );
 }
 
@@ -1451,6 +1524,8 @@ function lastNonEmptyLine(text: string): string {
   return "";
 }
 
+/// 思考行：折叠头在「活尾巴」态用库的 shimmer 指示器（保留最后一行截断），
+/// 展开态用 Collapsible 平滑撑开。
 function ReasoningRow({
   text,
   live,
@@ -1474,7 +1549,7 @@ function ReasoningRow({
       <button
         type="button"
         onClick={onToggle}
-        className="-mx-2 flex h-[26px] w-[calc(100%+16px)] items-center gap-1.5 rounded-[8px] px-2 text-left transition-colors hover:bg-well/70 hover:text-ink dark:hover:bg-white/[0.04]"
+        className="-mx-2 flex h-[26px] w-[calc(100%+16px)] cursor-pointer items-center gap-1.5 rounded-[8px] px-2 text-left transition-colors hover:bg-well/70 hover:text-ink"
       >
         <Icon
           name="chevronRight"
@@ -1485,19 +1560,19 @@ function ReasoningRow({
           )}
         />
         {live && !open ? (
-          <span className="shimmer-row flex min-w-0 flex-1 items-center gap-1.5 text-[12.5px]">
-            <span className="shrink-0 font-medium">{t("chat.thinkingNow")}</span>
-            {tail ? (
-              <span className="min-w-0 flex-1 truncate">{tail}</span>
-            ) : (
-              <span className="flex-1" />
-            )}
-          </span>
+          <ThinkingIndicator
+            variant="shimmer"
+            label={t("chat.thinkingNow")}
+            meta={tail || undefined}
+            className="!min-w-0 !flex-1 !justify-start !border-transparent !bg-transparent !px-0 !py-0"
+          />
         ) : (
           <>
-            <span className="shrink-0 text-[12.5px] font-medium text-ink2">{t("chat.reasoningProcess")}</span>
+            <span className="shrink-0 text-[12.5px] font-medium text-ink2">
+              {t("chat.reasoningProcess")}
+            </span>
             {!live && seconds ? (
-              <span className="num shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] text-ink3 dark:bg-white/[0.06]">
+              <span className="shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] tabular-nums text-ink3">
                 {seconds.toFixed(1)}s
               </span>
             ) : null}
@@ -1506,8 +1581,8 @@ function ReasoningRow({
         )}
       </button>
       <Collapsible open={open}>
-        <div className="mt-1.5 max-h-[240px] overflow-y-auto rounded-r-[10px] border-l-2 border-accent-line/65 bg-well/45 py-2 pl-3 pr-3 dark:bg-white/[0.025]">
-          <div className="selectable whitespace-pre-wrap [overflow-wrap:anywhere] text-[12.5px] leading-[1.7] text-ink2">
+        <div className="mt-1.5 max-h-[240px] overflow-y-auto rounded-r-[10px] border-l-2 border-accent-line/65 bg-well/45 py-2 pl-3 pr-3">
+          <div className="select-text whitespace-pre-wrap [overflow-wrap:anywhere] text-[12.5px] leading-[1.7] text-ink2">
             {live && text.length > 2400 ? `…${text.slice(-2400)}` : text}
           </div>
         </div>
@@ -1596,9 +1671,9 @@ function MessageMedia({
               <button
                 type="button"
                 onClick={() => open(path)}
-                className="block h-full w-full"
+                className="block h-full w-full cursor-pointer"
               >
-                <LocalImage
+                <ImageSlot
                   path={path}
                   className={
                     paths.length === 1
@@ -1610,7 +1685,7 @@ function MessageMedia({
                 />
               </button>
               {paths.length > 1 ? (
-                <span className="pointer-events-none absolute left-1.5 top-1.5 rounded-full bg-black/45 px-1.5 py-px font-mono text-[9px] text-white">
+                <span className="pointer-events-none absolute left-1.5 top-1.5 rounded-full bg-black/45 px-1.5 py-px font-mono text-[9px] tabular-nums text-white">
                   {index + 1}
                 </span>
               ) : null}
@@ -1623,10 +1698,12 @@ function MessageMedia({
                     void lockPortrait(path);
                   }}
                   title={t("chat.setPortraitEvidenceTitle", { name: activeIdentityName })}
-                  className="absolute bottom-2 right-2 inline-flex h-[24px] items-center gap-1 rounded-full bg-black/60 px-2.5 text-[10.5px] font-medium text-white opacity-0 backdrop-blur-sm transition-opacity duration-150 hover:bg-black/80 group-hover:opacity-100 disabled:opacity-60"
+                  className="absolute bottom-2 right-2 inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-full bg-black/60 px-2.5 text-[10.5px] font-medium text-white opacity-0 backdrop-blur-sm transition-opacity duration-150 hover:bg-black/80 group-hover:opacity-100 disabled:opacity-60"
                 >
-                  <Icon name="persona" size={11} />
-                  <span>{lockingPath === path ? t("chat.saving") : t("chat.setPortrait")}</span>
+                  <Icon name="sparkles" size={11} />
+                  <span>
+                    {lockingPath === path ? t("chat.saving") : t("chat.setPortrait")}
+                  </span>
                 </button>
               ) : null}
             </div>
@@ -1649,7 +1726,7 @@ function MessageMedia({
             <button
               type="button"
               onClick={() => open(message.videoPath!)}
-              className="ml-auto shrink-0 text-[9.5px] text-accent hover:underline"
+              className="ml-auto shrink-0 cursor-pointer text-[9.5px] text-accent hover:underline"
             >
               {t("chat.openWithDefaultApp")}
             </button>
@@ -1666,10 +1743,9 @@ function MessageMedia({
 }
 
 /// A WeChat-style voice message: one compact bubble whose width follows the
-/// clip length, a speaker with live sound bars while it plays, and the duration
-/// inside the bubble. Playback itself is native (see `audio.rs`), so the bubble
+/// clip length; playback itself is native (see `audio.rs`), so the bubble
 /// only mirrors `speech://state` and never has to fight the webview autoplay
-/// policy.
+/// policy. 旧的跳动声柱私有动画移除，改为静态播放/停止图标。
 function AudioBubble({ path, note }: { path: string; note?: string | null }) {
   const { t } = useTranslation();
   const toast = useApp((state) => state.toast);
@@ -1714,31 +1790,15 @@ function AudioBubble({ path, note }: { path: string; note?: string | null }) {
         }
         aria-pressed={playing}
         className={cx(
-          "flex h-[38px] items-center gap-2 rounded-[11px] border px-3 text-left transition-[width,background-color,border-color,color] duration-200 ease-[var(--ease-spring-out)] tactile",
+          "flex h-[38px] cursor-pointer items-center gap-2 rounded-[11px] border px-3 text-left transition-colors",
           playing
             ? "border-accent-line bg-accent-soft text-accent"
-            : "border-line bg-[var(--surface-grad)] text-ink2 hover:border-accent-line/60 hover:text-ink",
+            : "border-line bg-surface text-ink2 hover:border-accent-line/60 hover:text-ink",
           failed && "opacity-55",
         )}
         style={{ width }}
       >
-        <Icon name="speaker" size={15} className="shrink-0" />
-        <span className="flex h-[14px] items-center gap-[2.5px]">
-          {[0, 1, 2].map((index) => (
-            <span
-              key={index}
-              className={cx(
-                "w-[2px] rounded-full bg-current",
-                playing && "voice-bar-live",
-              )}
-              style={{
-                height: 12,
-                transform: playing ? undefined : `scaleY(${[0.35, 0.7, 0.5][index]})`,
-                animationDelay: `${index * 130}ms`,
-              }}
-            />
-          ))}
-        </span>
+        <Icon name={playing ? "stop" : "play"} size={15} className="shrink-0" />
         <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums">
           {failed ? t("chat.cannotPlay") : seconds ? `${seconds}″` : "…"}
         </span>
@@ -1758,6 +1818,8 @@ function AudioBubble({ path, note }: { path: string; note?: string | null }) {
   );
 }
 
+/// 流式工具行：折叠头在活跃态用 shimmer 指示器；行内 running/done 状态、
+/// 参数与结果展示保持不变。
 function StreamingToolList({
   tools,
   open,
@@ -1776,7 +1838,7 @@ function StreamingToolList({
       <button
         type="button"
         onClick={onToggle}
-        className="-mx-2 flex h-[26px] w-[calc(100%+16px)] items-center gap-1.5 rounded-[8px] px-2 text-left transition-colors hover:bg-well/70 hover:text-ink dark:hover:bg-white/[0.04]"
+        className="-mx-2 flex h-[26px] w-[calc(100%+16px)] cursor-pointer items-center gap-1.5 rounded-[8px] px-2 text-left transition-colors hover:bg-well/70 hover:text-ink"
       >
         <Icon
           name="chevronRight"
@@ -1788,21 +1850,25 @@ function StreamingToolList({
         />
         <Icon name="tool" size={11.5} className="shrink-0 text-ink3" />
         {active ? (
-          <span className="shimmer-row flex min-w-0 flex-1 items-center gap-1.5 text-[12.5px]">
-            <span className="shrink-0 font-medium">{t("chat.callingTool")}</span>
-            <span className="num shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] text-ink3 dark:bg-white/[0.06]">
-              {t("chat.itemCount", { count: tools.length })}
-            </span>
-            {tail ? (
-              <span className="min-w-0 flex-1 truncate">{tail}</span>
-            ) : (
-              <span className="flex-1" />
-            )}
-          </span>
+          <ThinkingIndicator
+            variant="shimmer"
+            label={t("chat.callingTool")}
+            meta={
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] tabular-nums text-ink3">
+                  {t("chat.itemCount", { count: tools.length })}
+                </span>
+                {tail ? <span className="min-w-0 flex-1 truncate">{tail}</span> : null}
+              </span>
+            }
+            className="!min-w-0 !flex-1 !justify-start !border-transparent !bg-transparent !px-0 !py-0"
+          />
         ) : (
           <>
-            <span className="shrink-0 text-[12.5px] font-medium text-ink2">{t("chat.toolCalls")}</span>
-            <span className="num shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] text-ink3 dark:bg-white/[0.06]">
+            <span className="shrink-0 text-[12.5px] font-medium text-ink2">
+              {t("chat.toolCalls")}
+            </span>
+            <span className="shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] tabular-nums text-ink3">
               {t("chat.itemCount", { count: tools.length })}
             </span>
             {tail ? (
@@ -1814,16 +1880,14 @@ function StreamingToolList({
         )}
       </button>
       <Collapsible open={open}>
-        <div className="mt-1.5 space-y-2 rounded-r-[10px] border-l-2 border-accent-line/65 bg-well/45 py-2 pl-3 pr-3 dark:bg-white/[0.025]">
+        <div className="mt-1.5 space-y-2 rounded-r-[10px] border-l-2 border-accent-line/65 bg-well/45 py-2 pl-3 pr-3">
           {tools.map((tool) => (
-            <div key={tool.callId} className="py-0.5 animate-fade-in">
+            <div key={tool.callId} className="py-0.5">
               <div className="flex items-center gap-2">
                 {tool.status === "running" ? (
                   <Spinner size={11} />
                 ) : (
-                  <span className="inline-flex animate-pop-in">
-                    <Icon name="check" size={11} className="text-good" />
-                  </span>
+                  <Icon name="check" size={11} className="text-good" />
                 )}
                 <span title={tool.name}>
                   <Tag>{toolDisplayName(tool.name)}</Tag>
@@ -1833,7 +1897,7 @@ function StreamingToolList({
                 </span>
               </div>
               {tool.result ? (
-                <pre className="selectable mt-1.5 max-h-[120px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] leading-[1.55] text-ink3">
+                <pre className="select-text mt-1.5 max-h-[120px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] leading-[1.55] text-ink3">
                   {tool.result.slice(0, 1200)}
                 </pre>
               ) : null}
@@ -1866,7 +1930,7 @@ function ToolCalls({
       <button
         type="button"
         onClick={onToggle}
-        className="-mx-2 flex h-[26px] w-[calc(100%+16px)] items-center gap-1.5 rounded-[8px] px-2 text-left transition-colors hover:bg-well/70 hover:text-ink dark:hover:bg-white/[0.04]"
+        className="-mx-2 flex h-[26px] w-[calc(100%+16px)] cursor-pointer items-center gap-1.5 rounded-[8px] px-2 text-left transition-colors hover:bg-well/70 hover:text-ink"
       >
         <Icon
           name="chevronRight"
@@ -1877,14 +1941,16 @@ function ToolCalls({
           )}
         />
         <Icon name="tool" size={11.5} className="shrink-0 text-ink3" />
-        <span className="shrink-0 text-[12.5px] font-medium text-ink2">{t("chat.toolCalls")}</span>
-        <span className="num shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] text-ink3 dark:bg-white/[0.06]">
+        <span className="shrink-0 text-[12.5px] font-medium text-ink2">
+          {t("chat.toolCalls")}
+        </span>
+        <span className="shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] tabular-nums text-ink3">
           {t("chat.itemCount", { count: calls.length })}
         </span>
         <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink3">{summary}</span>
       </button>
       <Collapsible open={open}>
-        <div className="mt-1.5 space-y-2.5 rounded-r-[10px] border-l-2 border-accent-line/65 bg-well/45 py-2 pl-3 pr-3 dark:bg-white/[0.025]">
+        <div className="mt-1.5 space-y-2.5 rounded-r-[10px] border-l-2 border-accent-line/65 bg-well/45 py-2 pl-3 pr-3">
           {calls.map((call) => (
             <div key={call.id || call.name} className="py-0.5">
               <div className="flex items-center gap-2">
@@ -1893,11 +1959,11 @@ function ToolCalls({
                 </span>
                 <span className="truncate font-mono text-[11px] text-ink3">{call.id}</span>
               </div>
-              <pre className="selectable mt-1.5 max-h-[120px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] leading-[1.55] text-ink2">
+              <pre className="select-text mt-1.5 max-h-[120px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] leading-[1.55] text-ink2">
                 {call.arguments || "{}"}
               </pre>
               {results.find((result) => result.callId === call.id) ? (
-                <pre className="selectable mt-1.5 max-h-[160px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[7px] bg-well px-2.5 py-2 font-mono text-[11px] leading-[1.55] text-ink3">
+                <pre className="select-text mt-1.5 max-h-[160px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[7px] bg-well px-2.5 py-2 font-mono text-[11px] leading-[1.55] text-ink3">
                   {results.find((result) => result.callId === call.id)?.content}
                 </pre>
               ) : null}
@@ -1906,35 +1972,6 @@ function ToolCalls({
         </div>
       </Collapsible>
     </div>
-  );
-}
-
-function CopyButtonIcon({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      title={label}
-      aria-label={label}
-      onClick={async () => {
-        if (await copyText(text)) {
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1400);
-        }
-      }}
-      className={cx(
-        "flex h-[22px] w-[22px] items-center justify-center rounded-[6px] text-ink3 transition-colors hover:bg-well hover:text-ink tactile",
-        copied && "text-good",
-      )}
-    >
-      {copied ? (
-        <span key="check" className="inline-flex animate-pop-in">
-          <Icon name="check" size={11} />
-        </span>
-      ) : (
-        <Icon name="copy" size={11} />
-      )}
-    </button>
   );
 }
 
@@ -1971,25 +2008,25 @@ function SpeakButton({ text }: { text: string }) {
   };
 
   return (
-    <button
-      type="button"
+    <IconButton
+      size="iconXs"
+      icon={playing ? "stop" : "speaker"}
+      label={t("chat.readAloud")}
       title={playing ? t("chat.stopReading") : t("chat.readAloud")}
       aria-label={playing ? t("chat.stopReadingReply") : t("chat.readAloud")}
       aria-pressed={playing}
+      loading={busy}
       onClick={() => void toggle()}
-      disabled={busy}
-      className={cx(
-        "flex h-[22px] w-[22px] items-center justify-center rounded-[6px] text-ink3 transition-colors hover:bg-well hover:text-ink tactile disabled:opacity-50",
-        playing && "text-accent",
-      )}
-    >
-      {busy ? <Spinner size={11} /> : <Icon name="speaker" size={11} />}
-    </button>
+      className={cx(playing && "!text-accent")}
+    />
   );
 }
 
-
-function Composer({
+/// 对话输入区：midou Composer 容器 + 库控件（AttachButton / ComposerToggle /
+/// ReasoningPicker / ModelTrigger / SendButton / AttachmentChip），身份、权限、
+/// 项目与模型选择菜单用 Popover + MenuItem 组合；行为（草稿、发送、粘贴、
+/// 拖放、配额、IME 守卫）与旧版完全一致。
+function ChatComposer({
   value,
   onChange,
   onSend,
@@ -2103,6 +2140,9 @@ function Composer({
   // 对话页常驻后，键盘快捷键切走页面也要收起身份 / 权限弹层（工作目录联动
   // 已移到 ChatPage 侧的分组侧边栏）。
   const [permissionOpen, setPermissionOpen] = useState(false);
+  const omp = agent === "omp";
+  const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
+  const [projectOpen, setProjectOpen] = useState(false);
   useEffect(() => {
     let prev = useApp.getState().page;
     return useApp.subscribe((state) => {
@@ -2120,11 +2160,282 @@ function Composer({
   const personaRef = useClickOutside<HTMLDivElement>(closePersona);
   const closePermission = useCallback(() => setPermissionOpen(false), []);
   const permissionRef = useClickOutside<HTMLDivElement>(closePermission);
-  const omp = agent === "omp";
-  const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
-  const [projectOpen, setProjectOpen] = useState(false);
   const closeProject = useCallback(() => setProjectOpen(false), []);
   const projectRef = useClickOutside<HTMLDivElement>(closeProject);
+
+  // --- 模型选择面板（旧 ModelThinkingPicker 的列表视图） ---
+  const [query, setQuery] = useState("");
+  const triggerWrapRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const closePicker = useCallback(
+    (restoreFocus: boolean) => {
+      onModelPickerOpenChange(false);
+      if (!restoreFocus) return;
+      window.requestAnimationFrame(() => {
+        triggerWrapRef.current?.querySelector("button")?.focus({ preventScroll: true });
+      });
+    },
+    [onModelPickerOpenChange],
+  );
+  const handlePickerOutside = useCallback(() => closePicker(false), [closePicker]);
+  const pickerRootRef = useClickOutside<HTMLDivElement>(handlePickerOutside);
+  useOverlayEscape(modelPickerOpen, () => closePicker(true));
+  useEffect(() => {
+    if (!modelPickerOpen) return;
+    setQuery("");
+    // 打开即把焦点移入搜索框（旧 ModelThinkingPicker 同款）：面板内的方向键
+    // 导航与直接输入过滤都依赖焦点在面板里，否则要先 Tab 进去才能用。
+    const frame = window.requestAnimationFrame(() => searchRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [modelPickerOpen]);
+
+  const engineId = engine?.id ?? null;
+  const modelGroups = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return engines
+      .map((row) => ({
+        engine: row,
+        models: row.models.filter(
+          (item) =>
+            !needle ||
+            [item.id, item.name, row.id, row.name].some((field) =>
+              field.toLowerCase().includes(needle),
+            ),
+        ),
+      }))
+      .filter((group) => group.models.length > 0);
+  }, [engines, query]);
+
+  const switcherGroups = useMemo<SwitcherGroup[]>(
+    () =>
+      modelGroups.map(({ engine: row, models }) => ({
+        key: row.id,
+        icon: engineLogo(row.id),
+        name: row.name,
+        badge: row.id === engineId ? t("chat.current") : undefined,
+        rows: models.map((item) => {
+          const selected = model === item.id && (!engineId || row.id === engineId);
+          const nonChat = isImageModel(item) || isSpeechModel(item);
+          const loaded =
+            row.runtime.model === item.id || row.runtime.loadedModels.includes(item.id);
+          const metaParts = [
+            item.name && item.name !== item.id ? item.name : null,
+            item.quantization ?? item.family ?? null,
+            loaded ? t("models.resident") : null,
+          ].filter(Boolean) as string[];
+          const noteParts = [
+            item.capabilities.includes("vision") ? t("models.capabilityVision") : null,
+            isImageModel(item) ? t("models.capImage") : null,
+            isSpeechModel(item) ? t("models.capSpeech") : null,
+          ].filter(Boolean) as string[];
+          return {
+            key: `${row.id}:${item.id}`,
+            label: shortModel(item.id),
+            meta: metaParts.length ? (
+              <span className="shrink-0 font-mono text-[10px] tabular-nums text-ink3">
+                {metaParts.join(" · ")}
+              </span>
+            ) : undefined,
+            note:
+              noteParts.length || selected ? (
+                <span className="flex shrink-0 items-center gap-1">
+                  {noteParts.map((label) => (
+                    <span
+                      key={label}
+                      className="rounded-[5px] bg-well px-1 py-px text-[9.5px] text-ink3"
+                    >
+                      {label}
+                    </span>
+                  ))}
+                  {selected ? (
+                    <Icon name="check" size={12} strokeWidth={2.2} className="text-accent" />
+                  ) : null}
+                </span>
+              ) : undefined,
+            selected,
+            // 画图 / 语音模型不是对话权重：列出但不可选（旧版直接不列出）。
+            disabled: nonChat,
+            onSelect: () => {
+              if (selected) closePicker(true);
+              else onPickModel(row, item);
+            },
+          };
+        }),
+      })),
+    [modelGroups, engineId, model, t, closePicker, onPickModel],
+  );
+
+  const noModels = modelGroups.length === 0 && !query.trim();
+
+  const handleTriggerKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (modelPickerOpen) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      onModelPickerOpenChange(true);
+    }
+  };
+
+  /// 面板键盘行为：Tab 困在面板内（旧版同款），方向键在搜索框与模型行之间
+  /// 移动焦点（跳过不可选行）。
+  const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    const root = event.currentTarget;
+    if (event.key === "Tab") {
+      const focusable = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(
+        (element) =>
+          !element.closest("[inert], [hidden]") &&
+          element.getClientRects().length > 0 &&
+          element.tabIndex >= 0,
+      );
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (
+        event.shiftKey &&
+        (document.activeElement === first || !root.contains(document.activeElement))
+      ) {
+        event.preventDefault();
+        last.focus({ preventScroll: true });
+      } else if (
+        !event.shiftKey &&
+        (document.activeElement === last || !root.contains(document.activeElement))
+      ) {
+        event.preventDefault();
+        first.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (
+      event.key !== "ArrowDown" &&
+      event.key !== "ArrowUp" &&
+      event.key !== "Home" &&
+      event.key !== "End"
+    ) {
+      return;
+    }
+    const rows = Array.from(
+      root.querySelectorAll<HTMLButtonElement>("[data-switcher-row]"),
+    ).filter((row) => !row.disabled);
+    if (rows.length === 0) return;
+    const target = event.target;
+    const rowEl = target instanceof Element ? target.closest("[data-switcher-row]") : null;
+    const current = rowEl ? rows.indexOf(rowEl as HTMLButtonElement) : -1;
+    let next: number;
+    if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = rows.length - 1;
+    else if (current >= 0) {
+      next = (current + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
+    } else {
+      next = event.key === "ArrowDown" ? 0 : rows.length - 1;
+    }
+    event.preventDefault();
+    rows[next]?.focus();
+  };
+
+  // --- 思考等级（旧 ModelThinkingPicker 的滑杆视图 → ReasoningPicker） ---
+  const thinkingLevel = thinkingLevelFromSettings(thinkingMode, reasoningEffort);
+  const reasoningOptions = useMemo(
+    () =>
+      THINKING_LEVELS.map((level) => ({
+        value: level.id,
+        label: level.label,
+        description: level.detail,
+        level: level.index as 0 | 1 | 2 | 3 | 4,
+      })),
+    [],
+  );
+  const handleThinkingLevel = (level: ThinkingLevel) => {
+    const next = thinkingLevelToSettings(level);
+    onThinkingChange(next.mode, next.effort);
+  };
+  // 旧版用 aria-live 播报思考等级变化，保留。
+  const [announcement, setAnnouncement] = useState("");
+  const announcedRef = useRef(thinkingLevel);
+  useEffect(() => {
+    if (announcedRef.current === thinkingLevel) return;
+    announcedRef.current = thinkingLevel;
+    const meta = THINKING_LEVELS.find((item) => item.id === thinkingLevel);
+    if (meta) {
+      setAnnouncement(
+        t("chat.thinkingLevelTitle", { label: meta.label, detail: meta.detail }),
+      );
+    }
+  }, [thinkingLevel, t]);
+
+  // --- 输入框：自动增高（30–220px）+ IME 组合态守卫 ---
+  const composingRef = useRef(false);
+  const pendingCommitRef = useRef(false);
+  useLayoutEffect(() => {
+    const area = textareaRef.current;
+    if (!area) return;
+    area.style.height = "0px";
+    area.style.height = `${Math.min(220, Math.max(30, area.scrollHeight))}px`;
+  }, [value, textareaRef]);
+  useEffect(() => {
+    const area = textareaRef.current;
+    if (!area || typeof ResizeObserver === "undefined") return;
+    let lastWidth = area.getBoundingClientRect().width;
+    let raf = 0;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (width === undefined || Math.abs(width - lastWidth) < 0.5) return;
+      lastWidth = width;
+      // 合并到下一帧再读写高度：避免在 ResizeObserver 回调里同步强制重排。
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        const node = textareaRef.current;
+        if (!node) return;
+        node.style.height = "0px";
+        node.style.height = `${Math.min(220, Math.max(30, node.scrollHeight))}px`;
+      });
+    });
+    observer.observe(area);
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [textareaRef]);
+
+  // WebKit 里确认输入法候选的那下 Enter，isComposing 可能是 false；
+  // 用组件自己的组合态兜底，否则会把消息直接发出去。
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    const native = event.nativeEvent as unknown as {
+      isComposing?: boolean;
+      keyCode?: number;
+    };
+    if (
+      composingRef.current ||
+      pendingCommitRef.current ||
+      native.isComposing ||
+      native.keyCode === 229 ||
+      event.keyCode === 229
+    ) {
+      return;
+    }
+    onKeyDown(event);
+  };
+  const handleCompositionStart = () => {
+    pendingCommitRef.current = false;
+    composingRef.current = true;
+  };
+  const handleCompositionEnd = () => {
+    pendingCommitRef.current = true;
+    // 等输入法把最终值写进 textarea 后再放行按键；用定时器而不是 rAF，
+    // 窗口被遮挡时 rAF 会被节流。
+    window.setTimeout(() => {
+      pendingCommitRef.current = false;
+      composingRef.current = false;
+    }, 0);
+  };
+
   // code 模式免项目：发送按钮与 Enter 走同一条件，不再因未选项目而禁用。
   const canSend = (value.trim().length > 0 || images.length > 0) && !sending;
   const startingEngine =
@@ -2136,6 +2447,14 @@ function Composer({
   const ompMissingWorkspace = omp && !workspaceName;
   const showBanner =
     !streaming && (ompMissingWorkspace || videoMode || voiceMode || startingEngine);
+  const badgeModel = engine?.models.find((item) => item.id === model);
+  const sendState = streaming
+    ? "streaming"
+    : sending
+      ? "loading"
+      : canSend
+        ? "ready"
+        : "idle";
 
   return (
     <div
@@ -2148,109 +2467,523 @@ function Composer({
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
-      className={cx(
-        "composer-shell relative overflow-visible rounded-[16px]",
-        dropActive && "drop-active",
-      )}
+      className="relative"
     >
-      {dropActive ? (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-          <span className="animate-pop-in rounded-full border border-accent-line bg-accent-soft px-3 py-1 text-[12px] font-medium text-accent shadow-sm">
-            {t("chat.dropHint")}
-          </span>
-        </div>
-      ) : null}
-      <Collapsible open={Boolean(showBanner)}>
-        <div className="flex items-center gap-2 rounded-t-[16px] border-b border-line/60 bg-[color-mix(in_oklab,var(--ink)_2.8%,transparent)] px-4 py-1.5 text-[11.5px] text-ink2">
-          {ompMissingWorkspace ? (
-            <>
-              <Icon name="folder" size={12.5} className="shrink-0 text-accent" />
-              <span className="min-w-0 flex-1 truncate">
-                {t("chat.ompWorkspaceOptional")}
-              </span>
-              <button
-                type="button"
+      <Collapsible
+        open={Boolean(showBanner)}
+        className="mb-2 flex items-center gap-2 rounded-[12px] border border-line/70 bg-[color-mix(in_oklab,var(--ink)_3%,transparent)] px-3.5 py-1.5 text-[11.5px] text-ink2"
+      >
+        {ompMissingWorkspace ? (
+          <>
+            <Icon name="folder" size={12.5} className="shrink-0 text-accent" />
+            <span className="min-w-0 flex-1 truncate">
+              {t("chat.ompWorkspaceOptional")}
+            </span>
+              <Button
+                size="xs"
+                variant="ghost"
+                className="!text-accent !hover:bg-accent-soft"
                 onClick={onChooseWorkspace}
-                className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent-soft"
               >
-                {t("chat.ompChooseWorkspace")}
-              </button>
-            </>
-          ) : videoMode ? (
-            <>
-              <Icon name="film" size={12.5} className="shrink-0 text-accent" />
-              <span className="min-w-0 flex-1 truncate">
-                {t("chat.videoBanner")}
-              </span>
-              {supportsChat ? (
-                <button
-                  type="button"
-                  onClick={onExitMediaMode}
-                  className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink3 transition-colors hover:bg-well hover:text-ink"
-                >
-                  {t("chat.exitVideoMode")}
-                </button>
-              ) : null}
-            </>
-          ) : voiceMode ? (
-            <>
-              <Icon name="speaker" size={12.5} className="shrink-0 text-accent" />
-              <span className="min-w-0 flex-1 truncate">
-                {t("chat.voiceBanner")}
-              </span>
-              <button
-                type="button"
-                onClick={onToggleVoiceMode}
-                className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink3 transition-colors hover:bg-well hover:text-ink"
-              >
-                {t("chat.disableVoice")}
-              </button>
-            </>
-          ) : startingEngine ? (
-            <>
-              <Spinner size={11.5} />
-              <span className="min-w-0 flex-1 truncate text-ink3">
-                {engine?.name}{" "}
-                {runtime?.phase ??
-                  (switchingModel
-                    ? t("chat.switchingModel")
-                    : stateLabel(runtime?.state ?? "starting"))}
-              </span>
-            </>
-          ) : null}
-        </div>
+              {t("chat.ompChooseWorkspace")}
+            </Button>
+          </>
+        ) : videoMode ? (
+          <>
+            <Icon name="film" size={12.5} className="shrink-0 text-accent" />
+            <span className="min-w-0 flex-1 truncate">
+              {t("chat.videoBanner")}
+            </span>
+            {supportsChat ? (
+              <Button size="xs" variant="ghost" onClick={onExitMediaMode}>
+                {t("chat.exitVideoMode")}
+              </Button>
+            ) : null}
+          </>
+        ) : voiceMode ? (
+          <>
+            <Icon name="speaker" size={12.5} className="shrink-0 text-accent" />
+            <span className="min-w-0 flex-1 truncate">
+              {t("chat.voiceBanner")}
+            </span>
+            <Button size="xs" variant="ghost" onClick={() => void onToggleVoiceMode()}>
+              {t("chat.disableVoice")}
+            </Button>
+          </>
+        ) : startingEngine ? (
+          <>
+            <Spinner size={11.5} />
+            <span className="min-w-0 flex-1 truncate text-ink3">
+              {engine?.name}{" "}
+              {runtime?.phase ??
+                (switchingModel
+                  ? t("chat.switchingModel")
+                  : stateLabel(runtime?.state ?? "starting"))}
+            </span>
+          </>
+        ) : null}
       </Collapsible>
 
-      <div className="px-3.5 pb-1.5 pt-3">
-        {images.length ? (
-          <div className="mb-2 flex flex-wrap items-center gap-2 border-b border-line/50 pb-2">
-            {images.map((path, index) => (
-              <div key={path} className="group relative animate-pop-in">
-                <LocalImage
+      <Composer
+        glow="active"
+        streaming={streaming}
+        dragging={dropActive}
+        dropLabel={t("chat.dropHint")}
+        attachments={
+          images.length ? (
+            <>
+              {images.map((path, index) => (
+                <ImageAttachmentChip
+                  key={path}
                   path={path}
-                  className="h-[52px] w-[52px] rounded-[10px] border border-line/80 object-cover shadow-xs transition-transform duration-150 group-hover:scale-[1.02]"
+                  onRemove={() => onRemoveImage(index)}
                 />
-                <button
-                  type="button"
-                  onClick={() => onRemoveImage(index)}
-                  className="absolute -right-1.5 -top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border border-line bg-surface text-ink3 shadow-sm transition-colors hover:border-line-strong hover:text-bad tactile"
-                  aria-label={t("chat.removeImage")}
-                >
-                  <Icon name="close" size={9.5} />
-                </button>
+              ))}
+              <span className="ml-auto self-center font-mono text-[10.5px] tabular-nums text-ink3">
+                {images.length}/{MAX_ATTACHMENTS}
+              </span>
+            </>
+          ) : undefined
+        }
+        left={
+          <>
+            <AttachButton
+              size="sm"
+              icon="plus"
+              count={images.length}
+              disabled={images.length >= MAX_ATTACHMENTS}
+              label={
+                images.length >= MAX_ATTACHMENTS
+                  ? t("chat.maxImages", { count: MAX_ATTACHMENTS })
+                  : t("chat.addImages")
+              }
+              tooltip={
+                images.length >= MAX_ATTACHMENTS
+                  ? t("chat.maxImages", { count: MAX_ATTACHMENTS })
+                  : t("chat.addImages")
+              }
+              onClick={onAddImages}
+            />
+            {agent === "mina" ? (
+              <>
+                {videoCapable ? (
+                  <Tooltip
+                    content={videoMode ? t("chat.toChatMode") : t("chat.toVideoMode")}
+                    side="top"
+                    className="shrink-0"
+                  >
+                    <ComposerToggle
+                      size="sm"
+                      icon="film"
+                      label={t("chat.video")}
+                      active={videoMode}
+                      onChange={() => onToggleVideoMode()}
+                    />
+                  </Tooltip>
+                ) : null}
+                {voiceCapable && !videoMode ? (
+                  <Tooltip
+                    content={
+                      voiceMode ? t("chat.voiceOnTitle") : t("chat.voiceOffTitle")
+                    }
+                    side="top"
+                    className="shrink-0"
+                  >
+                    <ComposerToggle
+                      size="sm"
+                      icon="speaker"
+                      label={t("chat.voice")}
+                      active={voiceMode}
+                      onChange={() => void onToggleVoiceMode()}
+                    />
+                  </Tooltip>
+                ) : null}
+                <div className="relative" ref={personaRef}>
+                  <button
+                    type="button"
+                    onClick={() => setPersonaOpen((open) => !open)}
+                    aria-label={t("chat.switchPersona")}
+                    aria-expanded={personaOpen}
+                    title={
+                      activePersona
+                        ? t("chat.personaCurrentTitle", {
+                            name: activePersona.name,
+                            tagline: activePersona.tagline
+                              ? ` · ${activePersona.tagline}`
+                              : "",
+                          })
+                        : t("chat.personaSelectTitle")
+                    }
+                    className={cx(
+                      "inline-flex h-[30px] max-w-[136px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors",
+                      activePersona
+                        ? "border-accent-line/75 bg-accent-soft text-accent"
+                        : "border-line bg-transparent text-ink2 hover:border-line-strong hover:bg-well/70 hover:text-ink",
+                    )}
+                  >
+                    {activePersona?.identity?.referenceImages?.[0] ? (
+                      <ImageSlot
+                        path={activePersona.identity.referenceImages[0]}
+                        className="h-3.5 w-3.5 shrink-0 rounded-full object-cover object-top"
+                      />
+                    ) : (
+                      <Icon
+                        name={activePersona ? personaIcon(activePersona.icon) : "sparkles"}
+                        size={12.5}
+                        className="shrink-0"
+                      />
+                    )}
+                    <span className="truncate">
+                      {activePersona ? activePersona.name : t("chat.persona")}
+                    </span>
+                    <Icon
+                      name="chevronDown"
+                      size={10}
+                      className={cx(
+                        "shrink-0 opacity-75 transition-transform",
+                        personaOpen && "rotate-180",
+                      )}
+                    />
+                  </button>
+                  <Popover
+                    open={personaOpen}
+                    direction="up"
+                    className="absolute bottom-[calc(100%+10px)] left-0 z-40 w-[304px]"
+                  >
+                    <div className="max-h-[320px] space-y-0.5 overflow-y-auto pr-0.5">
+                      {personas.map((item) => {
+                        const selected = activePersona?.id === item.id;
+                        const isDefault = defaultPersonaId === item.id;
+                        return (
+                          <div
+                            key={item.id}
+                            className={cx(
+                              "group/item flex items-center gap-1.5 rounded-[9px] pr-1 transition-colors",
+                              selected
+                                ? "bg-accent-soft/75"
+                                : "hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)]",
+                            )}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectPersona(item.id);
+                                setPersonaOpen(false);
+                              }}
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-2.5 py-2 text-left"
+                            >
+                              <span
+                                className={cx(
+                                  "flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[8px]",
+                                  selected ? "bg-surface text-accent" : "bg-well text-ink3",
+                                )}
+                              >
+                                {item.identity?.referenceImages?.[0] ? (
+                                  <ImageSlot
+                                    path={item.identity.referenceImages[0]}
+                                    className="h-full w-full object-cover object-top"
+                                  />
+                                ) : (
+                                  <Icon name={personaIcon(item.icon)} size={13.5} />
+                                )}
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
+                                  <span className="truncate">{item.name}</span>
+                                  {isDefault ? (
+                                    <Tag className="!text-[10px]">{t("chat.defaultTag")}</Tag>
+                                  ) : null}
+                                  {item.thinkingMode === "off" ? (
+                                    <Tag className="!text-[10px]">
+                                      {t("chat.thinkingOffTag")}
+                                    </Tag>
+                                  ) : null}
+                                </span>
+                                <span className="block truncate text-[11px] text-ink3">
+                                  {item.tagline || t("chat.customPersona")}
+                                </span>
+                              </span>
+                              {selected ? (
+                                <Icon name="check" size={13} className="shrink-0 text-accent" />
+                              ) : null}
+                            </button>
+                            <IconButton
+                              size="iconXs"
+                              icon="sliders"
+                              label={t("chat.editPersonaAria", { name: item.name })}
+                              title={t("chat.editPersonaTitle", { name: item.name })}
+                              className="shrink-0 opacity-0 transition-opacity group-hover/item:opacity-100"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setPersonaOpen(false);
+                                onEditPersona(item);
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-line pt-1.5">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        icon="plus"
+                        className="flex-1 !text-accent !hover:bg-accent-soft"
+                        onClick={() => {
+                          setPersonaOpen(false);
+                          onCreatePersona();
+                        }}
+                      >
+                        {t("chat.newPersona")}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          setPersonaOpen(false);
+                          onOpenPersonaSettings();
+                        }}
+                      >
+                        {t("chat.managePresets")}
+                      </Button>
+                    </div>
+                  </Popover>
+                </div>
+              </>
+            ) : null}
+            {omp ? (
+              <>
+                <div className="relative" ref={permissionRef}>
+                  <IconButton
+                    size="iconMd"
+                    icon="shield"
+                    label={t("chat.ompPermissionMode")}
+                    title={t("chat.ompPermissionModeTitle", {
+                      mode:
+                        permissionMode === "full"
+                          ? t("chat.ompPermissionFull")
+                          : t("chat.ompPermissionAsk"),
+                    })}
+                    aria-expanded={permissionOpen}
+                    className={cx(
+                      permissionMode === "full" &&
+                        "!border-[color-mix(in_oklab,var(--warn)_24%,transparent)] !bg-[color-mix(in_oklab,var(--warn)_12%,transparent)] !text-warn",
+                    )}
+                    onClick={() => setPermissionOpen((open) => !open)}
+                  />
+                  <Popover
+                    open={permissionOpen}
+                    direction="up"
+                    className="absolute bottom-[calc(100%+10px)] left-0 z-40 w-[236px]"
+                  >
+                    <MenuItem
+                      icon="alertCircle"
+                      label={t("chat.ompPermissionAsk")}
+                      active={permissionMode === "ask"}
+                      onClick={() => {
+                        onPermissionModeChange("ask");
+                        setPermissionOpen(false);
+                      }}
+                    />
+                    <MenuItem
+                      icon="shield"
+                      label={t("chat.ompPermissionFull")}
+                      danger
+                      active={permissionMode === "full"}
+                      onClick={() => {
+                        onPermissionModeChange("full");
+                        setPermissionOpen(false);
+                      }}
+                    />
+                    {permissionMode === "full" ? (
+                      <div className="mx-1 mt-1 border-t border-line px-1.5 pb-1 pt-1.5 text-[11px] leading-4 text-warn">
+                        {t("chat.ompPermissionFullHint")}
+                      </div>
+                    ) : null}
+                  </Popover>
+                </div>
+                <div className="relative" ref={projectRef}>
+                  <button
+                    type="button"
+                    onClick={() => setProjectOpen((open) => !open)}
+                    aria-expanded={projectOpen}
+                    aria-label={t("chat.projectTarget")}
+                    title={t("chat.projectTarget")}
+                    className={cx(
+                      "inline-flex h-[30px] max-w-[140px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors",
+                      workspacePath
+                        ? "border-accent-line/75 bg-accent-soft text-accent"
+                        : "border-line bg-transparent text-ink2 hover:border-line-strong hover:bg-well/70 hover:text-ink",
+                    )}
+                  >
+                    <Icon name="folder" size={12.5} className="shrink-0" />
+                    <span className="truncate">
+                      {workspaceName ?? t("chat.noProject")}
+                    </span>
+                    <Icon
+                      name="chevronDown"
+                      size={10}
+                      className={cx(
+                        "shrink-0 opacity-75 transition-transform",
+                        projectOpen && "rotate-180",
+                      )}
+                    />
+                  </button>
+                  <Popover
+                    open={projectOpen}
+                    direction="up"
+                    className="absolute bottom-[calc(100%+10px)] left-0 z-40 w-[220px]"
+                  >
+                    <div className="max-h-[260px] space-y-0.5 overflow-y-auto">
+                      {workspaces.map((workspace) => (
+                        <MenuItem
+                          key={workspace.path}
+                          icon="folder"
+                          label={workspace.name}
+                          active={workspace.path === workspacePath}
+                          onClick={() => {
+                            onSelectWorkspace(workspace.path);
+                            setProjectOpen(false);
+                          }}
+                        />
+                      ))}
+                      <MenuItem
+                        icon="folder"
+                        label={t("chat.noProject")}
+                        active={workspacePath === null}
+                        onClick={() => {
+                          onSelectWorkspace(null);
+                          setProjectOpen(false);
+                        }}
+                      />
+                    </div>
+                  </Popover>
+                </div>
+              </>
+            ) : null}
+          </>
+        }
+        right={
+          <>
+            <ReasoningPicker
+              value={thinkingLevel}
+              onChange={handleThinkingLevel}
+              options={reasoningOptions}
+              direction="up"
+              align="right"
+              size="sm"
+            />
+            <div className="relative" ref={pickerRootRef}>
+              <div ref={triggerWrapRef} className="inline-flex" onKeyDown={handleTriggerKeyDown}>
+                <ModelTrigger
+                  name={model ? shortModel(model) : t("chat.pickModel")}
+                  badge={
+                    badgeModel
+                      ? (badgeModel.quantization ?? badgeModel.family ?? undefined)
+                      : undefined
+                  }
+                  status={switchingModel ? "loading" : "ready"}
+                  open={modelPickerOpen}
+                  onClick={() => onModelPickerOpenChange(!modelPickerOpen)}
+                  size="sm"
+                  maxWidth={170}
+                />
               </div>
-            ))}
-            <span className="ml-auto self-end font-mono text-[10.5px] text-ink3">
-              {images.length}/{MAX_ATTACHMENTS}
+              <Popover
+                open={modelPickerOpen}
+                direction="up"
+                className="absolute bottom-[calc(100%+10px)] right-0 z-50 w-[340px]"
+              >
+                <div
+                  role="dialog"
+                  aria-label={t("chat.modelThinkingDialog")}
+                  aria-modal="false"
+                  onKeyDown={handlePanelKeyDown}
+                  className="flex flex-col"
+                >
+                  <div className="px-1.5 pt-1.5">
+                    <SearchInput
+                      ref={searchRef}
+                      size="sm"
+                      value={query}
+                      onChange={setQuery}
+                      placeholder={t("models.searchLocalWeights")}
+                      aria-label={t("models.searchLocalWeights")}
+                      clearLabel={t("common.clearSearch")}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </div>
+                  <SwitcherList
+                    label={t("chat.switchTo")}
+                    groups={switcherGroups}
+                    empty={
+                      <div className="flex flex-col items-center gap-1 px-4 py-8 text-center" role="status">
+                        <strong className="text-[12.5px] font-medium text-ink">
+                          {noModels
+                            ? t("models.pickerNoWeights")
+                            : t("models.pickerNoMatches")}
+                        </strong>
+                        <span className="text-[11.5px] leading-4 text-ink3">
+                          {noModels
+                            ? t("models.pickerNoWeightsHint")
+                            : t("models.pickerNoMatchesHint")}
+                        </span>
+                      </div>
+                    }
+                  />
+                  <div className="border-t border-line px-1 pb-1 pt-1">
+                    <MenuItem
+                      icon="sliders"
+                      label={t("chat.generationParams")}
+                      onClick={() => {
+                        closePicker(false);
+                        onOpenParams();
+                      }}
+                    />
+                    <MenuItem
+                      icon="models"
+                      label={t("models.configureProviders")}
+                      onClick={() => {
+                        closePicker(false);
+                        onGoProviders();
+                      }}
+                    />
+                  </div>
+                </div>
+              </Popover>
+            </div>
+            <SendButton
+              size="sm"
+              state={sendState}
+              label={t("chat.send")}
+              stopLabel={omp ? t("chat.ompCancelTurn") : t("chat.stopGenerating")}
+              tooltip={
+                streaming
+                  ? omp
+                    ? t("chat.ompCancelTurn")
+                    : t("chat.stopGenerating")
+                  : undefined
+              }
+              onClick={() => {
+                if (streaming) onStop();
+                else onSend();
+              }}
+            />
+            <span className="sr-only" aria-live="polite" aria-atomic="true">
+              {announcement}
             </span>
-          </div>
-        ) : null}
-
-        <TypedTextarea
+          </>
+        }
+      >
+        <textarea
+          ref={textareaRef}
           value={value}
-          onChange={onChange}
-          onKeyDown={onKeyDown}
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={handleKeyDown}
           onPaste={onPaste}
+          onCompositionStart={handleCompositionStart}
+          onCompositionEnd={handleCompositionEnd}
           placeholder={
             omp
               ? t("chat.ompPlaceholder")
@@ -2260,442 +2993,10 @@ function Composer({
                   ? t("chat.voicePlaceholder")
                   : ""
           }
-          textareaRef={textareaRef}
+          rows={1}
+          className="w-full resize-none bg-transparent text-[13.5px] leading-6 text-ink placeholder:text-ink3 focus:outline-none"
         />
-      </div>
-
-      <div className="flex items-center gap-2 px-2 pb-2 pt-0.5">
-        <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={onAddImages}
-            disabled={images.length >= MAX_ATTACHMENTS}
-            title={images.length >= MAX_ATTACHMENTS ? t("chat.maxImages", { count: MAX_ATTACHMENTS }) : t("chat.addImages")}
-            className="flex h-[30px] w-[30px] items-center justify-center rounded-full text-ink2 transition-colors duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink disabled:pointer-events-none disabled:opacity-35 tactile"
-          >
-            <Icon name="plus" size={15} strokeWidth={1.8} />
-          </button>
-          {agent === "mina" ? (
-            <>
-          {videoCapable ? (
-            <button
-              type="button"
-              onClick={onToggleVideoMode}
-              title={videoMode ? t("chat.toChatMode") : t("chat.toVideoMode")}
-              className={cx(
-                "inline-flex h-[30px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors duration-150 tactile",
-                videoMode
-                  ? "bg-accent-soft text-accent"
-                  : "text-ink3 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
-              )}
-            >
-              <Icon name="film" size={12.5} />
-              {t("chat.video")}
-            </button>
-          ) : null}
-          {voiceCapable && !videoMode ? (
-            <button
-              type="button"
-              onClick={onToggleVoiceMode}
-              title={
-                voiceMode
-                  ? t("chat.voiceOnTitle")
-                  : t("chat.voiceOffTitle")
-              }
-              className={cx(
-                "inline-flex h-[30px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors duration-150 tactile",
-                voiceMode
-                  ? "bg-accent-soft text-accent"
-                  : "text-ink3 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
-              )}
-            >
-              <Icon name="speaker" size={12.5} />
-              {t("chat.voice")}
-            </button>
-          ) : null}
-          <div className="relative" ref={personaRef}>
-            <button
-              type="button"
-              onClick={() => setPersonaOpen((open) => !open)}
-              aria-label={t("chat.switchPersona")}
-              aria-expanded={personaOpen}
-              title={
-                activePersona
-                  ? t("chat.personaCurrentTitle", {
-                      name: activePersona.name,
-                      tagline: activePersona.tagline ? ` · ${activePersona.tagline}` : "",
-                    })
-                  : t("chat.personaSelectTitle")
-              }
-              className={cx(
-                "inline-flex h-[30px] max-w-[136px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors duration-150 tactile",
-                activePersona
-                  ? "bg-accent-soft text-accent"
-                  : "text-ink3 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
-              )}
-            >
-              {activePersona?.identity?.referenceImages?.[0] ? (
-                <LocalImage
-                  path={activePersona.identity.referenceImages[0]}
-                  className="h-3.5 w-3.5 shrink-0 rounded-full object-cover object-top"
-                />
-              ) : (
-                <Icon
-                  name={activePersona ? resolvePersonaIcon(activePersona.icon) : "persona"}
-                  size={12.5}
-                  className="shrink-0"
-                />
-              )}
-              <span className="truncate">{activePersona ? activePersona.name : t("chat.persona")}</span>
-              <Icon
-                name="chevronDown"
-                size={10}
-                className={cx(
-                  "shrink-0 opacity-75 transition-transform duration-150",
-                  personaOpen && "rotate-180",
-                )}
-              />
-            </button>
-
-            <Popover
-              open={personaOpen}
-              direction="up"
-              className="absolute bottom-[calc(100%+10px)] left-0 z-30 w-[304px] p-2"
-            >
-              <div className="max-h-[320px] space-y-0.5 overflow-y-auto pr-0.5">
-                {personas.map((item) => {
-                  const selected = activePersona?.id === item.id;
-                  const isDefault = defaultPersonaId === item.id;
-                  return (
-                    <div
-                      key={item.id}
-                      className={cx(
-                        "group/item flex items-center gap-1.5 rounded-[9px] pr-1 transition-colors",
-                        selected
-                          ? "bg-accent-soft/75"
-                          : "hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)]",
-                      )}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSelectPersona(item.id);
-                          setPersonaOpen(false);
-                        }}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left"
-                      >
-                        <span
-                          className={cx(
-                            "flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[8px]",
-                            selected ? "bg-surface text-accent" : "bg-well text-ink3",
-                          )}
-                        >
-                          {item.identity?.referenceImages?.[0] ? (
-                            <LocalImage
-                              path={item.identity.referenceImages[0]}
-                              className="h-full w-full object-cover object-top"
-                            />
-                          ) : (
-                            <Icon name={resolvePersonaIcon(item.icon)} size={13.5} />
-                          )}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
-                            <span className="truncate">{item.name}</span>
-                            {isDefault ? <Tag className="text-[10px]">{t("chat.defaultTag")}</Tag> : null}
-                            {item.thinkingMode === "off" ? (
-                              <Tag className="text-[10px]">{t("chat.thinkingOffTag")}</Tag>
-                            ) : null}
-                          </span>
-                          <span className="block truncate text-[11px] text-ink3">
-                            {item.tagline || t("chat.customPersona")}
-                          </span>
-                        </span>
-                        {selected ? (
-                          <Icon name="check" size={13} className="shrink-0 text-accent" />
-                        ) : null}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setPersonaOpen(false);
-                          onEditPersona(item);
-                        }}
-                        title={t("chat.editPersonaTitle", { name: item.name })}
-                        aria-label={t("chat.editPersonaAria", { name: item.name })}
-                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-ink3 opacity-0 transition-[opacity,background-color,color] hover:bg-surface hover:text-ink group-hover/item:opacity-100"
-                      >
-                        <Icon name="sliders" size={12} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-line pt-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPersonaOpen(false);
-                    onCreatePersona();
-                  }}
-                  className="flex h-[28px] flex-1 items-center gap-1.5 rounded-[7px] px-2 text-[11.5px] font-medium text-accent transition-colors hover:bg-accent-soft"
-                >
-                  <Icon name="plus" size={12} />
-                  <span>{t("chat.newPersona")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPersonaOpen(false);
-                    onOpenPersonaSettings();
-                  }}
-                  className="flex h-[28px] items-center rounded-[7px] px-2 text-[11.5px] text-ink3 transition-colors hover:bg-well hover:text-ink"
-                >
-                  {t("chat.managePresets")}
-                </button>
-              </div>
-            </Popover>
-          </div>
-            </>
-          ) : null}
-          {omp ? (
-            <>
-            <div className="relative" ref={permissionRef}>
-              <button
-                type="button"
-                onClick={() => setPermissionOpen((open) => !open)}
-                aria-label={t("chat.ompPermissionMode")}
-                aria-expanded={permissionOpen}
-                title={t("chat.ompPermissionModeTitle", {
-                  mode:
-                    permissionMode === "full"
-                      ? t("chat.ompPermissionFull")
-                      : t("chat.ompPermissionAsk"),
-                })}
-                className={cx(
-                  // 常量方形底座：请求批准模式下也要一眼可见（参考 omp CLI 的
-                  // 盾牌按钮），不再是一枚无底的描边图标。
-                  "inline-flex h-[30px] w-[30px] items-center justify-center rounded-[8px] border transition-colors duration-150 tactile",
-                  permissionMode === "full"
-                    ? "border-[color-mix(in_oklab,var(--warn)_24%,transparent)] bg-[color-mix(in_oklab,var(--warn)_12%,transparent)] text-warn"
-                    : "border-line/70 bg-well/80 text-ink2 hover:text-ink",
-                )}
-              >
-                <Icon name="shield" size={14} className="shrink-0" />
-              </button>
-              <Popover
-                open={permissionOpen}
-                direction="up"
-                className="absolute bottom-[calc(100%+10px)] left-0 z-30 w-[236px] p-1.5"
-              >
-                <div className="space-y-0.5">
-                  {(
-                    [
-                      { mode: "ask", icon: "hand", label: t("chat.ompPermissionAsk") },
-                      { mode: "full", icon: "shield", label: t("chat.ompPermissionFull") },
-                    ] as const
-                  ).map((item) => {
-                    const selected = permissionMode === item.mode;
-                    const danger = item.mode === "full";
-                    return (
-                      <button
-                        key={item.mode}
-                        type="button"
-                        onClick={() => {
-                          onPermissionModeChange(item.mode);
-                          setPermissionOpen(false);
-                        }}
-                        className={cx(
-                          "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] transition-colors",
-                          selected
-                            ? danger
-                              ? "bg-[color-mix(in_oklab,var(--warn)_12%,transparent)] font-medium text-warn"
-                              : "bg-accent-soft/75 font-medium text-ink"
-                            : "text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
-                        )}
-                      >
-                        <Icon
-                          name={item.icon}
-                          size={14}
-                          className={cx(
-                            "shrink-0",
-                            selected ? (danger ? "text-warn" : "text-accent") : "text-ink3",
-                          )}
-                        />
-                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                        {selected ? (
-                          <Icon
-                            name="check"
-                            size={13}
-                            className={cx("shrink-0", danger ? "text-warn" : "text-accent")}
-                          />
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-                {permissionMode === "full" ? (
-                  <div className="mt-1 border-t border-line px-2.5 pb-0.5 pt-1.5 text-[11px] leading-4 text-warn">
-                    {t("chat.ompPermissionFullHint")}
-                  </div>
-                ) : null}
-              </Popover>
-            </div>
-            <div className="relative" ref={projectRef}>
-              <button
-                type="button"
-                onClick={() => setProjectOpen((open) => !open)}
-                aria-expanded={projectOpen}
-                aria-label={t("chat.projectTarget")}
-                title={t("chat.projectTarget")}
-                className={cx(
-                  "inline-flex h-[30px] max-w-[140px] items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium transition-colors duration-150 tactile",
-                  workspacePath
-                    ? "bg-accent-soft text-accent"
-                    : "text-ink3 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink",
-                )}
-              >
-                <Icon name="folder" size={12.5} className="shrink-0" />
-                <span className="truncate">
-                  {workspaceName ?? t("chat.noProject")}
-                </span>
-                <Icon
-                  name="chevronDown"
-                  size={10}
-                  className={cx(
-                    "shrink-0 opacity-75 transition-transform duration-150",
-                    projectOpen && "rotate-180",
-                  )}
-                />
-              </button>
-              <Popover
-                open={projectOpen}
-                direction="up"
-                className="absolute bottom-[calc(100%+10px)] left-0 z-30 w-[220px] p-1.5"
-              >
-                <div className="max-h-[260px] space-y-0.5 overflow-y-auto">
-                  {workspaces.map((workspace) => {
-                    const selected = workspace.path === workspacePath;
-                    return (
-                      <button
-                        key={workspace.path}
-                        type="button"
-                        onClick={() => {
-                          onSelectWorkspace(workspace.path);
-                          setProjectOpen(false);
-                        }}
-                        className={cx(
-                          "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] transition-colors",
-                          selected
-                            ? "bg-accent-soft/75 font-medium text-ink"
-                            : "text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
-                        )}
-                      >
-                        <Icon
-                          name="folder"
-                          size={13}
-                          className={cx("shrink-0", selected ? "text-accent" : "text-ink3")}
-                        />
-                        <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
-                        {selected ? (
-                          <Icon name="check" size={13} className="shrink-0 text-accent" />
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectWorkspace(null);
-                      setProjectOpen(false);
-                    }}
-                    className={cx(
-                      "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] transition-colors",
-                      workspacePath === null
-                        ? "bg-accent-soft/75 font-medium text-ink"
-                        : "text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
-                    )}
-                  >
-                    <Icon
-                      name="folder"
-                      size={13}
-                      className={cx(
-                        "shrink-0",
-                        workspacePath === null ? "text-accent" : "text-ink3",
-                      )}
-                    />
-                    <span className="min-w-0 flex-1 truncate">{t("chat.noProject")}</span>
-                    {workspacePath === null ? (
-                      <Icon name="check" size={13} className="shrink-0 text-accent" />
-                    ) : null}
-                  </button>
-                </div>
-              </Popover>
-            </div>
-            </>
-          ) : null}
-        </div>
-
-        <div className="ml-auto flex min-w-0 items-center gap-1">
-          <ModelThinkingPicker
-            open={modelPickerOpen}
-            onOpenChange={onModelPickerOpenChange}
-            engines={engines}
-            engineId={engine?.id ?? null}
-            value={model}
-            onPick={onPickModel}
-            onGoProviders={onGoProviders}
-            onOpenParams={onOpenParams}
-            thinkingMode={thinkingMode}
-            reasoningEffort={reasoningEffort}
-            onThinkingChange={onThinkingChange}
-            switchingModel={switchingModel}
-          />
-
-          {streaming ? (
-            <button
-              type="button"
-              onClick={onStop}
-              title={omp ? t("chat.ompCancelTurn") : t("chat.stopGenerating")}
-              aria-label={omp ? t("chat.ompCancelTurn") : t("chat.stopGenerating")}
-              className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent transition-[background-color,color,transform] duration-150 ease-[var(--ease-spring)] hover:bg-accent-fill hover:text-on-accent-fill active:scale-95"
-            >
-              <span aria-hidden="true" className="h-[9px] w-[9px] rounded-[2.5px] bg-current" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onSend}
-              disabled={!canSend}
-              className="group relative flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full transition-[transform] duration-150 ease-[var(--ease-spring)] enabled:active:[transform:scale(0.95)]"
-              aria-label={t("chat.send")}
-            >
-              <span
-                aria-hidden="true"
-                className={cx(
-                  "absolute inset-0 rounded-full bg-accent-fill transition-[transform,opacity,box-shadow,background-color]",
-                  canSend
-                    ? "[transform:scale(1)] opacity-100 shadow-[0_2px_8px_-2px_var(--accent-glow)] duration-[300ms] ease-[var(--ease-spring-snappy)] group-hover:bg-[color-mix(in_oklab,var(--accent-fill)_88%,var(--ink))]"
-                    : "[transform:scale(0.55)] opacity-0 shadow-none duration-[160ms] ease-[var(--ease-exit)]",
-                )}
-              />
-              <Icon
-                name="arrowUp"
-                size={14.5}
-                strokeWidth={2.2}
-                className={cx(
-                  "relative transition-[color,transform] ease-[var(--ease-spring)]",
-                  canSend
-                    ? "[transform:translateY(0)_scale(1)] text-on-accent-fill duration-[240ms]"
-                    : "[transform:translateY(1px)_scale(0.92)] text-ink3/45 duration-[160ms]",
-                )}
-              />
-            </button>
-          )}
-        </div>
-      </div>
+      </Composer>
     </div>
   );
 }
@@ -2750,6 +3051,7 @@ function ParamsModal({
       onClose={onClose}
       title={t("chat.generationParams")}
       width={520}
+      closeLabel={t("common.close")}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -2766,8 +3068,10 @@ function ParamsModal({
           <div className="flex items-center justify-between gap-3 rounded-[10px] border border-accent-line/60 bg-accent-soft/65 px-3 py-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-[12px] font-medium text-accent">
-                <Icon name={resolvePersonaIcon(activePersona.icon)} size={13} />
-                <span className="truncate">{t("chat.currentPersona", { name: activePersona.name })}</span>
+                <Icon name={personaIcon(activePersona.icon)} size={13} />
+                <span className="truncate">
+                  {t("chat.currentPersona", { name: activePersona.name })}
+                </span>
               </div>
               <div className="mt-0.5 text-[11px] text-ink2">
                 {t("chat.personaOverrideHint")}
@@ -2785,7 +3089,10 @@ function ParamsModal({
         <div className="grid grid-cols-2 gap-4">
           <label className="block">
             <span className="mb-1 flex items-baseline justify-between text-[12px] font-medium text-ink2">
-              {t("chat.temperature")} <span className="font-mono text-[11px] text-ink3">{draft.temperature.toFixed(2)}</span>
+              {t("chat.temperature")}{" "}
+              <span className="font-mono text-[11px] tabular-nums text-ink3">
+                {draft.temperature.toFixed(2)}
+              </span>
             </span>
             <Slider
               min={0}
@@ -2798,7 +3105,10 @@ function ParamsModal({
           </label>
           <label className="block">
             <span className="mb-1 flex items-baseline justify-between text-[12px] font-medium text-ink2">
-              Top P <span className="font-mono text-[11px] text-ink3">{draft.topP.toFixed(2)}</span>
+              Top P{" "}
+              <span className="font-mono text-[11px] tabular-nums text-ink3">
+                {draft.topP.toFixed(2)}
+              </span>
             </span>
             <Slider
               min={0.01}
@@ -2815,7 +3125,7 @@ function ParamsModal({
           <label className="block">
             <span className="mb-1 flex items-baseline justify-between text-[12px] font-medium text-ink2">
               Top K
-              <span className="font-mono text-[11px] text-ink3">
+              <span className="font-mono text-[11px] tabular-nums text-ink3">
                 {draft.topK === 0 ? t("chat.unlimited") : draft.topK}
               </span>
             </span>
@@ -2830,7 +3140,10 @@ function ParamsModal({
           </label>
           <label className="block">
             <span className="mb-1 flex items-baseline justify-between text-[12px] font-medium text-ink2">
-              Min P <span className="font-mono text-[11px] text-ink3">{draft.minP.toFixed(2)}</span>
+              Min P{" "}
+              <span className="font-mono text-[11px] tabular-nums text-ink3">
+                {draft.minP.toFixed(2)}
+              </span>
             </span>
             <Slider
               min={0}
@@ -2844,7 +3157,9 @@ function ParamsModal({
           <label className="block">
             <span className="mb-1 flex items-baseline justify-between text-[12px] font-medium text-ink2">
               {t("chat.presencePenalty")}{" "}
-              <span className="font-mono text-[11px] text-ink3">{draft.presencePenalty.toFixed(2)}</span>
+              <span className="font-mono text-[11px] tabular-nums text-ink3">
+                {draft.presencePenalty.toFixed(2)}
+              </span>
             </span>
             <Slider
               min={-2}
@@ -2852,13 +3167,17 @@ function ParamsModal({
               step={0.05}
               value={draft.presencePenalty}
               label={t("chat.presencePenalty")}
-              onChange={(presencePenalty) => setDraft({ ...draft, presencePenalty })}
+              onChange={(presencePenalty) =>
+                setDraft({ ...draft, presencePenalty })
+              }
             />
           </label>
           <label className="block">
             <span className="mb-1 flex items-baseline justify-between text-[12px] font-medium text-ink2">
               {t("chat.repetitionPenalty")}{" "}
-              <span className="font-mono text-[11px] text-ink3">{draft.repetitionPenalty.toFixed(2)}</span>
+              <span className="font-mono text-[11px] tabular-nums text-ink3">
+                {draft.repetitionPenalty.toFixed(2)}
+              </span>
             </span>
             <Slider
               min={0.5}
@@ -2866,7 +3185,9 @@ function ParamsModal({
               step={0.01}
               value={draft.repetitionPenalty}
               label={t("chat.repetitionPenalty")}
-              onChange={(repetitionPenalty) => setDraft({ ...draft, repetitionPenalty })}
+              onChange={(repetitionPenalty) =>
+                setDraft({ ...draft, repetitionPenalty })
+              }
             />
           </label>
         </div>
@@ -2874,19 +3195,25 @@ function ParamsModal({
         <label className="block">
           <span className="mb-1.5 flex items-baseline justify-between text-[12px] font-medium text-ink2">
             {t("chat.maxOutput")}
-            <span className="text-[11px] font-normal text-ink3">{t("chat.maxOutputHint")}</span>
+            <span className="text-[11px] font-normal text-ink3">
+              {t("chat.maxOutputHint")}
+            </span>
           </span>
           <Input
             type="number"
             min={0}
             value={draft.maxTokens || ""}
             placeholder={t("chat.unlimited")}
-            onChange={(event) => setDraft({ ...draft, maxTokens: Number(event.target.value) || 0 })}
+            onChange={(event) =>
+              setDraft({ ...draft, maxTokens: Number(event.target.value) || 0 })
+            }
           />
         </label>
 
         <div>
-          <span className="mb-1.5 block text-[12px] font-medium text-ink2">{t("chat.thinkingMode")}</span>
+          <span className="mb-1.5 block text-[12px] font-medium text-ink2">
+            {t("chat.thinkingMode")}
+          </span>
           <Segmented
             value={draft.thinkingMode}
             onChange={(value) => setDraft({ ...draft, thinkingMode: value })}
@@ -2902,10 +3229,10 @@ function ParamsModal({
                 value={draft.reasoningEffort}
                 onChange={(value) => setDraft({ ...draft, reasoningEffort: value })}
                 options={[
-                  { value: "low", label: "Low" },
-                  { value: "medium", label: "Medium" },
-                  { value: "high", label: "High" },
-                  { value: "xhigh", label: "XHigh" },
+                  { value: "low", label: t("app.thinkLow") },
+                  { value: "medium", label: t("app.thinkMedium") },
+                  { value: "high", label: t("app.thinkHigh") },
+                  { value: "xhigh", label: t("app.thinkXhigh") },
                 ]}
               />
             </div>
@@ -2913,7 +3240,9 @@ function ParamsModal({
         </div>
 
         <label className="block">
-          <span className="mb-1.5 block text-[12px] font-medium text-ink2">{t("chat.systemPrompt")}</span>
+          <span className="mb-1.5 block text-[12px] font-medium text-ink2">
+            {t("chat.systemPrompt")}
+          </span>
           <Textarea
             rows={3}
             value={draft.systemPrompt}

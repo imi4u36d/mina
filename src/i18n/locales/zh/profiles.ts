@@ -16,7 +16,7 @@ export default {
   deleted: "已删除「{{name}}」",
   editTitle: "编辑身份 · {{name}}",
   newTitle: "新建身份预设",
-  confirmDelete: "再次点击确认删除",
+  deleteConfirm: "确认删除？",
   delete: "删除",
   restoreDefaults: "恢复预设默认",
   cancel: "取消",

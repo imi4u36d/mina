@@ -1,19 +1,44 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 wangzhuo
 
+/// 命令面板：⌘K 唤起的跨页跳转 / 快捷操作 / 本机模型切换浮层。
+/// 开合完全由 store 驱动（commandPaletteOpen），⌘K 监听在 App 根部；这里只做
+/// 面板内的搜索、分组、键盘导航与执行。Escape 走 midou 的叠层栈
+/// （useOverlayEscape），面板盖在 Modal 上时先关面板、不掀翻下层浮层。
+///
+/// 视觉全部来自 midou-ui：玻璃面板 = Card variant="glass"，搜索 = SearchInput，
+/// 快捷键徽标 = Kbd，量化标签 = Tag，常驻徽标 = Pill；引擎标识直接用品牌 logo
+/// 图片（无 logo 的提供商引擎退化为图标+名称），不再有渐变字母块与私有动画。
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import {
+  Card,
+  Icon,
+  Kbd,
+  Pill,
+  SearchInput,
+  Tag,
+  cx,
+  useOverlayEscape,
+  type IconName,
+} from "midou-ui";
+
+import engineMtplxLogo from "../assets/engine-mtplx.png";
+import engineMlxserveLogo from "../assets/engine-mlxserve.png";
+import engineOmlxLogo from "../assets/engine-omlx.png";
+import engineSplashLogo from "../assets/engine-splash.png";
 import { isImageModel, isSpeechModel } from "../lib/capabilities";
-import { cx, shortModel } from "../lib/format";
+import { shortModel } from "../lib/format";
 import type { EngineView, ModelRow, PageId } from "../lib/types";
 import { useApp } from "../store";
-import { Icon, type IconName } from "./Icon";
-import { EngineMark, Pill, useOverlayEscape, usePresence } from "./ui";
+
+type PaletteGroup = "pages" | "actions" | "models";
 
 interface PaletteItem {
   id: string;
-  group: "页面导航" | "快捷操作" | "切换模型";
+  group: PaletteGroup;
   label: string;
   subtitle?: string;
   keywords?: string;
@@ -48,26 +73,39 @@ const sectionShortcuts: Array<{
   { id: "providers", labelKey: "palette.sectionProviders", icon: "globe", keywords: "providers api openai anthropic deepseek gemini 提供商 模型" },
 ];
 
+const groupOrder: PaletteGroup[] = ["pages", "actions", "models"];
+
+const groupLabelKey: Record<PaletteGroup, string> = {
+  pages: "palette.groupPages",
+  actions: "palette.groupActions",
+  models: "palette.groupLocalModels",
+};
+
+/// 引擎品牌 logo：有 logo 文件的引擎直接上图；其余（提供商引擎等）退化为
+/// 图标+名称，不再做渐变字母块。
+const engineLogos: Record<string, string> = {
+  splash: engineSplashLogo,
+  omlx: engineOmlxLogo,
+  mtplx: engineMtplxLogo,
+  "mlx-serve": engineMlxserveLogo,
+};
+
 export function CommandPalette() {
   const { t } = useTranslation();
   const open = useApp((state) => state.commandPaletteOpen);
   const setOpen = useApp((state) => state.setCommandPaletteOpen);
-  const providerEngines = useApp(
-    (state) => state.snapshot?.providerEngines ?? [],
-  );
-  const chatEngines = providerEngines;
+  const chatEngines = useApp((state) => state.snapshot?.providerEngines ?? []);
   const appearance = useApp((state) => state.snapshot?.settings.appearance ?? "system");
   const page = useApp((state) => state.page);
   const setPage = useApp((state) => state.setPage);
   const switchModel = useApp((state) => state.switchModel);
   const selectedModel = useApp((state) => state.selectedModel);
-  const setSettingsSection = useApp((state) => state.setSettingsSection);
   const settingsSection = useApp((state) => state.settingsSection);
+  const openSettingsSection = useApp((state) => state.openSettingsSection);
   const updateSettings = useApp((state) => state.updateSettings);
   const startNewChat = useApp((state) => state.startNewChat);
   const toast = useApp((state) => state.toast);
 
-  const { mounted, state } = usePresence(open, 160);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -90,7 +128,7 @@ export function CommandPalette() {
     const navItems: PaletteItem[] = [
       ...pageShortcuts.map((item) => ({
         id: `nav:${item.id}`,
-        group: "页面导航" as const,
+        group: "pages" as const,
         label: t(item.labelKey),
         subtitle: page === item.id ? t("palette.currentSubtitle") : undefined,
         keywords: item.keywords,
@@ -103,16 +141,13 @@ export function CommandPalette() {
         const active = page === "settings" && settingsSection === item.id;
         return {
           id: `nav:settings:${item.id}`,
-          group: "页面导航" as const,
+          group: "pages" as const,
           label: t(item.labelKey),
           subtitle: active ? t("palette.currentSubtitle") : t("palette.pageSettings"),
           keywords: `${item.keywords} 设置`,
           icon: item.icon,
           active,
-          run: () => {
-            setSettingsSection(item.id);
-            setPage("settings");
-          },
+          run: () => openSettingsSection(item.id),
         };
       }),
     ];
@@ -120,7 +155,7 @@ export function CommandPalette() {
     const actions: PaletteItem[] = [
       {
         id: "action:new-chat",
-        group: "快捷操作",
+        group: "actions",
         label: t("palette.newChat"),
         subtitle: t("palette.newChatSubtitle"),
         keywords: "new chat 新建 对话",
@@ -130,27 +165,21 @@ export function CommandPalette() {
       },
       {
         id: "action:manage-personas",
-        group: "快捷操作",
+        group: "actions",
         label: t("palette.managePersonas"),
         subtitle: t("palette.managePersonasSubtitle"),
         keywords: "persona identity 身份 预设 角色 去AI味 提示词",
-        icon: "persona",
-        run: () => {
-          setSettingsSection("personas");
-          setPage("settings");
-        },
+        icon: "sparkles",
+        run: () => openSettingsSection("personas"),
       },
       {
         id: "action:manage-voices",
-        group: "快捷操作",
+        group: "actions",
         label: t("palette.manageVoices"),
         subtitle: t("palette.manageVoicesSubtitle"),
         keywords: "voice speech tts 声音 音色 语音 预设",
         icon: "speaker",
-        run: () => {
-          setSettingsSection("voice");
-          setPage("settings");
-        },
+        run: () => openSettingsSection("voice"),
       },
     ];
 
@@ -166,7 +195,7 @@ export function CommandPalette() {
       const active = appearance === mode.id;
       actions.push({
         id: `appearance:${mode.id}`,
-        group: "快捷操作",
+        group: "actions",
         label: mode.label,
         keywords: `theme appearance 主题 外观 日间 夜间 ${mode.id}`,
         icon: "sliders",
@@ -189,7 +218,7 @@ export function CommandPalette() {
         const active = selectedModel === model.id;
         modelItems.push({
           id: `model:${engine.id}:${model.id}`,
-          group: "切换模型",
+          group: "models",
           label: shortModel(model.id),
           subtitle: engine.name,
           keywords: `${model.id} ${engine.name} ${model.family ?? ""} ${model.quantization ?? ""}`,
@@ -214,7 +243,7 @@ export function CommandPalette() {
     settingsSection,
     setPage,
     switchModel,
-    setSettingsSection,
+    openSettingsSection,
     updateSettings,
     startNewChat,
     toast,
@@ -267,15 +296,17 @@ export function CommandPalette() {
   }, [activeIndex, filtered.length]);
 
   const grouped = useMemo(() => {
-    const order: PaletteItem["group"][] = ["页面导航", "快捷操作", "切换模型"];
-    const sections: Array<{ group: PaletteItem["group"]; rows: Array<{ item: PaletteItem; index: number }> }> = [];
+    const sections: Array<{
+      group: PaletteGroup;
+      rows: Array<{ item: PaletteItem; index: number }>;
+    }> = [];
     let cursor = 0;
     const indexMap = new Map<string, number>();
     for (const item of filtered) {
       indexMap.set(item.id, cursor);
       cursor += 1;
     }
-    for (const group of order) {
+    for (const group of groupOrder) {
       const rows = filtered
         .filter((item) => item.group === group)
         .map((item) => ({ item, index: indexMap.get(item.id) ?? 0 }));
@@ -284,39 +315,32 @@ export function CommandPalette() {
     return sections;
   }, [filtered]);
 
-  if (!mounted) return null;
-  const closing = state === "closing";
+  if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-[70] flex items-start justify-center px-4 pt-[14vh]">
       <div
-        className={cx(
-          "glass-scrim-soft absolute inset-0",
-          closing ? "animate-backdrop-out" : "animate-backdrop-in",
-        )}
-        onClick={closing ? undefined : () => setOpen(false)}
+        className="absolute inset-0 bg-ink/45"
+        onClick={() => setOpen(false)}
       />
-      <div
+      <Card
+        variant="glass"
+        padding="none"
         role="dialog"
         aria-modal="true"
         aria-label={t("palette.dialogLabel")}
-        className={cx(
-          "glass-panel relative flex w-full max-w-[580px] flex-col overflow-hidden rounded-[18px]",
-          closing ? "animate-modal-out pointer-events-none" : "animate-modal-in",
-        )}
+        className="relative flex w-full max-w-[580px] flex-col overflow-hidden"
       >
-        <div className="flex h-[52px] items-center gap-3 border-b border-line px-4">
-          <Icon name="search" size={16} className="shrink-0 text-ink3" />
-          <input
+        <div className="flex items-center gap-3 border-b border-line px-4 py-3">
+          <SearchInput
             ref={inputRef}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={setQuery}
             placeholder={t("palette.searchPlaceholder")}
-            className="min-w-0 flex-1 bg-transparent text-[14px] text-ink outline-none placeholder:text-ink3"
+            clearLabel={t("common.clearSearch")}
+            containerClassName="min-w-0 flex-1"
           />
-          <kbd className="rounded-[6px] border border-line bg-well px-1.5 py-0.5 font-mono text-[10.5px] text-ink3">
-            Esc
-          </kbd>
+          <Kbd size="xs">Esc</Kbd>
         </div>
 
         <div ref={listRef} className="max-h-[410px] overflow-y-auto p-2">
@@ -328,11 +352,7 @@ export function CommandPalette() {
             grouped.map((section) => (
               <div key={section.group} className="mb-2.5 last:mb-0">
                 <div className="px-2.5 py-1 text-[11px] font-medium tracking-[0.02em] text-ink3">
-                  {section.group === "页面导航"
-                    ? t("palette.groupPages")
-                    : section.group === "快捷操作"
-                      ? t("palette.groupActions")
-                      : t("palette.groupLocalModels")}
+                  {t(groupLabelKey[section.group])}
                 </div>
                 {section.rows.map(({ item, index }) => {
                   const selected = index === activeIndex;
@@ -347,18 +367,26 @@ export function CommandPalette() {
                         void item.run();
                       }}
                       className={cx(
-                        "flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors duration-100 tactile",
+                        "flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors duration-100",
                         selected
                           ? "bg-well text-ink"
                           : "border border-transparent text-ink2 hover:bg-well/55",
                       )}
                     >
                       {item.engine ? (
-                        <EngineMark
-                          engine={item.engine.id}
-                          accent={item.engine.accent}
-                          size={22}
-                        />
+                        engineLogos[item.engine.id] ? (
+                          <img
+                            src={engineLogos[item.engine.id]}
+                            alt={item.engine.name}
+                            title={item.engine.name}
+                            draggable={false}
+                            className="h-[22px] w-[22px] shrink-0 object-contain"
+                          />
+                        ) : (
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center text-ink3">
+                            <Icon name="globe" size={14} />
+                          </span>
+                        )
                       ) : item.icon ? (
                         <span
                           className={cx(
@@ -376,12 +404,10 @@ export function CommandPalette() {
                             {item.label}
                           </span>
                           {item.model?.quantization ? (
-                            <Pill tone="neutral" className="h-[18px] px-1.5 font-mono text-[10px]">
-                              {item.model.quantization}
-                            </Pill>
+                            <Tag>{item.model.quantization}</Tag>
                           ) : null}
                           {item.loaded ? (
-                            <Pill tone="good" dot className="h-[18px] px-1.5 text-[10px]">
+                            <Pill tone="good" dot>
                               {t("palette.resident")}
                             </Pill>
                           ) : null}
@@ -397,9 +423,9 @@ export function CommandPalette() {
                         <Icon name="check" size={13} className="shrink-0 text-accent" />
                       ) : null}
                       {item.shortcut ? (
-                        <kbd className="tactile-pill-well shrink-0 rounded-[5px] px-1.5 py-0.5 font-mono text-[10.5px] text-ink2">
+                        <Kbd size="xs" className="shrink-0">
                           {item.shortcut}
-                        </kbd>
+                        </Kbd>
                       ) : null}
                     </button>
                   );
@@ -411,9 +437,11 @@ export function CommandPalette() {
 
         <div className="flex items-center justify-between border-t border-line bg-well/35 px-4 py-2 text-[11px] text-ink3">
           <span>{t("palette.footerHint")}</span>
-          <span className="num">{t("palette.resultCount", { count: filtered.length })}</span>
+          <span className="tabular-nums">
+            {t("palette.resultCount", { count: filtered.length })}
+          </span>
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

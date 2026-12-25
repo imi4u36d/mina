@@ -8,7 +8,6 @@ export default {
   close: "关闭",
   search: "搜索",
   select: "选择",
-  selectModel: "选择模型",
 
   // Capability labels & filters
   capAll: "全部能力",
