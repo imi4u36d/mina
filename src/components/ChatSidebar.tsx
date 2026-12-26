@@ -57,6 +57,12 @@ const SIDEBAR_DEFAULT_WIDTH = 220;
 /// 上百次回调收敛为 settle 后的一次写入。
 const WIDTH_PERSIST_DEBOUNCE_MS = 400;
 
+/// Overlay 抽屉断点：与 ChatSidebarLayout 的 overlayBreakpoint（默认 640）保持
+/// 一致并显式传给库。仅当容器宽度低于此值时侧边栏降级为带遮罩的抽屉；也只有
+/// 在这种模式下选中会话 / 新建对话才自动收起侧边栏——桌面推开模式（出厂产品
+/// 唯一可达模式，minWidth 1080）保持展开，与迁移前行为一致。
+const SIDEBAR_OVERLAY_BREAKPOINT = 640;
+
 /// 项目分组组头右侧的操作钮：置顶 / 移除项目。库的 workspace 组头在 hover /
 /// focus 时显露这组动作（与「+ 新建」同槽）。
 function ProjectGroupActions({
@@ -130,6 +136,10 @@ export function ChatSidebar({
   const width = dragWidth ?? storedWidth;
   const latestWidth = useRef<number | null>(null);
   const persistTimer = useRef<number | null>(null);
+  // 当前已落盘的宽度：去抖写入用它判断是否跳过 no-op 写（如双击重置恰已在
+  // 目标宽度时，省掉一次无谓的 settings.json 写入）。
+  const storedWidthRef = useRef(storedWidth);
+  storedWidthRef.current = storedWidth;
 
   const handleWidthChange = useCallback(
     (next: number) => {
@@ -141,7 +151,10 @@ export function ChatSidebar({
         persistTimer.current = null;
         const value = latestWidth.current;
         latestWidth.current = null;
-        if (value !== null) void updateSettings({ sidebarWidth: value });
+        // 跳过 no-op 写：最终宽度与已落盘值相同时不动 settings.json。
+        if (value !== null && value !== storedWidthRef.current) {
+          void updateSettings({ sidebarWidth: value });
+        }
       }, WIDTH_PERSIST_DEBOUNCE_MS);
     },
     [updateSettings],
@@ -157,12 +170,29 @@ export function ChatSidebar({
     return () => {
       if (persistTimer.current !== null) window.clearTimeout(persistTimer.current);
       const value = latestWidth.current;
-      if (value !== null) {
-        latestWidth.current = null;
+      latestWidth.current = null;
+      if (value !== null && value !== storedWidthRef.current) {
         void updateSettings({ sidebarWidth: value });
       }
     };
   }, [updateSettings]);
+
+  // Overlay 模式探测：ChatSidebarLayout 不向外暴露 isOverlay，这里用 ResizeObserver
+  // 量容器宽度并与 overlayBreakpoint 比较（断点显式传给库，二者判定一致；容器宽
+  // 度即库所量的根宽，不用 window.innerWidth 以免与全局栏存在时产生偏差）。只有
+  // Overlay 抽屉模式才需要选中会话 / 新建对话时自动收起侧边栏。
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [isOverlay, setIsOverlay] = useState(false);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const measured = entries[0]?.contentRect.width ?? 0;
+      setIsOverlay(measured > 0 && measured < SIDEBAR_OVERLAY_BREAKPOINT);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   // 只订阅原始值：流式分片不再逐帧带动侧边栏重渲染。
   const streamingKey = useApp((state) =>
@@ -326,9 +356,9 @@ export function ChatSidebar({
   // --- 对话（自历史面板迁移） ---
 
   const openThread = async (thread: ChatThread) => {
-    // 选中会话即收起侧边栏：Overlay 抽屉模式下必须收起（否则遮罩会一直压在
-    // 已 inert 的对话区上）；桌面推开模式收起同样无害，悬浮触发器可随时再展开。
-    onOpenChange(false);
+    // 仅 Overlay 抽屉模式自动收起：否则遮罩会一直压在已 inert 的对话区上。桌面
+    // 推开模式保持展开（与迁移前行为一致），悬浮触发器仍可手动再展开。
+    if (isOverlay) onOpenChange(false);
     try {
       await useApp.getState().selectPageForThread(thread.id);
     } catch (error) {
@@ -374,11 +404,11 @@ export function ChatSidebar({
   };
 
   // 新建对话：code 模式落到当前选中项目（与 composer 选择器一致），Mina 模式
-  // 与项目无关。顶栏 Zone A 的 + 与收起态悬浮触发器共用；发起后收起侧边栏
-  // （Overlay 模式必须收起抽屉）。⌘N / 命令面板直接走 startNewChat，不经过
-  // 这里，不受影响。
+  // 与项目无关。顶栏 Zone A 的 + 与收起态悬浮触发器共用；仅 Overlay 抽屉模式
+  // 自动收起（必须收起抽屉）。⌘N / 命令面板直接走 startNewChat，不经过这里，
+  // 不受影响。
   const newChat = () => {
-    onOpenChange(false);
+    if (isOverlay) onOpenChange(false);
     void useApp
       .getState()
       .startNewChat(agent === "omp" ? activeWorkspaceId : null, agent);
@@ -567,7 +597,7 @@ export function ChatSidebar({
     );
 
   return (
-    <>
+    <div ref={containerRef} className="h-full w-full">
       <ChatSidebarLayout
         open={open}
         onOpenChange={onOpenChange}
@@ -576,6 +606,7 @@ export function ChatSidebar({
         onWidthChange={handleWidthChange}
         minWidth={SIDEBAR_MIN_WIDTH}
         maxWidth={SIDEBAR_MAX_WIDTH}
+        overlayBreakpoint={SIDEBAR_OVERLAY_BREAKPOINT}
         resizeLabel={t("chat.resizeSidebar")}
         sidebarAriaLabel={t("chat.sidebar")}
         floatingTrigger={
@@ -649,7 +680,7 @@ export function ChatSidebar({
           {removeTarget?.path}
         </p>
       </Modal>
-    </>
+    </div>
   );
 }
 
