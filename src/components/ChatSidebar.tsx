@@ -5,26 +5,25 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   Button,
+  ChatSessionGroup,
+  ChatSessionItem,
+  ChatSidebar as MidouChatSidebar,
+  ChatSidebarFloatingTrigger,
+  ChatSidebarLayout,
   Empty,
   Icon,
-  IconButton,
-  Input,
   MenuDivider,
   MenuItem,
   MenuLabel,
   Modal,
-  PulseDot,
-  SearchInput,
-  cx,
+  Tooltip,
   useOverlayEscape,
 } from "midou-ui";
 
@@ -34,71 +33,166 @@ import { relativeTime } from "../lib/format";
 import type { ChatThread, Workspace } from "../lib/types";
 import { threadHasContent, useApp } from "../store";
 
-/// 对话侧边栏，两种形态按模式切换：Mina 模式的会话列表与项目无关（平铺全部、
-/// 按日期分组）；code 模式会话与 Mina 完全独立，omp 会话按归属项目分组平铺
-/// （组头即项目，点组头折叠/展开，行内 + 在项目内新建）。侧边栏贴着对话页
-/// 左缘展开，推动（而不是盖住）对话内容；收起后对话区顶满。
+/// 对话侧边栏，基于 midou-ui 0.4.4 的 ChatSidebar 家族（ChatSidebarLayout /
+/// ChatSidebar / ChatSessionGroup / ChatSessionItem / ChatSidebarFloatingTrigger）
+/// 适配。两种形态按模式切换：Mina 模式的会话列表与项目无关（平铺全部、按日期
+/// 分组）；code 模式会话与 Mina 完全独立，omp 会话按归属项目分组平铺（组头即
+/// 项目，点组头折叠/展开，行内 + 在项目内新建）。
+///
+/// 侧边栏贴着对话页左缘展开，推动（而不是盖住）对话内容；收起后对话区顶满，
+/// 左上角由库的悬浮触发器（展开 + 新建对话双键）接管入口。表面与调宽分隔条、
+/// 窄容器降级为 Overlay 抽屉、会话行的原地重命名与菜单二次确认等交互全部由
+/// 库组件提供，本文件只负责数据编排与后端动作。
 ///
 /// 项目（后端 workspaces.json 的本地目录）只属于 code 模式：新增走原生目录
 /// 选择器（choose_workspace）；移除只把项目撤出列表，挂在它下面的对话保留，
 /// 可从对话菜单「移动到项目」重新归属。
-///
-/// 表面与对话区同背景、无边框：侧边栏与内容融为一体，边界只由内容与右缘
-/// 拖拽热区给出。
 
 /// 侧边栏宽度边界与默认值；与 settings.rs 的 clamp(180, 320) 保持一致。
 const SIDEBAR_MIN_WIDTH = 180;
 const SIDEBAR_MAX_WIDTH = 320;
 const SIDEBAR_DEFAULT_WIDTH = 220;
 
-/// 侧边栏目标宽度：设置值（拖拽期间用本地值跟手），clamp 到边界。
-export function resolveSidebarWidth(
-  storedWidth: number | undefined,
-  dragWidth: number | null,
-): number {
-  return Math.min(
-    Math.max(
-      dragWidth ??
-        (typeof storedWidth === "number" && Number.isFinite(storedWidth)
-          ? storedWidth
-          : SIDEBAR_DEFAULT_WIDTH),
-      SIDEBAR_MIN_WIDTH,
-    ),
-    SIDEBAR_MAX_WIDTH,
+/// 拖拽调宽落盘的去抖时长：拖拽中库每帧回调 onWidthChange，去抖把一次拖拽的
+/// 上百次回调收敛为 settle 后的一次写入。
+const WIDTH_PERSIST_DEBOUNCE_MS = 400;
+
+/// Overlay 抽屉断点：与 ChatSidebarLayout 的 overlayBreakpoint（默认 640）保持
+/// 一致并显式传给库。仅当容器宽度低于此值时侧边栏降级为带遮罩的抽屉；也只有
+/// 在这种模式下选中会话 / 新建对话才自动收起侧边栏——桌面推开模式（出厂产品
+/// 唯一可达模式，minWidth 1080）保持展开，与迁移前行为一致。
+const SIDEBAR_OVERLAY_BREAKPOINT = 640;
+
+/// 项目分组组头右侧的操作钮：置顶 / 移除项目。库的 workspace 组头在 hover /
+/// focus 时显露这组动作（与「+ 新建」同槽）。
+function ProjectGroupActions({
+  workspace,
+  onPin,
+  onRemove,
+}: {
+  workspace: Workspace;
+  onPin: () => void;
+  onRemove: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <Tooltip content={workspace.pinnedAt ? t("chat.unpin") : t("chat.pin")} side="left">
+        <button
+          type="button"
+          aria-label={workspace.pinnedAt ? t("chat.unpin") : t("chat.pin")}
+          onClick={onPin}
+          className="inline-flex h-[22px] w-[22px] cursor-pointer items-center justify-center rounded-[6px] text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--ink)_7%,transparent)] hover:text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent-ring/65"
+        >
+          <Icon name="pin" size={12} weight="regular" />
+        </button>
+      </Tooltip>
+      <Tooltip content={t("chat.removeProject")} side="left">
+        <button
+          type="button"
+          aria-label={t("chat.removeProject")}
+          onClick={onRemove}
+          className="inline-flex h-[22px] w-[22px] cursor-pointer items-center justify-center rounded-[6px] text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--bad)_12%,transparent)] hover:text-bad outline-none focus-visible:ring-2 focus-visible:ring-accent-ring/65"
+        >
+          <Icon name="trash" size={12} weight="regular" />
+        </button>
+      </Tooltip>
+    </>
   );
 }
 
-/// 浮层菜单状态：kind 区分三种菜单，id 为会话 id 或项目路径，left/top 是
-/// 锚点坐标（视口系）。
-type SidebarMenu = {
-  kind: "thread" | "move" | "project";
-  id: string;
-  left: number;
-  top: number;
-};
-
 export function ChatSidebar({
   open,
-  onClose,
+  onOpenChange,
   agent,
+  children,
 }: {
   open: boolean;
-  onClose: () => void;
+  onOpenChange: (open: boolean) => void;
   agent: "mina" | "omp";
+  children: ReactNode;
 }) {
   const { t } = useTranslation();
   const chat = useApp((state) => state.snapshot?.chat);
   const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
+  const activeWorkspaceId = useApp((state) => state.activeWorkspaceId);
   const applyChat = useApp((state) => state.applyChat);
   const toast = useApp((state) => state.toast);
   const page = useApp((state) => state.page);
   const settings = useApp((state) => state.snapshot?.settings);
   const updateSettings = useApp((state) => state.updateSettings);
 
-  // 宽度：设置里存的目标值；拖拽期间用本地值跟手，松手才落盘。
+  // 宽度：设置值受控。库的 onWidthChange 在拖拽的每一帧（以及双击重置）都回调，
+  // 逐帧落盘会造成大量 IPC + settings.json 写入。因此拖拽期间用本地值跟手
+  // （保证视觉同步），落盘做去抖——拖拽 settle 后才写一次；卸载时冲刷未写的值。
+  const storedWidth = useMemo(() => {
+    const stored = settings?.sidebarWidth;
+    if (typeof stored === "number" && Number.isFinite(stored)) {
+      return Math.min(Math.max(stored, SIDEBAR_MIN_WIDTH), SIDEBAR_MAX_WIDTH);
+    }
+    return SIDEBAR_DEFAULT_WIDTH;
+  }, [settings?.sidebarWidth]);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const width = resolveSidebarWidth(settings?.sidebarWidth, dragWidth);
+  const width = dragWidth ?? storedWidth;
+  const latestWidth = useRef<number | null>(null);
+  const persistTimer = useRef<number | null>(null);
+  // 当前已落盘的宽度：去抖写入用它判断是否跳过 no-op 写（如双击重置恰已在
+  // 目标宽度时，省掉一次无谓的 settings.json 写入）。
+  const storedWidthRef = useRef(storedWidth);
+  storedWidthRef.current = storedWidth;
+
+  const handleWidthChange = useCallback(
+    (next: number) => {
+      const rounded = Math.round(next);
+      setDragWidth(rounded);
+      latestWidth.current = rounded;
+      if (persistTimer.current !== null) window.clearTimeout(persistTimer.current);
+      persistTimer.current = window.setTimeout(() => {
+        persistTimer.current = null;
+        const value = latestWidth.current;
+        latestWidth.current = null;
+        // 跳过 no-op 写：最终宽度与已落盘值相同时不动 settings.json。
+        if (value !== null && value !== storedWidthRef.current) {
+          void updateSettings({ sidebarWidth: value });
+        }
+      }, WIDTH_PERSIST_DEBOUNCE_MS);
+    },
+    [updateSettings],
+  );
+
+  // 落盘值追上本地拖拽值后撤掉本地覆盖，回到以设置值为准（避免陈旧遮蔽）。
+  useEffect(() => {
+    if (dragWidth !== null && dragWidth === storedWidth) setDragWidth(null);
+  }, [dragWidth, storedWidth]);
+
+  // 卸载时冲刷未落盘的宽度，避免拖拽恰在页面销毁结束时丢失。
+  useEffect(() => {
+    return () => {
+      if (persistTimer.current !== null) window.clearTimeout(persistTimer.current);
+      const value = latestWidth.current;
+      latestWidth.current = null;
+      if (value !== null && value !== storedWidthRef.current) {
+        void updateSettings({ sidebarWidth: value });
+      }
+    };
+  }, [updateSettings]);
+
+  // Overlay 模式探测：ChatSidebarLayout 不向外暴露 isOverlay，这里用 ResizeObserver
+  // 量容器宽度并与 overlayBreakpoint 比较（断点显式传给库，二者判定一致；容器宽
+  // 度即库所量的根宽，不用 window.innerWidth 以免与全局栏存在时产生偏差）。只有
+  // Overlay 抽屉模式才需要选中会话 / 新建对话时自动收起侧边栏。
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [isOverlay, setIsOverlay] = useState(false);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const measured = entries[0]?.contentRect.width ?? 0;
+      setIsOverlay(measured > 0 && measured < SIDEBAR_OVERLAY_BREAKPOINT);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   // 只订阅原始值：流式分片不再逐帧带动侧边栏重渲染。
   const streamingKey = useApp((state) =>
@@ -120,8 +214,8 @@ export function ChatSidebar({
     return [...pinned, ...rest];
   }, [workspaces]);
 
-  // 会话按模式完全独立：code 模式只看 omp 会话且不做工作区过滤（分组平铺），
-  // Mina 模式只看非 omp 会话并保留按选中项目过滤的原设计。
+  // 会话按模式完全独立：code 模式只看 omp 会话（分组平铺），Mina 模式只看
+  // 非 omp 会话（按日期分组）。
   const threads = useMemo(
     () =>
       (chat?.threads ?? []).filter((thread) => {
@@ -134,9 +228,6 @@ export function ChatSidebar({
   const activeThreadId = chat?.activeThreadId ?? null;
 
   const [query, setQuery] = useState("");
-  const [menu, setMenu] = useState<SidebarMenu | null>(null);
-  const [renameTarget, setRenameTarget] = useState<ChatThread | null>(null);
-  const [renameText, setRenameText] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ChatThread | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Workspace | null>(null);
 
@@ -195,93 +286,12 @@ export function ChatSidebar({
     return rows;
   }, [filtered, projects, t]);
 
-  // Escape 关侧边栏；菜单或弹窗在栈顶时先由它们消费按键，侧边栏保持不动。
-  // 切到其他页面后不再响应 Escape，免得在设置页按 Esc 把看不见的侧边栏收掉。
-  useOverlayEscape(open && page === "chat", onClose);
+  // 搜索时只列有命中会话的项目组；无搜索词时全部项目都出现。
+  const visibleProjectGroups = query
+    ? projectGroups.filter((group) => group.threads.length > 0)
+    : projectGroups;
 
-  // 收起侧边栏、或切走对话页时，顺手关掉挂在 body 上的菜单与改名/删除/
-  // 移除弹窗；否则弹层会留在新页面之上。
-  useEffect(() => {
-    if (open && page === "chat") return;
-    setMenu(null);
-    setRenameTarget(null);
-    setDeleteTarget(null);
-    setRemoveTarget(null);
-    setSearchOpen(false);
-    setQuery("");
-  }, [open, page]);
-
-  /// 右缘拖拽调宽：拖动只改本地状态（每帧落盘太吵），松手一次写回设置。
-  const startResize = (event: ReactPointerEvent<HTMLElement>) => {
-    event.preventDefault();
-    const target = event.currentTarget;
-    const startX = event.clientX;
-    const startWidth = width;
-    let latest = startWidth;
-    target.setPointerCapture(event.pointerId);
-    const move = (moveEvent: PointerEvent) => {
-      latest = Math.min(
-        Math.max(startWidth + moveEvent.clientX - startX, SIDEBAR_MIN_WIDTH),
-        SIDEBAR_MAX_WIDTH,
-      );
-      setDragWidth(latest);
-    };
-    const finish = () => {
-      target.removeEventListener("pointermove", move);
-      target.removeEventListener("pointerup", finish);
-      target.removeEventListener("pointercancel", finish);
-      setDragWidth(null);
-      // 点了一下没拖动就不写盘，省一次无意义的设置事件。
-      if (Math.round(latest) !== Math.round(startWidth)) {
-        void updateSettings({ sidebarWidth: Math.round(latest) });
-      }
-    };
-    target.addEventListener("pointermove", move);
-    target.addEventListener("pointerup", finish);
-    target.addEventListener("pointercancel", finish);
-    setDragWidth(latest);
-  };
-
-  const closeMenu = useCallback(() => setMenu(null), []);
-  useOverlayEscape(Boolean(menu) && page === "chat", closeMenu);
-
-  useEffect(() => {
-    if (!menu) return;
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (
-        !target?.closest("[data-sidebar-floating-menu]") &&
-        !target?.closest("[data-menu-trigger]")
-      ) {
-        setMenu(null);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [menu]);
-
-  const menuThread =
-    menu && menu.kind !== "project"
-      ? (chat?.threads ?? []).find((thread) => thread.id === menu.id) ?? null
-      : null;
-  const menuProject =
-    menu?.kind === "project"
-      ? projects.find((workspace) => workspace.path === menu.id) ?? null
-      : null;
-
-  // --- 项目 ---
-
-  const addProject = async () => {
-    try {
-      // null = 用户在目录选择器里取消；结果经 workspaces://changed 事件回写。
-      await api.chooseWorkspace();
-      setMenu(null);
-    } catch (error) {
-      toast("error", errorMessage(error));
-    }
-  };
-
-  // 项目组折叠态：点行或箭头收起/展开线程列表。
+  // 项目组折叠态：点组头收起/展开线程列表。
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
     new Set(),
   );
@@ -293,10 +303,33 @@ export function ChatSidebar({
       return next;
     });
 
+  // Escape 关侧边栏；菜单或弹窗在栈顶时先由它们消费按键，侧边栏保持不动。
+  // 切到其他页面后不再响应 Escape，免得在设置页按 Esc 把看不见的侧边栏收掉。
+  useOverlayEscape(open && page === "chat", () => onOpenChange(false));
+
+  // 收起侧边栏、或切走对话页时，顺手关掉删除/移除弹窗并清空搜索；否则弹层会
+  // 留在新页面之上。（会话行菜单由库内部管理，随触发元素卸载自动收起。）
+  useEffect(() => {
+    if (open && page === "chat") return;
+    setDeleteTarget(null);
+    setRemoveTarget(null);
+    setQuery("");
+  }, [open, page]);
+
+  // --- 项目 ---
+
+  const addProject = async () => {
+    try {
+      // null = 用户在目录选择器里取消；结果经 workspaces://changed 事件回写。
+      await api.chooseWorkspace();
+    } catch (error) {
+      toast("error", errorMessage(error));
+    }
+  };
+
   const pinProject = async (workspace: Workspace) => {
     try {
       await api.pinWorkspace(workspace.path, !workspace.pinnedAt);
-      setMenu(null);
     } catch (error) {
       toast("error", errorMessage(error));
     }
@@ -307,7 +340,6 @@ export function ChatSidebar({
     try {
       await api.removeWorkspace(removeTarget.path);
       setRemoveTarget(null);
-      setMenu(null);
     } catch (error) {
       toast("error", errorMessage(error));
     }
@@ -324,9 +356,11 @@ export function ChatSidebar({
   // --- 对话（自历史面板迁移） ---
 
   const openThread = async (thread: ChatThread) => {
+    // 仅 Overlay 抽屉模式自动收起：否则遮罩会一直压在已 inert 的对话区上。桌面
+    // 推开模式保持展开（与迁移前行为一致），悬浮触发器仍可手动再展开。
+    if (isOverlay) onOpenChange(false);
     try {
       await useApp.getState().selectPageForThread(thread.id);
-      setMenu(null);
     } catch (error) {
       toast("error", errorMessage(error));
     }
@@ -335,34 +369,27 @@ export function ChatSidebar({
   const pinThread = async (thread: ChatThread) => {
     try {
       applyChat(await api.pinChat(thread.id, !thread.pinnedAt));
-      setMenu(null);
     } catch (error) {
       toast("error", errorMessage(error));
     }
   };
 
-  const renameThread = async () => {
-    if (!renameTarget) return;
+  // 库的会话行支持原地重命名（双击 / F2 / 菜单），提交时回调这里的最终标题。
+  const renameThread = async (thread: ChatThread, nextTitle: string) => {
     try {
-      applyChat(
-        await api.renameChat(
-          renameTarget.id,
-          renameText.trim() || renameTarget.title,
-        ),
-      );
-      setRenameTarget(null);
-      setMenu(null);
+      applyChat(await api.renameChat(thread.id, nextTitle || thread.title));
     } catch (error) {
       toast("error", errorMessage(error));
     }
   };
 
+  // 删除走确认框（写明不可恢复 + 会话标题），不用库菜单内的二次点击确认，
+  // 避免双重确认。
   const deleteThread = async () => {
     if (!deleteTarget) return;
     try {
       applyChat(await api.deleteChat(deleteTarget.id));
       setDeleteTarget(null);
-      setMenu(null);
     } catch (error) {
       toast("error", errorMessage(error));
     }
@@ -371,458 +398,230 @@ export function ChatSidebar({
   const moveThread = async (thread: ChatThread, workspaceId: string | null) => {
     try {
       applyChat(await api.moveChat(thread.id, workspaceId));
-      setMenu(null);
     } catch (error) {
       toast("error", errorMessage(error));
     }
   };
 
-  const openMenuAt = (
-    event: ReactMouseEvent<HTMLElement>,
-    next: { kind: SidebarMenu["kind"]; id: string },
-    fromContextMenu = false,
-  ) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const rect = event.currentTarget.getBoundingClientRect();
-    const anchor = fromContextMenu
-      ? { left: event.clientX, top: event.clientY + 4 }
-      : { left: rect.left, top: rect.bottom + 4 };
-    setMenu((prev) => {
-      if (fromContextMenu) return { ...next, ...anchor };
-      return prev && prev.kind === next.kind && prev.id === next.id
-        ? null
-        : { ...next, ...anchor };
-    });
+  // 新建对话：code 模式落到当前选中项目（与 composer 选择器一致），Mina 模式
+  // 与项目无关。顶栏 Zone A 的 + 与收起态悬浮触发器共用；仅 Overlay 抽屉模式
+  // 自动收起（必须收起抽屉）。⌘N / 命令面板直接走 startNewChat，不经过这里，
+  // 不受影响。
+  const newChat = () => {
+    if (isOverlay) onOpenChange(false);
+    void useApp
+      .getState()
+      .startNewChat(agent === "omp" ? activeWorkspaceId : null, agent);
   };
 
-  // 搜索开关头：两种形态共用——Mina 形态在对话区顶部，code 形态在分组列表顶部。
-  const searchHeader = (
-    <div className="flex h-[30px] shrink-0 items-center gap-1 pl-3 pr-1.5">
-      {searchOpen ? (
-        <>
-          <SearchInput
-            size="sm"
-            value={query}
-            onChange={setQuery}
-            placeholder={t("chat.searchTitles")}
-            clearLabel={t("common.clearSearch")}
-            containerClassName="min-w-0 flex-1"
-          />
-          <IconButton
-            size="iconXs"
-            icon="close"
-            label={t("chat.clearSearch")}
-            onClick={() => {
-              setSearchOpen(false);
-              setQuery("");
-            }}
-          />
-        </>
-      ) : (
-        <>
-          <span className="min-w-0 flex-1 text-[10.5px] font-semibold tracking-[0.03em] text-ink3/85">
-            {t("chat.conversations")}
-          </span>
-          <IconButton
-            size="iconXs"
-            icon="search"
-            label={t("chat.searchTitles")}
-            onClick={() => setSearchOpen(true)}
-          />
-        </>
-      )}
-    </div>
+  // 库内会话行的「移动到项目」扩展菜单：无项目 + 全部项目。
+  const moveMenu = (thread: ChatThread): ReactNode => (
+    <>
+      <MenuLabel>{t("chat.moveToProject")}</MenuLabel>
+      <MenuItem
+        icon="chat"
+        label={t("chat.noProject")}
+        active={thread.workspaceId === null}
+        onClick={() => void moveThread(thread, null)}
+      />
+      {projects.length > 0 ? <MenuDivider /> : null}
+      {projects.map((workspace) => (
+        <MenuItem
+          key={workspace.path}
+          icon="folder"
+          label={workspace.name}
+          active={thread.workspaceId === workspace.path}
+          onClick={() => void moveThread(thread, workspace.path)}
+        />
+      ))}
+    </>
   );
 
-  return (
-    // 宽度滑动 260ms spring，推动式布局（与最初版本一致）。
-    <aside
-      className={cx(
-        "relative h-full shrink-0 overflow-hidden bg-canvas",
-        dragWidth === null
-          ? "transition-[width] duration-[260ms] ease-[var(--ease-spring)]"
-          : null,
-      )}
-      style={{ width: open ? width : 0 }}
-    >
-      <div
-        className={cx(
-          "flex h-full flex-col transition-opacity duration-200",
-          open ? "opacity-100" : "pointer-events-none opacity-0",
-        )}
-        style={{ width }}
-        aria-hidden={!open || undefined}
-        inert={!open}
+  const sidebarLabels = {
+    close: t("chat.collapseSidebar"),
+    newChat: t("chat.newChatAction"),
+    moreActions: t("chat.threadActions"),
+    pin: t("chat.pin"),
+    unpin: t("chat.unpin"),
+    rename: t("chat.rename"),
+    delete: t("chat.delete"),
+    newInGroup: t("chat.newChatAction"),
+  };
+
+  // 库的 ChatSidebar 渲染 `empty ?? children`：empty 一旦传入就会顶掉列表，
+  // 所以只在列表确实为空时传，否则传 undefined 让 children 渲染。
+  const emptyState = query ? (
+    <div className="px-2 py-8 text-center">
+      <div className="text-[11.5px] text-ink3">{t("chat.noMatchingChats")}</div>
+      <button
+        type="button"
+        onClick={() => setQuery("")}
+        className="mt-1.5 cursor-pointer text-[11.5px] font-medium text-accent hover:underline"
       >
-        {agent === "omp" ? (
-          <>
-            {/* 项目区头：标题即「项目」（侧边栏列的就是项目组），搜索与添加
-                两个动作靠右成组；搜索展开时标题让位给输入框。 */}
-            <div className="flex h-[34px] shrink-0 items-center gap-1 border-b border-line/70 pl-3 pr-1.5">
-              {searchOpen ? (
-                <SearchInput
-                  size="sm"
-                  value={query}
-                  onChange={setQuery}
-                  placeholder={t("chat.searchTitles")}
-                  clearLabel={t("common.clearSearch")}
-                  containerClassName="min-w-0 flex-1"
-                />
-              ) : (
-                <span className="min-w-0 flex-1 text-[12px] font-semibold tracking-[-0.01em] text-ink">
-                  {t("chat.projects")}
-                </span>
-              )}
-              {searchOpen ? (
-                <IconButton
-                  size="iconXs"
-                  icon="close"
-                  label={t("chat.clearSearch")}
-                  onClick={() => {
-                    setSearchOpen(false);
-                    setQuery("");
-                  }}
-                />
-              ) : (
-                <IconButton
-                  size="iconXs"
-                  icon="search"
-                  label={t("chat.searchTitles")}
-                  onClick={() => setSearchOpen(true)}
-                />
-              )}
-              <IconButton
-                size="iconXs"
-                icon="plus"
-                label={t("chat.addProject")}
-                title={t("chat.addProjectHint")}
-                onClick={() => void addProject()}
-              />
-            </div>
-            <div
-              className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1.5"
-              onScroll={() => {
-                if (menu) setMenu(null);
-              }}
+        {t("chat.clearSearch")}
+      </button>
+    </div>
+  ) : (
+    <Empty
+      icon="chat"
+      title={t("chat.noChatsYet")}
+      detail={t("chat.noChatsDetail")}
+      className="!px-4 !py-14"
+    />
+  );
+
+  const sidebarContent =
+    agent === "omp" ? (
+      <MidouChatSidebar
+        title={t("chat.projects")}
+        onClose={() => onOpenChange(false)}
+        onNewChat={newChat}
+        newChatShortcut="⌘N"
+        searchValue={query}
+        onSearchChange={setQuery}
+        searchPlaceholder={t("chat.searchTitles")}
+        searchClearLabel={t("common.clearSearch")}
+        headerActions={
+          <Tooltip content={t("chat.addProject")} side="left">
+            <button
+              type="button"
+              aria-label={t("chat.addProject")}
+              onClick={() => void addProject()}
+              className="inline-flex h-[28px] w-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] border border-transparent bg-transparent text-ink2 transition-[background-color,color] duration-150 outline-none hover:bg-[color-mix(in_oklab,var(--ink)_5.5%,transparent)] hover:text-ink focus-visible:ring-2 focus-visible:ring-accent-ring/65"
             >
-              {query && filtered.length === 0 ? (
-                <div className="px-2 py-8 text-center">
-                  <div className="text-[11.5px] text-ink3">{t("chat.noMatchingChats")}</div>
-                  <button
-                    type="button"
-                    onClick={() => setQuery("")}
-                    className="mt-1.5 cursor-pointer text-[11.5px] font-medium text-accent hover:underline"
-                  >
-                    {t("chat.clearSearch")}
-                  </button>
-                </div>
-              ) : projectGroups.length === 0 ? (
-                <Empty
-                  icon="chat"
-                  title={t("chat.noChatsYet")}
-                  detail={t("chat.noChatsDetail")}
-                  className="!px-4 !py-14"
-                />
-              ) : (
-                (query
-                  ? projectGroups.filter((group) => group.threads.length > 0)
-                  : projectGroups
-                ).map((group, groupIndex) => {
-                  const path = group.path;
-                  const collapsed = collapsedGroups.has(group.key);
-                  const listId = `pj-group-${groupIndex}`;
-                  return (
-                    <div key={group.key} className="mb-2">
-                      {/* 项目行与会话行同物种：纯文本 + 小文件夹图标，无选中样式；
-                          当前 omp 会话的项目由 composer 选择器显示与切换。 */}
-                      <div className="group/pj relative flex h-[34px] items-center gap-1 rounded-[8px] pl-2.5 pr-1">
-                        <button
-                          type="button"
-                          onClick={() => toggleGroup(group.key)}
-                          aria-expanded={!collapsed}
-                          aria-controls={collapsed ? undefined : listId}
-                          title={path ?? undefined}
-                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
-                        >
-                          <Icon name="folder" size={16} className="shrink-0 text-ink3" />
-                          <span className="truncate text-[14px] font-semibold tracking-[-0.01em] text-ink">
-                            {group.label}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => toggleGroup(group.key)}
-                          aria-expanded={!collapsed}
-                          aria-label={group.label}
-                          className={cx(
-                            "flex h-[26px] w-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100",
-                            collapsed && "text-ink2",
-                          )}
-                        >
-                          <Icon
-                            name="chevronDown"
-                            size={12}
-                            className={cx(
-                              "transition-transform duration-150",
-                              collapsed && "-rotate-90",
-                            )}
-                          />
-                        </button>
-                        {path !== null ? (
-                          <button
-                            type="button"
-                            data-menu-trigger
-                            aria-label={t("chat.projectActions")}
-                            onClick={(event) =>
-                              openMenuAt(event, { kind: "project", id: path }, false)
-                            }
-                            className="flex h-[26px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100"
-                          >
-                            <Icon name="more" size={13} />
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          onClick={() => void useApp.getState().startNewChat(path, "omp")}
-                          title={t("chat.newChatAction")}
-                          aria-label={t("chat.newChatAction")}
-                          className="flex h-[26px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] text-ink3 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink group-hover/pj:opacity-100 group-focus-within/pj:opacity-100"
-                        >
-                          <Icon name="plus" size={13} strokeWidth={1.8} />
-                        </button>
-                      </div>
-                      {collapsed ? null : (
-                        <div id={listId}>
-                          {group.threads.length === 0 ? (
-                            <div className="px-6 py-1 text-[11px] text-ink3/70">
-                              {t("chat.noChatsYet")}
-                            </div>
-                          ) : (
-                            <div className="mt-1 space-y-1 pl-2.5">
-                              {group.threads.map((thread) => (
-                                <ThreadRow
-                                  key={thread.id}
-                                  thread={thread}
-                                  active={activeThreadId === thread.id}
-                                  streaming={streamingThreadIds.has(thread.id)}
-                                  menuOpen={menu?.kind === "thread" && menu.id === thread.id}
-                                  onOpen={() => void openThread(thread)}
-                                  onMenu={(event, fromContextMenu) =>
-                                    openMenuAt(
-                                      event,
-                                      { kind: "thread", id: thread.id },
-                                      fromContextMenu,
-                                    )
-                                  }
-                                />
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </>
-        ) : (
-        <>
-        {/* 对话区：Mina 会话与项目无关，平铺全部（按日期分组）；标题行兼搜索开关。 */}
-        <div className="flex min-h-0 flex-1 flex-col">
-          {searchHeader}
-
-          <div
-            className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1"
-            onScroll={() => {
-              if (menu) setMenu(null);
-            }}
-          >
-            {groups.length === 0 ? (
-              query ? (
-                <div className="px-2 py-8 text-center">
-                  <div className="text-[11.5px] text-ink3">{t("chat.noMatchingChats")}</div>
-                  <button
-                    type="button"
-                    onClick={() => setQuery("")}
-                    className="mt-1.5 cursor-pointer text-[11.5px] font-medium text-accent hover:underline"
-                  >
-                    {t("chat.clearSearch")}
-                  </button>
-                </div>
-              ) : (
-                <Empty
-                  icon="chat"
-                  title={t("chat.noChatsYet")}
-                  detail={t("chat.noChatsDetail")}
-                  className="!px-4 !py-14"
-                />
-              )
-            ) : (
-              groups.map((group) => (
-                <div key={group.label} className="mb-2 space-y-1">
-                  <div className="flex h-[24px] items-center pl-2.5 text-[10.5px] font-semibold tracking-[0.03em] text-ink3/85">
-                    {group.label}
-                  </div>
-                  {group.threads.map((thread) => (
-                    <ThreadRow
-                      key={thread.id}
-                      thread={thread}
-                      active={activeThreadId === thread.id}
-                      streaming={streamingThreadIds.has(thread.id)}
-                      menuOpen={menu?.kind === "thread" && menu.id === thread.id}
-                      onOpen={() => void openThread(thread)}
-                      onMenu={(event, fromContextMenu) =>
-                        openMenuAt(
-                          event,
-                          { kind: "thread", id: thread.id },
-                          fromContextMenu,
-                        )
-                      }
-                    />
-                  ))}
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-        </>
-        )}
-      </div>
-
-      {open ? (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={t("chat.resizeSidebar")}
-          onPointerDown={startResize}
-          className="group absolute inset-y-0 right-0 z-10 flex w-[6px] cursor-col-resize touch-none items-center justify-center"
-        >
-          {/* 调宽反馈只给一枚居中的小圆药丸：悬停或拖动时点亮，避免整条
-              边缘亮成硬边竖条、和舞台圆角撞在一起。 */}
-          <span
-            aria-hidden="true"
-            className={cx(
-              "h-[36px] w-[4px] rounded-full bg-accent transition-opacity duration-200",
-              dragWidth === null ? "opacity-0 group-hover:opacity-45" : "opacity-45",
-            )}
-          />
-        </div>
-      ) : null}
-
-      {menuThread && menu?.kind === "thread" ? (
-        <FloatingMenu left={menu.left} top={menu.top}>
-          <MenuItem
-            icon="pin"
-            label={menuThread.pinnedAt ? t("chat.unpin") : t("chat.pin")}
-            onClick={() => void pinThread(menuThread)}
-          />
-          <MenuItem
-            icon="sliders"
-            label={t("chat.rename")}
-            onClick={() => {
-              setRenameTarget(menuThread);
-              setRenameText(menuThread.title);
-              setMenu(null);
-            }}
-          />
-          {agent === "omp" ? (
-            <MenuItem
-              icon="folder"
-              label={t("chat.moveToProject")}
-              onClick={() =>
-                setMenu({
-                  kind: "move",
-                  id: menuThread.id,
-                  left: menu.left,
-                  top: menu.top,
-                })
-              }
-            />
-          ) : null}
-          <MenuDivider />
-          <MenuItem
-            icon="trash"
-            label={t("chat.delete")}
-            danger
-            onClick={() => {
-              setDeleteTarget(menuThread);
-              setMenu(null);
-            }}
-          />
-        </FloatingMenu>
-      ) : null}
-
-      {menuThread && menu?.kind === "move" && agent === "omp" ? (
-        <FloatingMenu left={menu.left} top={menu.top} width={200}>
-          <MenuLabel>{t("chat.moveToProject")}</MenuLabel>
-          <MenuItem
-            icon="chat"
-            label={t("chat.noProject")}
-            active={menuThread.workspaceId === null}
-            onClick={() => void moveThread(menuThread, null)}
-          />
-          {projects.length > 0 ? <MenuDivider /> : null}
-          {projects.map((workspace) => (
-            <MenuItem
-              key={workspace.path}
-              icon="folder"
-              label={workspace.name}
-              active={menuThread.workspaceId === workspace.path}
-              onClick={() => void moveThread(menuThread, workspace.path)}
-            />
-          ))}
-        </FloatingMenu>
-      ) : null}
-
-      {menuProject && menu?.kind === "project" ? (
-        <FloatingMenu left={menu.left} top={menu.top}>
-          <MenuItem
-            icon="pin"
-            label={menuProject.pinnedAt ? t("chat.unpin") : t("chat.pin")}
-            onClick={() => void pinProject(menuProject)}
-          />
-          <MenuDivider />
-          <MenuItem
-            icon="trash"
-            label={t("chat.removeProject")}
-            danger
-            onClick={() => {
-              setRemoveTarget(menuProject);
-              setMenu(null);
-            }}
-          />
-        </FloatingMenu>
-      ) : null}
-
-      <Modal
-        open={Boolean(renameTarget)}
-        onClose={() => setRenameTarget(null)}
-        title={t("chat.renameConversation")}
-        width={380}
-        closeLabel={t("common.close")}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setRenameTarget(null)}>
-              {t("chat.cancel")}
-            </Button>
-            <Button variant="primary" onClick={() => void renameThread()}>
-              {t("chat.save")}
-            </Button>
-          </>
+              <Icon name="plus" size={15} weight="regular" />
+            </button>
+          </Tooltip>
         }
+        labels={sidebarLabels}
+        empty={visibleProjectGroups.length === 0 ? emptyState : undefined}
       >
-        <Input
-          autoFocus
-          value={renameText}
-          onChange={(event) => setRenameText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-            if (event.key === "Enter") void renameThread();
-          }}
-        />
-      </Modal>
+        {visibleProjectGroups.map((group) => {
+          const workspace =
+            group.path === null
+              ? null
+              : projects.find((row) => row.path === group.path) ?? null;
+          const collapsed = collapsedGroups.has(group.key);
+          return (
+            <ChatSessionGroup
+              key={group.key}
+              id={group.key}
+              variant="workspace"
+              title={group.label}
+              subtitle={group.path ?? undefined}
+              open={!collapsed}
+              onOpenChange={() => toggleGroup(group.key)}
+              collapsedCount={group.threads.length}
+              onNewInGroup={
+                group.path === null
+                  ? undefined
+                  : () => void useApp.getState().startNewChat(group.path, "omp")
+              }
+              actions={
+                workspace ? (
+                  <ProjectGroupActions
+                    workspace={workspace}
+                    onPin={() => void pinProject(workspace)}
+                    onRemove={() => setRemoveTarget(workspace)}
+                  />
+                ) : null
+              }
+            >
+              {group.threads.length === 0 ? (
+                <div className="px-6 py-1 text-[11px] text-ink3/70">
+                  {t("chat.noChatsYet")}
+                </div>
+              ) : (
+                group.threads.map((thread) => (
+                  <ChatSessionItem
+                    key={thread.id}
+                    id={thread.id}
+                    title={thread.title || "…"}
+                    active={activeThreadId === thread.id}
+                    pinned={Boolean(thread.pinnedAt)}
+                    status={streamingThreadIds.has(thread.id) ? "running" : "idle"}
+                    meta={relativeTime(thread.updatedAt)}
+                    onSelect={() => void openThread(thread)}
+                    onRename={(nextTitle) => void renameThread(thread, nextTitle)}
+                    onTogglePin={() => void pinThread(thread)}
+                    onDelete={() => setDeleteTarget(thread)}
+                    confirmDelete={false}
+                    extraMenuItems={moveMenu(thread)}
+                  />
+                ))
+              )}
+            </ChatSessionGroup>
+          );
+        })}
+      </MidouChatSidebar>
+    ) : (
+      <MidouChatSidebar
+        title={t("chat.conversations")}
+        onClose={() => onOpenChange(false)}
+        onNewChat={newChat}
+        newChatShortcut="⌘N"
+        searchValue={query}
+        onSearchChange={setQuery}
+        searchPlaceholder={t("chat.searchTitles")}
+        searchClearLabel={t("common.clearSearch")}
+        labels={sidebarLabels}
+        empty={groups.length === 0 ? emptyState : undefined}
+      >
+        {groups.map((group) => (
+          <ChatSessionGroup
+            key={group.label}
+            id={group.label}
+            variant="section"
+            title={group.label}
+            collapsible={false}
+          >
+            {group.threads.map((thread) => (
+              <ChatSessionItem
+                key={thread.id}
+                id={thread.id}
+                title={thread.title || "…"}
+                active={activeThreadId === thread.id}
+                pinned={Boolean(thread.pinnedAt)}
+                status={streamingThreadIds.has(thread.id) ? "running" : "idle"}
+                meta={relativeTime(thread.updatedAt)}
+                onSelect={() => void openThread(thread)}
+                onRename={(nextTitle) => void renameThread(thread, nextTitle)}
+                onTogglePin={() => void pinThread(thread)}
+                onDelete={() => setDeleteTarget(thread)}
+                confirmDelete={false}
+              />
+            ))}
+          </ChatSessionGroup>
+        ))}
+      </MidouChatSidebar>
+    );
+
+  return (
+    <div ref={containerRef} className="h-full w-full">
+      <ChatSidebarLayout
+        open={open}
+        onOpenChange={onOpenChange}
+        width={width}
+        defaultWidth={SIDEBAR_DEFAULT_WIDTH}
+        onWidthChange={handleWidthChange}
+        minWidth={SIDEBAR_MIN_WIDTH}
+        maxWidth={SIDEBAR_MAX_WIDTH}
+        overlayBreakpoint={SIDEBAR_OVERLAY_BREAKPOINT}
+        resizeLabel={t("chat.resizeSidebar")}
+        sidebarAriaLabel={t("chat.sidebar")}
+        floatingTrigger={
+          <ChatSidebarFloatingTrigger
+            onOpen={() => onOpenChange(true)}
+            onNewChat={newChat}
+            openLabel={t("chat.sidebar")}
+            newChatLabel={t("chat.newChatAction")}
+            newChatShortcut="⌘N"
+          />
+        }
+        sidebar={sidebarContent}
+      >
+        {children}
+      </ChatSidebarLayout>
 
       <Modal
         open={Boolean(deleteTarget)}
@@ -881,107 +680,7 @@ export function ChatSidebar({
           {removeTarget?.path}
         </p>
       </Modal>
-    </aside>
-  );
-}
-
-/// 对话行：标题 + 时间 + 菜单（置顶 / 重命名 / 移动到项目 / 删除）。选中态
-/// 是底色药丸 + 左缘暖色小条。
-function ThreadRow({
-  thread,
-  active,
-  streaming = false,
-  menuOpen,
-  onOpen,
-  onMenu,
-}: {
-  thread: ChatThread;
-  active: boolean;
-  streaming?: boolean;
-  menuOpen: boolean;
-  onOpen: () => void;
-  onMenu: (event: ReactMouseEvent<HTMLElement>, fromContextMenu?: boolean) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="group relative">
-      <button
-        type="button"
-        onClick={onOpen}
-        onContextMenu={(event) => onMenu(event, true)}
-        title={thread.title || "…"}
-        className={cx(
-          "flex h-[31px] w-full cursor-pointer items-center gap-1.5 rounded-[8px] pl-2.5 pr-2 text-left text-[12.5px] transition-colors duration-150",
-          active
-            ? "bg-surface font-medium text-ink shadow-[var(--shadow-control)]"
-            : "font-normal text-ink2 hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)] hover:text-ink",
-        )}
-      >
-        {active ? (
-          <span className="absolute left-1 top-1/2 h-3.5 w-[3px] -translate-y-1/2 rounded-full bg-accent" />
-        ) : null}
-        {thread.pinnedAt ? (
-          <Icon name="pin" size={10} className="shrink-0 text-ink3" />
-        ) : null}
-        <span className="truncate">{thread.title || "…"}</span>
-        {streaming ? (
-          <span title={t("chat.generating")} className="inline-flex shrink-0">
-            <PulseDot color="var(--accent)" size={6} active />
-          </span>
-        ) : null}
-        <span
-          className={cx(
-            "ml-auto w-[36px] shrink-0 text-right text-[10.5px] tabular-nums text-ink3 transition-opacity duration-150",
-            menuOpen ? "opacity-0" : "group-hover:opacity-0",
-          )}
-        >
-          {relativeTime(thread.updatedAt)}
-        </span>
-      </button>
-      <button
-        type="button"
-        data-menu-trigger
-        aria-label={t("chat.threadActions")}
-        onClick={(event) => onMenu(event, false)}
-        className={cx(
-          "absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-[6px] p-0.5 text-ink3 transition-opacity duration-150 hover:bg-well hover:text-ink",
-          menuOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100",
-        )}
-      >
-        <Icon name="more" size={13} />
-      </button>
     </div>
-  );
-}
-
-/// 视口系浮层菜单：锚点坐标来自触发元素（含右键菜单），midou Popover 只做
-/// 容器内相对定位，这里保留 portal + 手动 clamp；表面用 token 变量拼出与
-/// Popover 一致的玻璃质感。
-function FloatingMenu({
-  left,
-  top,
-  width = 172,
-  children,
-}: {
-  left: number;
-  top: number;
-  width?: number;
-  children: ReactNode;
-}) {
-  if (typeof document === "undefined") return null;
-  const maxLeft = Math.max(8, window.innerWidth - width - 8);
-  const clampedLeft = Math.min(Math.max(8, left), maxLeft);
-  const maxTop = Math.max(8, window.innerHeight - 260);
-  const clampedTop = Math.min(Math.max(8, top), maxTop);
-  return createPortal(
-    <div
-      data-sidebar-floating-menu
-      className="fixed z-[80] max-h-[250px] overflow-y-auto rounded-[12px] border border-line bg-raised p-1 shadow-[var(--shadow-float)]"
-      style={{ left: clampedLeft, top: clampedTop, width }}
-    >
-      {children}
-    </div>,
-    document.body,
   );
 }
 
