@@ -230,7 +230,6 @@ export function ChatPage() {
   const engines = useApp((state) => state.snapshot?.providerEngines) ?? [];
   const personas = useApp((state) => state.snapshot?.personas) ?? [];
   const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
-  const activeWorkspaceId = useApp((state) => state.activeWorkspaceId);
   const settings = useApp((state) => state.snapshot?.settings);
   const selectedEngineId = useApp((state) => state.selectedEngine);
   const selectedModel = useApp((state) => state.selectedModel);
@@ -814,12 +813,11 @@ export function ChatPage() {
   return (
     // 侧边栏贴着对话区左缘展开，和对话内容并排而不是盖在上面：
     // 侧边栏是页内控件，不占全局布局；收起时对话区顶满。
-    <div className="relative flex h-full min-h-0">
-      <ChatSidebar
-        open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-        agent={isOmp ? "omp" : "mina"}
-      />
+    <ChatSidebar
+      open={sidebarOpen}
+      onOpenChange={setSidebarOpen}
+      agent={isOmp ? "omp" : "mina"}
+    >
       <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-[14px] bg-canvas">
         {/* 页头渐隐：滚动消息从标题下方淡出（token 渐变，取代旧舞台渐变层）。 */}
         <div
@@ -831,24 +829,6 @@ export function ChatPage() {
             {threadTitle}
           </h2>
         ) : null}
-        {/* 新建 + 历史开关：竖排图标按钮组，悬浮在页头左侧。 */}
-        <div className="absolute left-3 top-2.5 z-30 flex w-[32px] flex-col items-center gap-1 rounded-full border border-line bg-surface/80 p-1 shadow-[var(--shadow-control)]">
-          <IconButton
-            size="iconXs"
-            icon="compose"
-            label={t("chat.newChatAction")}
-            title={t("chat.newChatTooltip")}
-            onClick={() => void startNewChat(isOmp ? activeWorkspaceId : null)}
-          />
-          <IconButton
-            size="iconXs"
-            icon="clock"
-            label={sidebarOpen ? t("chat.collapseSidebar") : t("chat.sidebar")}
-            aria-pressed={sidebarOpen}
-            className={cx(sidebarOpen && "!text-accent")}
-            onClick={() => setSidebarOpen((value) => !value)}
-          />
-        </div>
         {isEmpty ? (
           // 空态的强调色微光：token 变量拼出的径向渐变（取代旧私有辉光层）。
           <div
@@ -1089,7 +1069,7 @@ export function ChatPage() {
           />
         ) : null}
       </div>
-    </div>
+    </ChatSidebar>
   );
 }
 
