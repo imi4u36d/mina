@@ -53,6 +53,10 @@ const SIDEBAR_MIN_WIDTH = 180;
 const SIDEBAR_MAX_WIDTH = 320;
 const SIDEBAR_DEFAULT_WIDTH = 220;
 
+/// 拖拽调宽落盘的去抖时长：拖拽中库每帧回调 onWidthChange，去抖把一次拖拽的
+/// 上百次回调收敛为 settle 后的一次写入。
+const WIDTH_PERSIST_DEBOUNCE_MS = 400;
+
 /// 项目分组组头右侧的操作钮：置顶 / 移除项目。库的 workspace 组头在 hover /
 /// focus 时显露这组动作（与「+ 新建」同槽）。
 function ProjectGroupActions({
@@ -112,24 +116,53 @@ export function ChatSidebar({
   const settings = useApp((state) => state.snapshot?.settings);
   const updateSettings = useApp((state) => state.updateSettings);
 
-  // 宽度：设置里存的目标值（受控）。库的 onWidthChange 在拖拽每帧与双击重置
-  // 时回调，这里只在值真正变化时落盘一次。
-  const width = useMemo(() => {
+  // 宽度：设置值受控。库的 onWidthChange 在拖拽的每一帧（以及双击重置）都回调，
+  // 逐帧落盘会造成大量 IPC + settings.json 写入。因此拖拽期间用本地值跟手
+  // （保证视觉同步），落盘做去抖——拖拽 settle 后才写一次；卸载时冲刷未写的值。
+  const storedWidth = useMemo(() => {
     const stored = settings?.sidebarWidth;
     if (typeof stored === "number" && Number.isFinite(stored)) {
       return Math.min(Math.max(stored, SIDEBAR_MIN_WIDTH), SIDEBAR_MAX_WIDTH);
     }
     return SIDEBAR_DEFAULT_WIDTH;
   }, [settings?.sidebarWidth]);
-  const widthRef = useRef(width);
-  widthRef.current = width;
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const width = dragWidth ?? storedWidth;
+  const latestWidth = useRef<number | null>(null);
+  const persistTimer = useRef<number | null>(null);
+
   const handleWidthChange = useCallback(
     (next: number) => {
-      if (Math.round(next) === Math.round(widthRef.current)) return;
-      void updateSettings({ sidebarWidth: Math.round(next) });
+      const rounded = Math.round(next);
+      setDragWidth(rounded);
+      latestWidth.current = rounded;
+      if (persistTimer.current !== null) window.clearTimeout(persistTimer.current);
+      persistTimer.current = window.setTimeout(() => {
+        persistTimer.current = null;
+        const value = latestWidth.current;
+        latestWidth.current = null;
+        if (value !== null) void updateSettings({ sidebarWidth: value });
+      }, WIDTH_PERSIST_DEBOUNCE_MS);
     },
     [updateSettings],
   );
+
+  // 落盘值追上本地拖拽值后撤掉本地覆盖，回到以设置值为准（避免陈旧遮蔽）。
+  useEffect(() => {
+    if (dragWidth !== null && dragWidth === storedWidth) setDragWidth(null);
+  }, [dragWidth, storedWidth]);
+
+  // 卸载时冲刷未落盘的宽度，避免拖拽恰在页面销毁结束时丢失。
+  useEffect(() => {
+    return () => {
+      if (persistTimer.current !== null) window.clearTimeout(persistTimer.current);
+      const value = latestWidth.current;
+      if (value !== null) {
+        latestWidth.current = null;
+        void updateSettings({ sidebarWidth: value });
+      }
+    };
+  }, [updateSettings]);
 
   // 只订阅原始值：流式分片不再逐帧带动侧边栏重渲染。
   const streamingKey = useApp((state) =>
@@ -293,6 +326,9 @@ export function ChatSidebar({
   // --- 对话（自历史面板迁移） ---
 
   const openThread = async (thread: ChatThread) => {
+    // 选中会话即收起侧边栏：Overlay 抽屉模式下必须收起（否则遮罩会一直压在
+    // 已 inert 的对话区上）；桌面推开模式收起同样无害，悬浮触发器可随时再展开。
+    onOpenChange(false);
     try {
       await useApp.getState().selectPageForThread(thread.id);
     } catch (error) {
@@ -338,11 +374,15 @@ export function ChatSidebar({
   };
 
   // 新建对话：code 模式落到当前选中项目（与 composer 选择器一致），Mina 模式
-  // 与项目无关。顶栏 Zone A 的 + 与收起态悬浮触发器共用。
-  const newChat = () =>
+  // 与项目无关。顶栏 Zone A 的 + 与收起态悬浮触发器共用；发起后收起侧边栏
+  // （Overlay 模式必须收起抽屉）。⌘N / 命令面板直接走 startNewChat，不经过
+  // 这里，不受影响。
+  const newChat = () => {
+    onOpenChange(false);
     void useApp
       .getState()
       .startNewChat(agent === "omp" ? activeWorkspaceId : null, agent);
+  };
 
   // 库内会话行的「移动到项目」扩展菜单：无项目 + 全部项目。
   const moveMenu = (thread: ChatThread): ReactNode => (
