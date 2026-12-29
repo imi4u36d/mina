@@ -547,7 +547,7 @@ export const AssistantTrace = memo(function AssistantTrace({
         <span className="flex min-w-0 items-center gap-1.5">
           {runningTool ? (
             <>
-              <span className="ai-text-shimmer shrink-0 text-[12.5px] font-medium">
+              <span className="ai-text-shimmer min-w-0 truncate text-[12.5px] font-medium">
                 {runningTool.runningLabel}
               </span>
               {runningTool.summary ? (
@@ -555,7 +555,7 @@ export const AssistantTrace = memo(function AssistantTrace({
                   <span aria-hidden="true" className="shrink-0 text-ink3/45">
                     ·
                   </span>
-                  <span className="min-w-0 truncate text-[12px] text-ink3">
+                  <span className="min-w-0 flex-1 truncate text-[12px] text-ink3">
                     {runningTool.summary}
                   </span>
                 </>
@@ -606,7 +606,7 @@ export const AssistantTrace = memo(function AssistantTrace({
                 <>
                   <span
                     className={cx(
-                      "shrink-0 text-[12.5px] font-medium transition-colors",
+                      "min-w-0 truncate text-[12.5px] font-medium transition-colors",
                       tools[0].status === "error" && !hasReasoning
                         ? "text-bad"
                         : "text-ink2 group-hover/trace:text-ink",
@@ -619,7 +619,7 @@ export const AssistantTrace = memo(function AssistantTrace({
                       <span aria-hidden="true" className="shrink-0 text-ink3/45">
                         ·
                       </span>
-                      <span className="min-w-0 truncate text-[12px] text-ink3">
+                      <span className="min-w-0 flex-1 truncate text-[12px] text-ink3">
                         {tools[0].summary}
                       </span>
                     </>
@@ -632,11 +632,11 @@ export const AssistantTrace = memo(function AssistantTrace({
                 <>
                   {hasReasoning ? (
                     uniqueToolLabels.length === 1 ? (
-                      <span className="inline-flex shrink-0 items-baseline gap-1">
-                        <span className="text-[12.5px] font-medium text-ink2 transition-colors group-hover/trace:text-ink">
+                      <span className="inline-flex min-w-0 items-baseline gap-1">
+                        <span className="min-w-0 truncate text-[12.5px] font-medium text-ink2 transition-colors group-hover/trace:text-ink">
                           {uniqueToolLabels[0]}
                         </span>
-                        <span className="num font-mono text-[11px] text-ink3">
+                        <span className="num shrink-0 font-mono text-[11px] text-ink3">
                           ×{tools.length}
                         </span>
                       </span>
@@ -786,7 +786,7 @@ export const AssistantTrace = memo(function AssistantTrace({
                       >
                         <span
                           className={cx(
-                            "shrink-0 text-[12px] font-medium transition-colors",
+                            "min-w-0 truncate text-[12px] font-medium transition-colors",
                             item.status === "running"
                               ? "ai-text-shimmer"
                               : item.status === "error"
