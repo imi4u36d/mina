@@ -470,7 +470,7 @@ struct TurnRecord {
     assistant: ChatMessage,
 }
 
-/// 受理时模型未知的占位值（与 `parse_session_model` 的兜底一致）；
+/// 受理时模型未知的占位值；`session/new` 未回读模型时也用它兜底，
 /// `run_bootstrap` 在 `session/new` 返回后把真实模型回填进回合消息。
 const ACCEPTED_MODEL: &str = "omp";
 
@@ -687,7 +687,7 @@ impl AcpManager {
         )
         .await
         .map_err(|_| "切换 omp 模型超时".to_string())??;
-        let next = parse_session_model(&result);
+        let next = parse_session_model(&result).unwrap_or_else(|| model.to_string());
         if let Some(handle) = self.sessions.lock().get_mut(thread_id) {
             handle.model = next.clone();
         }
@@ -812,7 +812,6 @@ impl AcpManager {
         let reader_task = tokio::spawn(reader_loop(stdout, ctx.clone()));
 
         let handshake = async {
-            let initialize = initialize_request();
             let response = tokio::time::timeout(
                 SESSION_INIT_TIMEOUT,
                 request_json(
@@ -821,7 +820,7 @@ impl AcpManager {
                     &pending,
                     &cancel,
                     "initialize",
-                    initialize,
+                    initialize_params(),
                 ),
             )
             .await
@@ -888,7 +887,8 @@ impl AcpManager {
         if let Some(catalog) = &initial_catalog {
             *self.model_catalog.lock() = Some(catalog.clone());
         }
-        let mut model = parse_session_model(&new_result);
+        let mut model =
+            parse_session_model(&new_result).unwrap_or_else(|| ACCEPTED_MODEL.to_string());
         // 用户为线程挑过模型：在首个 prompt 前把会话配置切过去。omp 的
         // session/new 只读自身配置默认值，必须显式 set_config_option。
         if let Some(preferred) = preferred_model
@@ -936,7 +936,7 @@ impl AcpManager {
                     return Err(format!("切换 omp 模型 {preferred} 超时"));
                 }
             };
-            model = parse_session_model(&switched);
+            model = parse_session_model(&switched).unwrap_or_else(|| preferred.to_string());
         }
         emitter.log(
             "info",
@@ -1368,14 +1368,6 @@ impl AcpManager {
     }
 }
 
-fn initialize_request() -> Value {
-    json!({
-        "protocolVersion": 1,
-        "method": "initialize",
-        "params": initialize_params(),
-    })
-}
-
 /// 按魔数判定图片 MIME，不信扩展名：扩展名可能与内容不符（如 tiff 字节存成
 /// .png），错 MIME 会让 omp 解码失败或误认。白名单外返回 None。
 pub(crate) fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -1460,10 +1452,8 @@ fn parse_model_catalog(result: &Value) -> Option<AcpModelCatalog> {
     Some(AcpModelCatalog { current, options })
 }
 
-fn parse_session_model(result: &Value) -> String {
-    parse_model_catalog(result)
-        .and_then(|catalog| catalog.current)
-        .unwrap_or_else(|| "omp".to_string())
+fn parse_session_model(result: &Value) -> Option<String> {
+    parse_model_catalog(result).and_then(|catalog| catalog.current)
 }
 
 async fn write_json_line(writer: &mut ChildStdin, value: &Value) -> Result<(), String> {
@@ -2192,6 +2182,14 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2392,6 +2390,14 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2521,6 +2527,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{"clientCapabilities":{'*'"protocolVersion":1}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"scripted","version":"0"},"authMethods":[],"agentCapabilities":{}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2592,6 +2606,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{"clientCapabilities":{'*'"protocolVersion":1}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"scripted","version":"0"},"authMethods":[],"agentCapabilities":{}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2765,6 +2787,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{"clientCapabilities":{'*'"protocolVersion":1}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       sleep 1
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"scripted","version":"0"},"authMethods":[],"agentCapabilities":{}}}\n' "$id"
       ;;
@@ -2830,6 +2860,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2900,6 +2938,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -3191,6 +3237,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -3252,6 +3306,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{"clientCapabilities":{'*'"protocolVersion":1}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -3285,6 +3347,14 @@ while IFS= read -r line; do
   value=$(printf '%s' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -3333,6 +3403,65 @@ done"#,
         assert!(switches[0].contains("preferred-model"));
         assert!(switches[1].contains("default-model"));
         manager.stop_silent("thread-model");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn model_switch_without_readback_keeps_requested_model() {
+        let root = temp_dir("model-switch-no-readback");
+        let script = root.join("omp");
+        write_script(
+            &script,
+            r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{"clientCapabilities":{'*'"protocolVersion":1}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-no-readback","configOptions":[{"id":"model","currentValue":"default-model","options":[{"value":"default-model","name":"Default"},{"value":"preferred-model","name":"Preferred"}]}]}}\n' "$id"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+  esac
+done"#,
+        );
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let client = manager
+            .ensure_session(
+                "thread-no-readback",
+                &cwd,
+                &root,
+                emitter,
+                None,
+                Some("preferred-model"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(client.model, "preferred-model");
+        let applied = manager
+            .set_model("thread-no-readback", "default-model", &root)
+            .await
+            .unwrap();
+        assert_eq!(applied, "default-model");
+        assert_eq!(
+            manager.session_client("thread-no-readback").unwrap().model,
+            "default-model"
+        );
+        manager.stop_silent("thread-no-readback");
         let _ = std::fs::remove_dir_all(&root);
     }
 
