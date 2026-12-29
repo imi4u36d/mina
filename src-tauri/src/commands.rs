@@ -1216,6 +1216,53 @@ pub async fn send_chat_impl(
     })
 }
 
+enum VideoTurnOutcome {
+    Done {
+        message: ChatMessage,
+        interrupted: bool,
+    },
+    Error {
+        message: ChatMessage,
+        error: String,
+    },
+}
+
+/// 统一视频回合终态：用户主动取消时与普通对话 / ACP 一致走 `chat://done`
+/// （`interrupted = true`），避免「立即发送」排队消息被当成失败而中断派发。
+fn finalize_video_outcome(
+    mut message: ChatMessage,
+    result: Result<crate::videos::GeneratedVideo, String>,
+    cancelled: bool,
+    elapsed: f64,
+) -> VideoTurnOutcome {
+    message.streaming = false;
+    message.seconds = Some(elapsed.max(0.0));
+    match result {
+        Ok(video) => {
+            message.video_path = Some(video.path);
+            message.video_note = Some(video.note);
+            message.prompt_tokens = Some(0);
+            message.completion_tokens = Some(0);
+            VideoTurnOutcome::Done {
+                message,
+                interrupted: false,
+            }
+        }
+        Err(_) if cancelled => {
+            message.interrupted = true;
+            VideoTurnOutcome::Done {
+                message,
+                interrupted: true,
+            }
+        }
+        Err(error) => {
+            message.interrupted = true;
+            message.error = Some(error.clone());
+            VideoTurnOutcome::Error { message, error }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn generate_video(
     state: Shared<'_>,
@@ -1303,15 +1350,12 @@ pub async fn generate_video(
         )
         .await;
         task_state.chat.forget_cancel(&turn_task);
-        let mut message = assistant_task;
-        message.streaming = false;
-        message.seconds = Some((crate::logs::now_seconds() - started).max(0.0));
-        match result {
-            Ok(video) => {
-                message.video_path = Some(video.path);
-                message.video_note = Some(video.note);
-                message.prompt_tokens = Some(0);
-                message.completion_tokens = Some(0);
+        let duration = crate::logs::now_seconds() - started;
+        match finalize_video_outcome(assistant_task, result, cancel.is_cancelled(), duration) {
+            VideoTurnOutcome::Done {
+                message,
+                interrupted,
+            } => {
                 task_state.chat.replace(&thread_id, message.clone());
                 task_state.emit(
                     "chat://done",
@@ -1319,14 +1363,12 @@ pub async fn generate_video(
                         "threadId": thread_id,
                         "turnId": turn_task,
                         "message": message,
-                        "interrupted": false,
-                        "duration": crate::logs::now_seconds() - started,
+                        "interrupted": interrupted,
+                        "duration": duration,
                     }),
                 );
             }
-            Err(error) => {
-                message.interrupted = true;
-                message.error = Some(error.clone());
+            VideoTurnOutcome::Error { message, error } => {
                 task_state.chat.replace(&thread_id, message.clone());
                 task_state.emit(
                     "chat://error",
@@ -2745,6 +2787,61 @@ mod tests {
         let directory = temp_dir();
         assert!(write_pasted_image(&directory, "not-a-data-url").is_err());
         assert!(write_pasted_image(&directory, "data:image/png;base64,").is_err());
+    }
+
+    #[test]
+    fn video_outcome_emits_interrupted_done_when_cancelled() {
+        let message = ChatMessage::assistant("video-model".into());
+        match finalize_video_outcome(message, Err("已取消".into()), true, 1.2) {
+            VideoTurnOutcome::Done {
+                message,
+                interrupted,
+            } => {
+                assert!(interrupted);
+                assert!(message.interrupted);
+                assert!(!message.streaming);
+                assert!(message.error.is_none());
+                assert_eq!(message.seconds, Some(1.2));
+            }
+            VideoTurnOutcome::Error { .. } => panic!("cancelled video should emit done"),
+        }
+    }
+
+    #[test]
+    fn video_outcome_emits_error_when_failed_without_cancel() {
+        let message = ChatMessage::assistant("video-model".into());
+        match finalize_video_outcome(message, Err("boom".into()), false, 0.5) {
+            VideoTurnOutcome::Error { message, error } => {
+                assert_eq!(error, "boom");
+                assert_eq!(message.error.as_deref(), Some("boom"));
+                assert!(message.interrupted);
+                assert!(!message.streaming);
+            }
+            VideoTurnOutcome::Done { .. } => panic!("failed video should emit error"),
+        }
+    }
+
+    #[test]
+    fn video_outcome_emits_done_with_media_on_success() {
+        let message = ChatMessage::assistant("video-model".into());
+        let video = crate::videos::GeneratedVideo {
+            path: "/tmp/out.mp4".into(),
+            note: "ok".into(),
+        };
+        match finalize_video_outcome(message, Ok(video), false, 3.0) {
+            VideoTurnOutcome::Done {
+                message,
+                interrupted,
+            } => {
+                assert!(!interrupted);
+                assert!(!message.streaming);
+                assert_eq!(message.video_path.as_deref(), Some("/tmp/out.mp4"));
+                assert_eq!(message.video_note.as_deref(), Some("ok"));
+                assert_eq!(message.prompt_tokens, Some(0));
+                assert_eq!(message.completion_tokens, Some(0));
+            }
+            VideoTurnOutcome::Error { .. } => panic!("successful video should emit done"),
+        }
     }
 
     #[test]

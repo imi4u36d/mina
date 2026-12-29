@@ -1096,13 +1096,14 @@ export function ComposerQueue({
                       <Icon name="compose" size={12.5} weight="regular" />
                     </button>
                   </Tooltip>
-                  <Tooltip content={removeTooltip} side="top">
+                  <Tooltip content={removeTooltip} side="top" disabled={isDispatching}>
                     <button
                       type="button"
                       aria-label={removeTooltip}
+                      disabled={isDispatching}
                       onClick={() => onRemove(item.id)}
                       className={cx(
-                        "inline-flex h-[24px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[7px] border border-transparent bg-transparent text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--bad)_10%,transparent)] hover:text-bad",
+                        "inline-flex h-[24px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[7px] border border-transparent bg-transparent text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--bad)_10%,transparent)] hover:text-bad disabled:cursor-not-allowed disabled:opacity-45",
                         TOOLBAR_FOCUS,
                       )}
                     >

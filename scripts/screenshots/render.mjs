@@ -130,6 +130,9 @@ async function assertChatQueue(page) {
 
   await page.getByRole("button", { name: "立即发送" }).nth(1).click();
   await page.waitForTimeout(120);
+  if (!(await page.getByRole("button", { name: "移出队列" }).nth(1).isDisabled())) {
+    throw new Error("立即发送等待期间该项删除按钮未禁用");
+  }
   const stopped = await page.evaluate(
     (turnId) =>
       window.__MINA_MOCK__.calls.some(

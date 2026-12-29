@@ -656,6 +656,9 @@ export function ChatPage() {
     if (!isOmp && videoCapable) {
       setVideoMode(recalled.videoMode);
     }
+    if (!isOmp && voiceCapable) {
+      setVoiceMode(recalled.voiceReplies);
+    }
     requestAnimationFrame(() => {
       const area = textareaRef.current;
       if (!area) return;
