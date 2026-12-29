@@ -146,6 +146,11 @@ pub struct ChatThread {
     /// 放行该会话的全部权限请求（见前端 acp://permission 的处理）。
     #[serde(default = "default_permission_mode")]
     pub permission_mode: String,
+    /// 用户为这个 omp 会话挑选的模型（ACP config option `model`）；
+    /// 缺省沿用 omp 自身配置的默认模型。写在这里而不是 omp 配置文件，
+    /// 避免 MINA 改写用户的 opencode/omp 配置。
+    #[serde(default)]
+    pub omp_model: Option<String>,
     pub messages: Vec<ChatMessage>,
 }
 
@@ -178,6 +183,7 @@ impl Default for ChatThread {
             voice_replies: false,
             agent: default_agent(),
             permission_mode: default_permission_mode(),
+            omp_model: None,
             messages: Vec::new(),
         }
     }
@@ -767,6 +773,37 @@ impl ChatStore {
         let threads = state.threads.clone();
         drop(state);
         self.persist_threads(&threads);
+    }
+
+    pub fn has_thread(&self, thread_id: &str) -> bool {
+        self.state
+            .lock()
+            .threads
+            .iter()
+            .any(|thread| thread.id == thread_id)
+    }
+
+    /// Persist the omp model override for this conversation. Empty values
+    /// clear it back to omp's configured default. Returns false when the
+    /// thread does not exist.
+    pub fn set_omp_model(&self, thread_id: &str, model: Option<&str>) -> bool {
+        let normalized = model.map(str::trim).filter(|value| !value.is_empty());
+        let mut state = self.state.lock();
+        let Some(thread) = state
+            .threads
+            .iter_mut()
+            .find(|thread| thread.id == thread_id)
+        else {
+            return false;
+        };
+        if thread.omp_model.as_deref() == normalized {
+            return true;
+        }
+        thread.omp_model = normalized.map(str::to_string);
+        let threads = state.threads.clone();
+        drop(state);
+        self.persist_threads(&threads);
+        true
     }
 
     /// Persist the omp permission mode of this conversation; unknown values

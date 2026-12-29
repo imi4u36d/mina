@@ -135,6 +135,8 @@ export default {
   ompPermissionModeTitle: "Permission mode: {{mode}}",
   ompPermissionFullHint: "Full access auto-approves omp tool actions without asking each time",
   ompPermissionFullEnabled: "Full access on: omp actions are approved automatically",
+  ompModelLoading: "Loading omp models…",
+  ompModelUnavailable: "omp models unavailable",
   send: "Send",
   generationParams: "Generation parameters",
   save: "Save",

@@ -31,6 +31,7 @@ import type {
   EngineView,
   LogLine,
   MetricsSnapshot,
+  OmpModelCatalog,
   PageId,
   Persona,
   ProviderDefaults,
@@ -188,6 +189,10 @@ interface AppStore {
   speechPlayback: { path: string; playing: boolean } | null;
   /// 待应答的 omp 权限请求，按到达顺序排队；一次只展示第一条。
   acpPermissions: AcpPermissionRequest[];
+  /// omp 自身配置暴露的模型目录；进入 code 模式时按需读取一次。
+  ompModels: OmpModelCatalog | null;
+  ompModelsLoading: boolean;
+  ompModelsError: string | null;
   fullscreenMode: FullscreenMode;
   activeWorkspaceId: string | null;
   composerDraft: string;
@@ -205,6 +210,9 @@ interface AppStore {
   selectEngine: (engine: string, model?: string | null) => void;
   selectModel: (model: string) => void;
   switchModel: (engineId: string, model: string) => Promise<void>;
+  loadOmpModels: () => Promise<void>;
+  /// 切换 omp 会话模型：有常驻 omp 进程时后端立即应用并记住到线程。
+  switchOmpModel: (threadId: string, model: string) => Promise<void>;
   setFullscreenMode: (mode: FullscreenMode) => void;
   updateSettings: (patch: Partial<Settings>) => Promise<boolean>;
   send: (
@@ -769,6 +777,9 @@ export const useApp = create<AppStore>((set, get) => ({
   chatPhase: null,
   speechPlayback: null,
   acpPermissions: [],
+  ompModels: null,
+  ompModelsLoading: false,
+  ompModelsError: null,
   fullscreenMode: "none",
   activeWorkspaceId: null,
   composerDraft: "",
@@ -1477,6 +1488,45 @@ export const useApp = create<AppStore>((set, get) => ({
         set({ switchingModel: null });
         get().toast("error", errorMessage(error));
       }
+    }
+  },
+
+  loadOmpModels: async () => {
+    if (get().ompModels || get().ompModelsLoading) return;
+    set({ ompModelsLoading: true, ompModelsError: null });
+    try {
+      const catalog = await api.ompModels();
+      set({ ompModels: catalog, ompModelsLoading: false });
+    } catch (error) {
+      set({ ompModelsLoading: false, ompModelsError: errorMessage(error) });
+    }
+  },
+
+  switchOmpModel: async (threadId, model) => {
+    try {
+      const applied = await api.acpSetModel(threadId, model);
+      const { snapshot } = get();
+      if (snapshot) {
+        set({
+          snapshot: {
+            ...snapshot,
+            chat: {
+              ...snapshot.chat,
+              threads: snapshot.chat.threads.map((thread) =>
+                thread.id === threadId
+                  ? { ...thread, ompModel: applied }
+                  : thread,
+              ),
+            },
+          },
+        });
+      }
+      get().toast(
+        "success",
+        i18n.t("app.modelReady", { model: shortModel(applied) }),
+      );
+    } catch (error) {
+      get().toast("error", errorMessage(error));
     }
   },
 

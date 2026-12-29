@@ -599,7 +599,22 @@ export interface ChatThread {
   agent?: "mina" | "omp";
   /// omp 权限模式："ask" 逐条弹框确认工具权限请求（默认）；"full" 自动放行全部请求。
   permissionMode?: "ask" | "full";
+  /// 该 omp 会话选定的模型（ACP config option `model`）；缺省沿用 omp 配置默认值。
+  ompModel?: string | null;
   messages: ChatMessage[];
+}
+
+/// omp ACP 会话暴露的一个模型选项。
+export interface OmpModelOption {
+  value: string;
+  name: string;
+  description: string | null;
+}
+
+/// omp 的模型目录：current 是 omp 自身配置选中的默认模型。
+export interface OmpModelCatalog {
+  current: string | null;
+  options: OmpModelOption[];
 }
 
 /// omp 权限请求里的一个可选操作（allow_once / allow_always / reject_once / reject_always）。

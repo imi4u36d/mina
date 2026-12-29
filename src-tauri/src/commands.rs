@@ -1431,6 +1431,7 @@ pub async fn acp_send(
         workspace_id: thread.workspace_id,
         persona_id: thread.persona_id,
         title: if title.is_empty() { None } else { Some(title) },
+        model: thread.omp_model,
         text,
         images,
         files,
@@ -1466,6 +1467,36 @@ pub fn acp_respond_permission(
     state
         .acp
         .respond_permission(&thread_id, request_id, option_id)
+}
+
+#[tauri::command]
+pub async fn acp_models(state: Shared<'_>) -> Result<crate::acp::AcpModelCatalog, String> {
+    let state = state.inner().clone();
+    state.acp.models(&state.paths.home).await
+}
+
+/// 切换一个 omp 会话（线程）的模型：有常驻 omp 进程时立即
+/// `session/set_config_option`，否则校验后随该线程首个回合生效。
+#[tauri::command]
+pub async fn acp_set_model(
+    state: Shared<'_>,
+    thread_id: String,
+    model: String,
+) -> Result<String, String> {
+    let state = state.inner().clone();
+    if !state.chat.has_thread(&thread_id) {
+        return Err("会话不存在".into());
+    }
+    let applied = state
+        .acp
+        .set_model(&thread_id, &model, &state.paths.home)
+        .await?;
+    if !state.chat.set_omp_model(&thread_id, Some(&applied)) {
+        return Err("会话不存在".into());
+    }
+    let snapshot = state.chat.snapshot();
+    state.emit("chat://threads", &snapshot);
+    Ok(applied)
 }
 
 #[tauri::command]

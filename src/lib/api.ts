@@ -20,6 +20,7 @@ import type {
   ModelSettingField,
   OmlxModelSettings,
   OmlxSettingsResult,
+  OmpModelCatalog,
   OmpOutput,
   OmpStatus,
   HubPage,
@@ -326,6 +327,9 @@ export const api = {
       requestId,
       optionId,
     }),
+  ompModels: () => call<OmpModelCatalog>("acp_models"),
+  acpSetModel: (threadId: string, model: string) =>
+    call<string>("acp_set_model", { threadId, model }),
 
   logs: (limit?: number) => call<LogLine[]>("logs", { limit: limit ?? 400 }),
   clearLogs: (source?: string | null) =>
