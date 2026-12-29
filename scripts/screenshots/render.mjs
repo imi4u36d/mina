@@ -13,7 +13,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildFixtures } from "./fixtures.mjs";
+import { buildFixtures, message } from "./fixtures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DIST = path.join(ROOT, "dist");
@@ -164,10 +164,87 @@ const SHOTS = [
       if (!((await picker.textContent()) ?? "").includes("DeepSeek V4.1 Flash")) {
         throw new Error("omp 模型无法切回默认模型");
       }
-      // code 模式输入框下方状态行：工作区名 + git 分支（mock 固定 main）。
+      // code 模式输入框下方状态行：工作区名 + git 分支（mock 首屏为 main）。
       if ((await page.locator("span.font-mono", { hasText: "main" }).count()) === 0) {
         throw new Error("工作区分支状态行未渲染");
       }
+      // 模拟一轮生成结束（chat://start → chat://done）：branchEpoch 必须
+      // 触发重取，状态行显示 mock 重取返回的新分支——删掉重取逻辑就会
+      // 停在 main。
+      const probeNow = Date.now() / 1000;
+      const probeUser = message({
+        id: "probe-user",
+        role: "user",
+        content: "分支探针",
+        createdAt: probeNow,
+      });
+      const probeAssistant = message({
+        id: "probe-assistant",
+        role: "assistant",
+        content: "探针回复",
+        model: "omp",
+        createdAt: probeNow,
+      });
+      const fireRound = async (turnId) => {
+        const firedStart = await page.evaluate(
+          ([user, assistant, id]) =>
+            window.__MINA_MOCK__.fire("chat://start", {
+              threadId: "thread-omp",
+              turnId: id,
+              user,
+              assistant,
+              engine: "omp",
+              model: "omp",
+            }),
+          [probeUser, probeAssistant, turnId],
+        );
+        if (!firedStart) throw new Error("chat://start 没有监听者，事件未送达");
+        await page.waitForTimeout(150);
+        const firedDone = await page.evaluate(
+          ([assistant, id]) =>
+            window.__MINA_MOCK__.fire("chat://done", {
+              threadId: "thread-omp",
+              turnId: id,
+              message: assistant,
+              interrupted: false,
+              duration: 0.15,
+            }),
+          [probeAssistant, turnId],
+        );
+        if (!firedDone) throw new Error("chat://done 没有监听者，事件未送达");
+        await page.waitForTimeout(250);
+      };
+      await fireRound("turn-branch-probe-1");
+      if (
+        (await page.locator("span.font-mono", { hasText: "feature/branch-refetch" })
+          .count()) === 0
+      ) {
+        throw new Error("轮末未重取分支");
+      }
+      // mock 下一次重取回 null：分支片必须隐藏，工作区名仍在——「为 null
+      // 时隐藏」的守卫被改坏时分支片会残留。
+      await fireRound("turn-branch-probe-2");
+      if ((await page.locator('span[title="~/zhuo/mina"]').count()) === 0) {
+        throw new Error("分支为空时工作区名未渲染");
+      }
+      const statusLine = page.locator('span[title="~/zhuo/mina"]').locator("..");
+      if ((await statusLine.locator("span.font-mono").count()) !== 0) {
+        throw new Error("分支为 null 时分支片未隐藏");
+      }
+      // 第三次重取再回非空：分支片必须重新出现——截图终态保留分支片，
+      // 与真机状态行一致。
+      await fireRound("turn-branch-probe-3");
+      if (
+        (await statusLine.locator("span.font-mono", { hasText: "main" }).count()) === 0
+      ) {
+        throw new Error("分支片未随非空分支恢复显示");
+      }
+      // 用 chat://threads 恢复原始会话，探针消息不进截图。
+      const restored = await page.evaluate(() =>
+        window.__MINA_MOCK__.fire("chat://threads", window.__MINA_FIXTURES__.snapshot.chat),
+      );
+      if (!restored) throw new Error("chat://threads 没有监听者，事件未送达");
+      await page.waitForTimeout(150);
     },
   },
   {

@@ -94,7 +94,7 @@ const STOPPED_RUNTIME = {
   throughput: null,
 };
 
-function message(fields) {
+export function message(fields) {
   return {
     id: fields.id,
     role: fields.role,

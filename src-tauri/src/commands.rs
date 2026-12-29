@@ -1604,10 +1604,26 @@ pub fn pin_workspace(state: Shared<'_>, id: String, pinned: bool) -> Vec<Workspa
 
 /// 工作目录当前的 git 分支，用于 code 模式输入框下方的状态行。
 /// 目录不是 git 仓库、处于 detached HEAD 或 git 不可用时返回 None。
+/// git rev-parse 是子进程，要几十到几百毫秒，且本命令在切工作区和每轮
+/// 结束时都会触发：spawn_blocking 离开主线程（与 save_pasted_image 同因），
+/// 同步命令会卡住页面切换和输入。
 #[tauri::command]
-pub fn workspace_branch(path: String) -> Option<String> {
+pub async fn workspace_branch(path: String) -> Option<String> {
+    let path = std::path::PathBuf::from(path);
+    tauri::async_runtime::spawn_blocking(move || branch_for_path(&path))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// workspace_branch 的纯逻辑一半，单测才能不经过 Tauri 运行时覆盖每条
+/// 声明分支：非仓库/目录不存在 → rev-parse 退出 128；detached HEAD →
+/// 打印 "HEAD"；空仓库（unborn HEAD）→ 退出 128；都落到 None，不显示 HEAD。
+fn branch_for_path(path: &std::path::Path) -> Option<String> {
     let output = std::process::Command::new("git")
-        .args(["-C", &path, "rev-parse", "--abbrev-ref", "HEAD"])
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -2846,5 +2862,83 @@ mod tests {
             dir.join("missing.png").canonicalize()
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn git_sandbox() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("mina-branch-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn run_git(dir: &std::path::Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git 应在测试环境可用");
+        assert!(
+            output.status.success(),
+            "git {} 失败：{}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// 提交需要提交者身份：不依赖开发机的全局 gitconfig，也不让全局的
+    /// gpgsign 配置把测试拖进交互签名。
+    fn commit_empty(dir: &std::path::Path) {
+        run_git(
+            dir,
+            &[
+                "-c",
+                "user.name=mina-test",
+                "-c",
+                "user.email=mina-test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+    }
+
+    #[test]
+    fn branch_for_path_returns_none_for_missing_dirs_and_non_repos() {
+        let missing =
+            std::env::temp_dir().join(format!("mina-branch-missing-{}", uuid::Uuid::new_v4()));
+        assert_eq!(branch_for_path(&missing), None);
+        let plain = git_sandbox();
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(branch_for_path(&plain), None);
+        let _ = std::fs::remove_dir_all(plain);
+    }
+
+    #[test]
+    fn branch_for_path_hides_unborn_and_detached_heads() {
+        let dir = git_sandbox();
+        std::fs::create_dir_all(&dir).unwrap();
+        // 空仓库（unborn HEAD）：rev-parse 退出 128。
+        run_git(&dir, &["init", "-b", "main"]);
+        assert_eq!(branch_for_path(&dir), None);
+        commit_empty(&dir);
+        assert_eq!(branch_for_path(&dir), Some("main".to_string()));
+        // detached HEAD：rev-parse 打印 "HEAD"，不能当分支名显示。
+        run_git(&dir, &["checkout", "--detach", "HEAD"]);
+        assert_eq!(branch_for_path(&dir), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn branch_for_path_returns_the_current_branch_name() {
+        let dir = git_sandbox();
+        std::fs::create_dir_all(&dir).unwrap();
+        run_git(&dir, &["init", "-b", "main"]);
+        commit_empty(&dir);
+        run_git(&dir, &["checkout", "-b", "feature/status-line"]);
+        assert_eq!(
+            branch_for_path(&dir),
+            Some("feature/status-line".to_string())
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

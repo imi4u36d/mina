@@ -847,19 +847,20 @@ export function ChatPage() {
   const workspacePath = activeWorkspace?.path ?? null;
 
   // code 模式输入框下方的工作区/分支状态行：工作区变化或一轮结束时重取，
-  // 以反映 omp 在会话中切换或新建的分支。
+  // 以反映 omp 在会话中切换或新建的分支。状态行只在 code 模式渲染，mina
+  // 会话不白 spawn git；旧值先清空，切工作区时不在新请求返回前短暂显示
+  // 上一个工作区的分支名。
   const [workspaceBranch, setWorkspaceBranch] = useState<string | null>(null);
   const [branchEpoch, setBranchEpoch] = useState(0);
   const streamingRef = useRef(streaming);
   useEffect(() => {
-    if (streamingRef.current && !streaming) setBranchEpoch((epoch) => epoch + 1);
+    const wasStreaming = streamingRef.current;
     streamingRef.current = streaming;
-  }, [streaming]);
+    if (isOmp && wasStreaming && !streaming) setBranchEpoch((epoch) => epoch + 1);
+  }, [isOmp, streaming]);
   useEffect(() => {
-    if (!workspacePath) {
-      setWorkspaceBranch(null);
-      return;
-    }
+    setWorkspaceBranch(null);
+    if (!isOmp || !workspacePath) return;
     let cancelled = false;
     api
       .workspaceBranch(workspacePath)
@@ -872,7 +873,7 @@ export function ChatPage() {
     return () => {
       cancelled = true;
     };
-  }, [workspacePath, branchEpoch]);
+  }, [isOmp, workspacePath, branchEpoch]);
 
   if (!settings) return null;
 
