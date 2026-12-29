@@ -679,6 +679,25 @@ export function buildFixtures({ theme = "light", page = "chat", version = "dev",
       agent: "omp",
       messages: ompMessages,
     });
+    // 第二条 omp 会话：后台权限请求场景用它当「非活跃会话」的信号载体。
+    threads.push({
+      id: "thread-omp-2",
+      title: "跑一遍测试脚本",
+      updatedAt: now - 10,
+      pinnedAt: null,
+      workspaceId: "~/zhuo/mina",
+      personaId: null,
+      voiceReplies: false,
+      agent: "omp",
+      messages: [
+        message({
+          id: "o3",
+          role: "user",
+          content: "跑一遍测试脚本",
+          createdAt: now - 10,
+        }),
+      ],
+    });
   }
 
   const snapshot = {

@@ -62,3 +62,15 @@ export function pickAutoAllowOption(
   const once = allow.find((option) => option.kind === "allow_once");
   return (once ?? allow[0])?.optionId ?? null;
 }
+
+/// 按线程聚合待应答请求数：侧边栏会话点、筛选胶囊与收起态锚点共用。
+/// 队列里没有的线程不出现在结果中。
+export function countPermissionsByThread(
+  queue: readonly AcpPermissionRequest[],
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const item of queue) {
+    counts[item.threadId] = (counts[item.threadId] ?? 0) + 1;
+  }
+  return counts;
+}

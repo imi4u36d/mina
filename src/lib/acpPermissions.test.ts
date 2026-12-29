@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 
 import {
   clearThreadPermissions,
+  countPermissionsByThread,
   enqueuePermission,
   findPermission,
   permissionKey,
@@ -89,4 +90,17 @@ test("pickAutoAllowOption 没有 allow 选项时返回 null", () => {
     null,
   );
   assert.equal(pickAutoAllowOption([]), null);
+});
+
+test("countPermissionsByThread 按线程聚合请求数", () => {
+  const queue = [
+    request("thread-a", 1),
+    request("thread-b", 2),
+    request("thread-a", 3),
+  ];
+  assert.deepEqual(countPermissionsByThread(queue), {
+    "thread-a": 2,
+    "thread-b": 1,
+  });
+  assert.deepEqual(countPermissionsByThread([]), {});
 });

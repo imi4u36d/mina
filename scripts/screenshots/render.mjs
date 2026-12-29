@@ -398,6 +398,70 @@ const SHOTS = [
     },
   },
   {
+    name: "omp-permission-background",
+    page: "chat",
+    theme: "light",
+    fixtures: { ompChat: true },
+    // 后台会话的权限请求不跨会话弹窗：侧边栏会话行出现「待确认」，点进
+    // 该会话后弹窗才在它自己里面弹出。
+    assert: async (page) => {
+      const fired = await page.evaluate(() =>
+        window.__MINA_MOCK__.fire("acp://permission", {
+          threadId: "thread-omp-2",
+          requestId: 9,
+          title: "运行 shell 命令：npm test",
+          options: [
+            { optionId: "allow_once", name: "允许一次" },
+            { optionId: "reject_once", name: "拒绝" },
+          ],
+        }),
+      );
+      if (!fired) throw new Error("fire acp://permission 失败");
+      await page.waitForTimeout(300);
+      if ((await page.getByText("omp 请求权限").count()) !== 0) {
+        throw new Error("后台会话的权限请求不应弹窗");
+      }
+      await page.getByText("待确认").first().waitFor({ timeout: 3000 });
+      await page.getByText("跑一遍测试脚本").first().click();
+      await page.getByText("omp 请求权限").waitFor({ timeout: 3000 });
+    },
+  },
+  {
+    name: "omp-permission-collapsed",
+    page: "chat",
+    theme: "light",
+    fixtures: { ompChat: true },
+    // 收起态：后台权限请求不自动弹窗、不自动展开；悬浮锚点出现，点锚点
+    // 展开侧边栏后「待确认」信号可见，展开本身也不弹窗。
+    assert: async (page) => {
+      await page.getByRole("button", { name: "收起侧边栏" }).click();
+      const fired = await page.evaluate(() =>
+        window.__MINA_MOCK__.fire("acp://permission", {
+          threadId: "thread-omp-2",
+          requestId: 11,
+          title: "运行 shell 命令：npm test",
+          options: [{ optionId: "allow_once", name: "允许一次" }],
+        }),
+      );
+      if (!fired) throw new Error("fire acp://permission 失败");
+      await page.waitForTimeout(300);
+      if ((await page.getByText("omp 请求权限").count()) !== 0) {
+        throw new Error("收起态的后台权限请求不应弹窗");
+      }
+      // 顶栏折叠键 + 收起态悬浮锚点展开键：两个「展开侧边栏」按钮。
+      const expandButtons = page.getByRole("button", { name: "展开侧边栏" });
+      const expandCount = await expandButtons.count();
+      if (expandCount !== 2) {
+        throw new Error(`收起态应出现悬浮锚点：展开按钮 ${expandCount} 个`);
+      }
+      await expandButtons.last().click();
+      await page.getByText("待确认").first().waitFor({ timeout: 3000 });
+      if ((await page.getByText("omp 请求权限").count()) !== 0) {
+        throw new Error("展开侧边栏不应弹窗");
+      }
+    },
+  },
+  {
     name: "omp-permission-modes",
     page: "chat",
     theme: "light",

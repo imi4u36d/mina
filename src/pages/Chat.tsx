@@ -176,6 +176,7 @@ export function ChatPage() {
   const sendAcp = useApp((state) => state.sendAcp);
   const respondPermission = useApp((state) => state.respondPermission);
   const acpPermissions = useApp((state) => state.acpPermissions);
+  const page = useApp((state) => state.page);
   const ompModels = useApp((state) => state.ompModels);
   const ompModelsLoading = useApp((state) => state.ompModelsLoading);
   const ompModelsError = useApp((state) => state.ompModelsError);
@@ -200,6 +201,11 @@ export function ChatPage() {
   const activeThreadId = chat?.activeThreadId ?? null;
   const activeThread =
     chat?.threads.find((thread) => thread.id === activeThreadId) ?? null;
+  // 权限弹窗只为当前会话弹出：路由认 activeThreadId，不认全局队头——别的
+  // 会话占着队头时本会话的请求不被阻塞，后台会话的请求落到侧边栏信号。
+  const activePermission = activeThreadId
+    ? (acpPermissions.find((item) => item.threadId === activeThreadId) ?? null)
+    : null;
   const mode = useApp((state) => state.chatMode);
   const setMode = useApp((state) => state.setChatMode);
   useEffect(() => {
@@ -1254,14 +1260,14 @@ export function ChatPage() {
           }}
         />
 
-        {acpPermissions.length ? (
+        {page === "chat" && activePermission ? (
           <AcpPermissionModal
-            key={`${acpPermissions[0].threadId}:${acpPermissions[0].requestId}`}
-            request={acpPermissions[0]}
+            key={`${activePermission.threadId}:${activePermission.requestId}`}
+            request={activePermission}
             onRespond={(optionId) =>
               void respondPermission(
-                acpPermissions[0].threadId,
-                acpPermissions[0].requestId,
+                activePermission.threadId,
+                activePermission.requestId,
                 optionId,
               )
             }

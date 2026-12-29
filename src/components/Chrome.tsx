@@ -33,6 +33,7 @@ export function Topbar() {
       .sort()
       .join("\0"),
   );
+  const acpPermissions = useApp((state) => state.acpPermissions);
   const activeThreadId = useApp(
     (state) => state.snapshot?.chat.activeThreadId ?? null,
   );
@@ -42,9 +43,14 @@ export function Topbar() {
     return chat?.threads.find((thread) => thread.id === id)?.title?.trim() ?? "";
   });
   const streamingIds = streamingKey ? streamingKey.split("\0") : [];
+  // 后台会话等待权限确认优先于 running 决定徽章颜色；当前会话自己的请求有
+  // 弹窗，不占徽章。
+  const pendingElsewhere = acpPermissions.some(
+    (item) => item.threadId !== activeThreadId,
+  );
   const showSidebarBadge = sidebarOpen
-    ? streamingIds.some((id) => id !== activeThreadId)
-    : streamingIds.length > 0;
+    ? pendingElsewhere || streamingIds.some((id) => id !== activeThreadId)
+    : pendingElsewhere || streamingIds.length > 0;
   const fullscreenMode = useApp((state) => state.fullscreenMode);
   const fullscreen = fullscreenMode !== "none";
   const lastFocusedAtRef = useRef<number>(
@@ -132,9 +138,17 @@ export function Topbar() {
             {showSidebarBadge ? (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute right-[2px] top-[2px] z-10 flex h-[8px] w-[8px] rounded-full bg-accent-fill ring-[1.5px] ring-surface"
+                className={cx(
+                  "pointer-events-none absolute right-[2px] top-[2px] z-10 flex h-[8px] w-[8px] rounded-full ring-[1.5px] ring-surface",
+                  pendingElsewhere ? "bg-warn" : "bg-accent-fill",
+                )}
               >
-                <span className="animate-pulse-ring absolute inset-0 rounded-full bg-accent-fill/65" />
+                <span
+                  className={cx(
+                    "animate-pulse-ring absolute inset-0 rounded-full",
+                    pendingElsewhere ? "bg-warn/65" : "bg-accent-fill/65",
+                  )}
+                />
               </span>
             ) : null}
           </span>
