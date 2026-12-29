@@ -204,8 +204,25 @@ export function ChatSidebar({
     () => countPermissionsByThread(acpPermissions),
     [acpPermissions],
   );
-  const pendingRequestCount = acpPermissions.length;
-  const streamingCount = streamingThreadIds.size;
+  // 胶囊与悬浮锚点按可见线程（当前 agent 模式过滤后的 threads）计数：全局
+  // 口径会在另一模式下点亮筛成空列表的「待确认 N」胶囊。顶栏徽章保持全局
+  // 口径（Chrome.tsx），提示当前模式列表之外的等待。
+  const pendingVisibleCount = useMemo(
+    () =>
+      threads.reduce(
+        (sum, thread) => sum + (pendingCounts[thread.id] ?? 0),
+        0,
+      ),
+    [threads, pendingCounts],
+  );
+  const streamingVisibleCount = useMemo(
+    () =>
+      threads.reduce(
+        (sum, thread) => sum + (streamingThreadIds.has(thread.id) ? 1 : 0),
+        0,
+      ),
+    [threads, streamingThreadIds],
+  );
   const statusOf = (thread: ChatThread) =>
     (pendingCounts[thread.id] ?? 0) > 0
       ? ("needsApproval" as const)
@@ -404,11 +421,11 @@ export function ChatSidebar({
 
   const filterCounts = useMemo(
     () => ({
-      needsApproval: pendingRequestCount,
-      running: streamingCount,
+      needsApproval: pendingVisibleCount,
+      running: streamingVisibleCount,
       pinned: threads.filter((thread) => thread.pinnedAt).length,
     }),
-    [pendingRequestCount, streamingCount, threads],
+    [pendingVisibleCount, streamingVisibleCount, threads],
   );
   const formatStatusSummary = useCallback(
     (summary: ChatSidebarStatusSummary) => {
@@ -633,8 +650,8 @@ export function ChatSidebar({
               void useApp.getState().startNewChat(undefined, agent)
             }
             statusSummary={{
-              needsApproval: pendingRequestCount,
-              running: streamingCount,
+              needsApproval: pendingVisibleCount,
+              running: streamingVisibleCount,
             }}
             statusTextFormatter={formatStatusSummary}
             openLabel={t("chat.expandSidebar")}

@@ -421,8 +421,18 @@ const SHOTS = [
       if ((await page.getByText("omp 请求权限").count()) !== 0) {
         throw new Error("后台会话的权限请求不应弹窗");
       }
-      await page.getByText("待确认").first().waitFor({ timeout: 3000 });
-      await page.getByText("跑一遍测试脚本").first().click();
+      // 断言限定到会话行 DOM：胶囊文案同为「待确认」，全局 getByText 会先
+      // 命中胶囊，证明不了会话行本身进入 needsApproval 样式。行内琥珀脉冲点
+      // 在行按钮里，「待确认」微标签在按钮外的右槽，经父节点取。
+      const pendingRow = page
+        .locator("[data-chat-session-item]")
+        .filter({ hasText: "跑一遍测试脚本" });
+      await pendingRow.locator(".bg-warn").waitFor({ timeout: 3000 });
+      await pendingRow
+        .locator("xpath=..")
+        .getByText("待确认")
+        .waitFor({ timeout: 3000 });
+      await pendingRow.click();
       await page.getByText("omp 请求权限").waitFor({ timeout: 3000 });
     },
   },
@@ -455,7 +465,14 @@ const SHOTS = [
         throw new Error(`收起态应出现悬浮锚点：展开按钮 ${expandCount} 个`);
       }
       await expandButtons.last().click();
-      await page.getByText("待确认").first().waitFor({ timeout: 3000 });
+      const pendingRow = page
+        .locator("[data-chat-session-item]")
+        .filter({ hasText: "跑一遍测试脚本" });
+      await pendingRow.locator(".bg-warn").waitFor({ timeout: 3000 });
+      await pendingRow
+        .locator("xpath=..")
+        .getByText("待确认")
+        .waitFor({ timeout: 3000 });
       if ((await page.getByText("omp 请求权限").count()) !== 0) {
         throw new Error("展开侧边栏不应弹窗");
       }

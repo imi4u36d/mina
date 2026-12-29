@@ -70,6 +70,7 @@ import {
   resolvePersonaIcon,
 } from "../components/PersonaEditorModal";
 import i18n from "../i18n";
+import { firstPermissionForThread } from "../lib/acpPermissions";
 import { api, errorMessage } from "../lib/api";
 import { resolvePersonaId } from "../lib/defaults";
 import { takeAttachmentQuota } from "../lib/drop";
@@ -204,7 +205,7 @@ export function ChatPage() {
   // 权限弹窗只为当前会话弹出：路由认 activeThreadId，不认全局队头——别的
   // 会话占着队头时本会话的请求不被阻塞，后台会话的请求落到侧边栏信号。
   const activePermission = activeThreadId
-    ? (acpPermissions.find((item) => item.threadId === activeThreadId) ?? null)
+    ? (firstPermissionForThread(acpPermissions, activeThreadId) ?? null)
     : null;
   const mode = useApp((state) => state.chatMode);
   const setMode = useApp((state) => state.setChatMode);

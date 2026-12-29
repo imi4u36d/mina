@@ -11,6 +11,7 @@ import {
   clearThreadPermissions,
   countPermissionsByThread,
   enqueuePermission,
+  firstPermissionForThread,
   findPermission,
   permissionKey,
   pickAutoAllowOption,
@@ -90,6 +91,15 @@ test("pickAutoAllowOption 没有 allow 选项时返回 null", () => {
     null,
   );
   assert.equal(pickAutoAllowOption([]), null);
+});
+
+test("firstPermissionForThread 取线程内第一条而非全局队头", () => {
+  const a1 = request("thread-a", 1);
+  const b1 = request("thread-b", 2);
+  const a2 = request("thread-a", 3);
+  assert.equal(firstPermissionForThread([b1, a1, a2], "thread-a"), a1);
+  assert.equal(firstPermissionForThread([b1], "thread-a"), undefined);
+  assert.equal(firstPermissionForThread([a1], null), undefined);
 });
 
 test("countPermissionsByThread 按线程聚合请求数", () => {
