@@ -32,7 +32,7 @@ pub const DEFAULT_PERSONA_ID: &str = "mina-official";
 pub const MAX_REFERENCE_IMAGES: usize = 4;
 
 pub const VALID_ICONS: &[&str] = &[
-    "persona", "chat", "heart", "bolt", "terminal", "book", "spark",
+    "sparkles", "chat", "heart", "bolt", "terminal", "book", "spark",
 ];
 
 const PERSONA_DISK_VERSION: u32 = 4;
@@ -271,7 +271,7 @@ impl Default for Persona {
             id: uuid::Uuid::new_v4().to_string(),
             name: String::new(),
             tagline: String::new(),
-            icon: "persona".into(),
+            icon: "sparkles".into(),
             system_prompt: String::new(),
             temperature: None,
             top_p: None,
@@ -418,10 +418,11 @@ fn reject_oversized(field: &str, text: &str, max: usize) -> Result<(), String> {
 
 fn normalize_icon(icon: &str) -> String {
     let trimmed = icon.trim();
-    if VALID_ICONS.contains(&trimmed) {
-        trimmed.to_string()
+    // 旧版 "persona" 与 midou-ui 的 "sparkles" 是同一个身份图标。
+    if trimmed == "persona" || !VALID_ICONS.contains(&trimmed) {
+        "sparkles".into()
     } else {
-        "persona".into()
+        trimmed.to_string()
     }
 }
 
@@ -1217,7 +1218,7 @@ pub fn tool_definitions() -> Vec<Value> {
                         },
                         "icon": {
                             "type": "string",
-                            "enum": ["chat", "heart", "bolt", "terminal", "book", "spark", "persona"],
+                            "enum": ["sparkles", "chat", "heart", "bolt", "terminal", "book", "spark"],
                             "description": "图标名称，默认 chat"
                         },
                         "systemPrompt": {
@@ -1270,7 +1271,7 @@ pub fn tool_definitions() -> Vec<Value> {
                         "tagline": {"type": "string", "description": "新简介（一句话，最多 80 字；persona.list 显示的「简介」就是它，留空显示「无」）"},
                         "icon": {
                             "type": "string",
-                            "enum": ["chat", "heart", "bolt", "terminal", "book", "spark", "persona"]
+                            "enum": ["sparkles", "chat", "heart", "bolt", "terminal", "book", "spark"]
                         },
                         "systemPrompt": {"type": "string", "description": "更新后的完整提示词"},
                         "thinkingMode": {
@@ -2243,7 +2244,12 @@ mod tests {
             })
             .unwrap();
         assert!(!created.builtin);
-        assert_eq!(created.icon, "persona");
+        assert_eq!(created.icon, "sparkles");
+        let legacy = normalize_persona(Persona {
+            icon: "persona".into(),
+            ..Default::default()
+        });
+        assert_eq!(legacy.icon, "sparkles");
 
         let updated = store
             .update(

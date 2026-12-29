@@ -45,7 +45,6 @@ import {
   useClickOutside,
   useOverlayEscape,
   usePresence,
-  type IconName,
 } from "midou-ui";
 
 import { AssistantTrace } from "../components/AssistantTrace";
@@ -92,12 +91,6 @@ import { useApp } from "../store";
 
 /// 输入框一次最多几个附件（图片与文本/代码文件合计）。
 const MAX_ATTACHMENTS = 4;
-
-/// resolvePersonaIcon 历史上可能返回旧图标名 "persona"；midou-ui 对应图标是 "sparkles"。
-function personaIcon(icon: string | null | undefined): IconName {
-  const resolved: string = resolvePersonaIcon(icon);
-  return resolved === "persona" ? "sparkles" : (resolved as IconName);
-}
 
 /// 有些截图工具会在剪贴板里顺带留一段图片名；只有这种文字才让位给位图，
 /// 普通整句正文仍然走正常粘贴。
@@ -879,7 +872,7 @@ export function ChatPage() {
                         placeholderClassName="h-3.5 w-3.5 rounded-full"
                       />
                     ) : (
-                      <Icon name={personaIcon(activePersona.icon)} size={11} />
+                      <Icon name={resolvePersonaIcon(activePersona.icon)} size={11} />
                     )}
                     {activePersona.name}
                   </span>
@@ -1465,7 +1458,7 @@ const AssistantMessage = memo(function AssistantMessage({
               placeholderClassName="h-3.5 w-3.5 rounded-full"
             />
           ) : (
-            <Icon name={personaIcon(personaBadge.icon)} size={11} />
+            <Icon name={resolvePersonaIcon(personaBadge.icon)} size={11} />
           )}
           <span>{personaBadge.name}</span>
         </div>
@@ -2380,7 +2373,7 @@ function ChatComposer({
                         <Icon
                           name={
                             activePersona
-                              ? personaIcon(activePersona.icon)
+                              ? resolvePersonaIcon(activePersona.icon)
                               : "sparkles"
                           }
                           size={14.5}
@@ -2453,7 +2446,7 @@ function ChatComposer({
                                     placeholderClassName="h-full w-full"
                                   />
                                 ) : (
-                                  <Icon name={personaIcon(item.icon)} size={13.5} />
+                                  <Icon name={resolvePersonaIcon(item.icon)} size={13.5} />
                                 )}
                               </span>
                               <span className="min-w-0 flex-1">
@@ -2742,7 +2735,7 @@ function ParamsModal({
           >
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-[12px] font-medium text-accent">
-                <Icon name={personaIcon(activePersona.icon)} size={13} />
+                <Icon name={resolvePersonaIcon(activePersona.icon)} size={13} />
                 <span className="truncate">
                   {t("chat.currentPersona", { name: activePersona.name })}
                 </span>
@@ -2803,7 +2796,7 @@ function ParamsModal({
                             placeholderClassName="h-full w-full"
                           />
                         ) : (
-                          <Icon name={personaIcon(item.icon)} size={13.5} />
+                          <Icon name={resolvePersonaIcon(item.icon)} size={13.5} />
                         )}
                       </span>
                       <span className="min-w-0 flex-1">

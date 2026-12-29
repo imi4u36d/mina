@@ -65,6 +65,19 @@ pub struct Settings {
     pub speech_style: String,
 }
 
+/// midou-ui 的七套主题色；旧版预设与自定义 seed 迁移到对应主题，未知值回落品牌默认。
+fn normalize_accent_preset(raw: &str) -> &'static str {
+    match raw.trim() {
+        "ember" | "peach" => "ember",
+        "cobalt" | "indigo" => "cobalt",
+        "emerald" | "teal" => "emerald",
+        "rose" => "rose",
+        "cyan" => "cyan",
+        "graphite" => "graphite",
+        _ => "violet",
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -147,12 +160,7 @@ impl Settings {
         if !matches!(self.appearance.as_str(), "system" | "light" | "dark") {
             self.appearance = "system".into();
         }
-        if !matches!(
-            self.accent_preset.as_str(),
-            "peach" | "rose" | "teal" | "indigo" | "violet" | "custom"
-        ) {
-            self.accent_preset = "violet".into();
-        }
+        self.accent_preset = normalize_accent_preset(&self.accent_preset).into();
         if !matches!(self.tray_icon.as_str(), "dock" | "dock+menubar") {
             self.tray_icon = "dock+menubar".into();
         }
@@ -371,6 +379,34 @@ mod tests {
         };
         assert_eq!(dock.tray_icon, "dock");
         assert_eq!(Settings::default().tray_icon, "dock+menubar");
+    }
+
+    #[test]
+    fn clamp_accepts_midou_accents_and_migrates_legacy_presets() {
+        for accent in [
+            "ember", "cobalt", "emerald", "violet", "rose", "cyan", "graphite",
+        ] {
+            let mut settings = Settings {
+                accent_preset: accent.into(),
+                ..Default::default()
+            };
+            settings.clamp();
+            assert_eq!(settings.accent_preset, accent);
+        }
+        for (legacy, expected) in [
+            ("peach", "ember"),
+            ("teal", "emerald"),
+            ("indigo", "cobalt"),
+            ("custom", "violet"),
+            ("unknown", "violet"),
+        ] {
+            let mut settings = Settings {
+                accent_preset: legacy.into(),
+                ..Default::default()
+            };
+            settings.clamp();
+            assert_eq!(settings.accent_preset, expected);
+        }
     }
 
     #[test]

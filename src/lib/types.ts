@@ -76,20 +76,11 @@ export interface SelfIdentity {
   referenceImages: string[];
 }
 
-export type PersonaIconName =
-  | "persona"
-  | "chat"
-  | "heart"
-  | "bolt"
-  | "terminal"
-  | "book"
-  | "spark";
-
 export interface Persona {
   id: string;
   name: string;
   tagline: string;
-  icon: PersonaIconName | string;
+  icon: string;
   systemPrompt: string;
   temperature: number | null;
   topP: number | null;
