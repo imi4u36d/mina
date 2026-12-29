@@ -10,6 +10,7 @@ mod acp;
 mod adult;
 mod attachments;
 mod audio;
+mod auto_approval;
 mod chat;
 mod commands;
 mod control;

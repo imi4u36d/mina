@@ -190,6 +190,24 @@ const SHOTS = [
       await page.waitForTimeout(450);
     },
   },
+  {
+    name: "omp-permission-modes",
+    page: "chat",
+    theme: "light",
+    fixtures: { ompChat: true },
+    assert: async (page) => {
+      await page.getByRole("button", { name: "权限模式" }).click();
+      await page.waitForTimeout(450);
+      const options = page.getByRole("option");
+      await options.first().waitFor({ timeout: 3000 });
+      const labels = await options.allTextContents();
+      for (const label of ["请求批准", "自主审批", "完全访问"]) {
+        if (!labels.some((text) => text.includes(label))) {
+          throw new Error(`权限模式缺少 ${label}：${JSON.stringify(labels)}`);
+        }
+      }
+    },
+  },
   { name: "chat-dark", page: "chat", theme: "dark" },
   { name: "settings-dark", page: "settings", theme: "dark" },
 ];

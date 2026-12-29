@@ -142,8 +142,8 @@ pub struct ChatThread {
     /// coding agent over ACP.
     #[serde(default = "default_agent")]
     pub agent: String,
-    /// omp 权限模式："ask" 逐条弹框确认工具权限请求；"full" 由前端自动
-    /// 放行该会话的全部权限请求（见前端 acp://permission 的处理）。
+    /// omp 权限模式："ask" 逐条人工确认；"auto" 由当前模型自动审批；
+    /// "full" 自动放行该会话的全部权限请求。
     #[serde(default = "default_permission_mode")]
     pub permission_mode: String,
     /// 用户为这个 omp 会话挑选的模型（ACP config option `model`）；
@@ -169,6 +169,22 @@ fn normalized_agent(agent: Option<&str>) -> String {
 
 fn default_permission_mode() -> String {
     "ask".into()
+}
+
+/// 对旧历史中的未知值按最保守策略回退到人工审批。
+pub(crate) fn normalize_permission_mode(mode: &str) -> &str {
+    match mode {
+        "auto" | "full" => mode,
+        _ => "ask",
+    }
+}
+
+/// omp 的原生审批模式。auto 需要扩展审查，因此与 full 一样显式开启 yolo。
+pub(crate) fn omp_approval_mode(mode: &str) -> &'static str {
+    match normalize_permission_mode(mode) {
+        "ask" => "always-ask",
+        _ => "yolo",
+    }
 }
 
 impl Default for ChatThread {
@@ -297,6 +313,8 @@ impl ChatStore {
         // not a conversation: drop them instead of listing them forever.
         threads.retain(|thread| !thread.messages.is_empty());
         for thread in &mut threads {
+            let permission_mode = normalize_permission_mode(&thread.permission_mode).to_string();
+            thread.permission_mode = permission_mode;
             if thread.id.is_empty() {
                 thread.id = uuid::Uuid::new_v4().to_string();
             }
@@ -809,7 +827,7 @@ impl ChatStore {
     /// Persist the omp permission mode of this conversation; unknown values
     /// fall back to asking for every request.
     pub fn set_permission_mode(&self, thread_id: &str, mode: &str) {
-        let normalized = if mode == "full" { "full" } else { "ask" };
+        let normalized = normalize_permission_mode(mode);
         let mut state = self.state.lock();
         if let Some(thread) = state
             .threads
@@ -2849,6 +2867,16 @@ mod tests {
         assert_eq!(usage.prompt_tokens, 500);
         assert_eq!(usage.cached_tokens, 450);
         assert_eq!(usage.completion_tokens, 7);
+    }
+
+    #[test]
+    fn permission_modes_normalize_and_map_to_omp_flags() {
+        assert_eq!(normalize_permission_mode("auto"), "auto");
+        assert_eq!(normalize_permission_mode("full"), "full");
+        assert_eq!(normalize_permission_mode("unknown"), "ask");
+        assert_eq!(omp_approval_mode("ask"), "always-ask");
+        assert_eq!(omp_approval_mode("auto"), "yolo");
+        assert_eq!(omp_approval_mode("full"), "yolo");
     }
 
     #[test]
