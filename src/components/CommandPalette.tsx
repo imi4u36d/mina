@@ -130,7 +130,9 @@ export function CommandPalette() {
         keywords: "new chat 新建 对话",
         icon: "compose",
         shortcut: "⌘N",
-        run: () => startNewChat(),
+        run: () => {
+          void startNewChat();
+        },
       },
       {
         id: "action:manage-personas",

@@ -275,7 +275,7 @@ interface AppStore {
   setLogsPaused: (paused: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   applyChat: (chat: ChatSnapshot) => void;
-  startNewChat: (workspaceId?: string | null, agent?: "mina" | "omp") => Promise<void>;
+  startNewChat: (workspaceId?: string | null, agent?: "mina" | "omp") => Promise<boolean>;
   selectPageForThread: (threadId: string) => Promise<boolean>;
   /// 对话引擎视图：Mina / code 会话完全独立，切换只换会话列表与输入框引擎。
   chatMode: "mina" | "omp";
@@ -2279,8 +2279,10 @@ export const useApp = create<AppStore>((set, get) => ({
       requestAnimationFrame(() =>
         window.dispatchEvent(new Event("mina:focus-composer")),
       );
+      return true;
     } catch (error) {
       get().toast("error", errorMessage(error));
+      return false;
     }
   },
 
@@ -2299,9 +2301,10 @@ export const useApp = create<AppStore>((set, get) => ({
   chatMode: "mina",
   setChatMode: (mode) => set({ chatMode: mode }),
 
-  // 模式切换 = 视图切换：落到目标模式列表里最近更新的一条会话；没有就回
-  // 空态并清空 conversation（草稿 effect 会按当前模式建草稿）。流式会话
-  // 不中断——它留在自己的列表里继续跑；打开失败回滚模式。
+  // 模式切换 = 视图切换：落到目标模式列表里最近更新的一条会话；没有就经后端
+  // 新建空白草稿，让后端 active thread 跟视图一起归空——只清前端会留下「视图
+  // 为空、后端仍指向上一模式会话」的分叉，下一次发送就落进用户没打开的对话。
+  // 流式会话不中断——它留在自己的列表里继续跑；打开/建草稿失败回滚模式。
   switchChatMode: async (next) => {
     const { chatMode, snapshot } = get();
     if (next === chatMode) return;
@@ -2320,7 +2323,8 @@ export const useApp = create<AppStore>((set, get) => ({
       if (!ok) set({ chatMode: prev });
       return;
     }
-    get().applyChat({ ...chat, activeThreadId: null, conversation: [] });
+    const ok = await get().startNewChat(undefined, next);
+    if (!ok) set({ chatMode: prev });
   },
 }));
 
