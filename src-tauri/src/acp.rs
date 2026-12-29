@@ -1077,7 +1077,6 @@ impl AcpManager {
         catalog: Option<&AcpModelCatalog>,
         preferred_model: Option<&str>,
         permission_mode: &str,
-        emitter: &Arc<dyn AcpEmitter>,
     ) -> Result<Option<SessionClient>, String> {
         let Some(client) = self.session_client_at(thread_id, cwd) else {
             return Ok(None);
@@ -1098,10 +1097,6 @@ impl AcpManager {
                 let switched = self
                     .switch_model_on_session(thread_id, &client, preferred, catalog)
                     .await?;
-                emitter.log(
-                    "info",
-                    &format!("已切换 omp 模型：{} → {}", client.model, switched.model),
-                );
                 return Ok(Some(switched));
             }
             return Ok(Some(client));
@@ -1113,13 +1108,6 @@ impl AcpManager {
             .switch_model_on_session(thread_id, &client, &target, catalog)
             .await
             .map_err(|error| format!("当前 omp 模型已被停用，切换失败，会话已保留：{error}"))?;
-        emitter.log(
-            "info",
-            &format!(
-                "当前 omp 模型已被停用，已切换到 {}，保留会话上下文",
-                switched.model
-            ),
-        );
         Ok(Some(switched))
     }
 
@@ -1217,7 +1205,6 @@ impl AcpManager {
                 catalog.as_ref(),
                 preferred_model,
                 permission_mode,
-                &emitter,
             )
             .await?
         {
@@ -1232,7 +1219,6 @@ impl AcpManager {
                 catalog.as_ref(),
                 preferred_model,
                 permission_mode,
-                &emitter,
             )
             .await?
         {
