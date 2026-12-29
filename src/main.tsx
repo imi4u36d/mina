@@ -1,12 +1,13 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+// midou-ui 完整设计系统：语义 token、组件样式与亮/暗/强调色主题切换。
+// 引入顺序：midou-ui/style.css 在前，index.css 在后，让应用层的
+// SearchInput 方向内边距内联、6px 细滚动条与层外 scrollbar-width: auto
+// 在级联中胜出。
+import "midou-ui/style.css";
 import App from "./App";
 import "./index.css";
-// midou-ui 完整设计系统：语义 token、组件样式与亮/暗/强调色主题切换。
-// 引入顺序：index.css（Tailwind utility + token 桥接）在前，midou-ui 在后，
-// 让库的主题变量（--default-font-family 等）在级联中胜出。
-import "midou-ui/style.css";
 import "./i18n";
 
 // Surface renderer errors in the app's own log instead of only DevTools.

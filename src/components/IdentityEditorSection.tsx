@@ -11,16 +11,15 @@ import {
   Icon,
   IconButton,
   Input,
-  Skeleton,
   Tag,
   Textarea,
   cx,
 } from "midou-ui";
 
+import { LocalImage } from "./LocalImage";
 import { api, errorMessage } from "../lib/api";
 import { isImageModel } from "../lib/capabilities";
 import { shortModel } from "../lib/format";
-import { useLocalImage } from "../lib/image";
 import type { SelfIdentity } from "../lib/types";
 import { useApp } from "../store";
 
@@ -44,8 +43,8 @@ function generateRandomSeed(): number {
   return Math.floor(100000 + Math.random() * 899999999);
 }
 
-/// 单张形象照缩略图：useLocalImage 状态机 → <img> / Skeleton / 错误占位。
-/// 独立组件是因为 hook 不能放进 .map（图片增删会改变 hook 数量）。
+/// 单张形象照缩略图：LocalImage 立即加载 + 设主图/删除操作。
+/// 独立组件以便在列表增删时保持稳定结构。
 function ReferenceImageTile({
   path,
   primary,
@@ -60,7 +59,6 @@ function ReferenceImageTile({
   onRemove: () => void;
 }) {
   const { t } = useTranslation();
-  const image = useLocalImage(path);
   return (
     <div
       className={cx(
@@ -74,21 +72,12 @@ function ReferenceImageTile({
         className="block aspect-square w-full overflow-hidden bg-well"
         title={t("profiles.viewImage")}
       >
-        {image.failed ? (
-          <span className="flex h-full w-full items-center justify-center text-ink3">
-            <Icon name="image" size={20} />
-          </span>
-        ) : image.pending || !image.src ? (
-          <Skeleton variant="rect" width="100%" height="100%" />
-        ) : (
-          <img
-            src={image.src}
-            onError={image.handleImageError}
-            alt=""
-            draggable={false}
-            className="h-full w-full object-cover object-top"
-          />
-        )}
+        <LocalImage
+          path={path}
+          eager
+          className="h-full w-full object-cover object-top"
+          placeholderClassName="h-full w-full"
+        />
       </button>
       {primary ? (
         <span className="absolute left-1.5 top-1.5 rounded-full bg-accent px-1.5 py-[1px] text-[9.5px] font-medium text-on-accent shadow-sm">

@@ -163,7 +163,6 @@ export default {
   // about
   aboutName: "MINA",
   aboutTagline: "Conversational agent for cloud and local mimi model providers",
-  aboutDesktopRebuild: "Agent client",
   supportDir: "Support directory",
   copySupportDir: "Copy support directory",
   revealInFinder: "Show in Finder",
@@ -171,8 +170,6 @@ export default {
   revealLogDir: "Show log directory",
   runtime: "Runtime",
   cpuCores: "{{count}} cores",
-  techStack: "Tech stack",
-  rebuildBranch: "Rebuild branch",
   // reset modal
   resetTitle: "Restore default settings",
   cancel: "Cancel",

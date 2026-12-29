@@ -7,13 +7,14 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test:web": "node --test src/lib/drop.test.ts src/lib/acpPermissions.test.ts",
+    "test:web": "node --test src/lib/drop.test.ts src/lib/acpPermissions.test.ts src/lib/format.test.ts",
     "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
     "i18next": "^27.2.11",
-    "midou-ui": "^0.4.4",
+    "midou-ui": "^0.5.0",
+    "motion": "^15.0.3",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-i18next": "^18.0.3",

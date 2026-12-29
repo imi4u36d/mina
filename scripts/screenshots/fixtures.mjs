@@ -118,6 +118,7 @@ function message(fields) {
     toolCalls: [],
     toolResults: [],
     toolProtocol: null,
+    userFiles: fields.userFiles ?? [],
     attachmentNames: [],
     userImagePaths: fields.userImagePaths ?? [],
     imagePaths: fields.imagePaths ?? [],

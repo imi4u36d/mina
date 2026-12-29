@@ -127,6 +127,9 @@
     image_data_url: (args) => fixtures.imageData?.[args.path] ?? null,
     // 对话附件：「添加图片」走系统文件选择器，harness 用 fixtures.attachmentPaths 注入路径列表。
     pick_images: () => fixtures.attachmentPaths ?? [],
+    pick_attachments: () => [],
+    save_pasted_text: () => null,
+    save_image_as: () => null,
     // 事件订阅：记录事件名到回调的映射，供 __MINA_MOCK__.fire 使用。
     "plugin:event|listen": (args) => {
       if (args?.event && args?.handler !== undefined) {

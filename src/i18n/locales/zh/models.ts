@@ -186,6 +186,8 @@ export default {
 
   // Model picker
   searchLocalWeights: "搜索模型或提供商…",
+  pickerSearch: "搜索模型…",
+  pickerNoMatch: "没有匹配的选项",
   pickerNoMatches: "没有匹配的模型",
   pickerNoWeights: "还没有可用模型",
   pickerNoMatchesHint: "换一个关键词，或者先在「模型」页下载。",

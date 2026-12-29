@@ -1,17 +1,25 @@
-@import "tailwindcss";
+/* Tailwind 构建入口——纯构建配置，不含任何设计规则。
+   设计令牌、组件类、关键帧与基础重置全部来自 midou-ui/style.css；
+   本文件只做两件事：让 Tailwind 扫描应用源码生成工具类，并把
+   midou-ui 的公开设计令牌映射为工具类（映射表取自 midou-ui 公开
+   令牌文档：CSS 变量 → Tailwind 类一一对应）。 */
 
-/* dark: 变体对齐 midou-ui 的 .dark 类策略：MidouProvider 会把
-   .dark / data-accent / .reduce-motion 同步到 <html>，这里只声明匹配
-   规则，不定义任何色板。 */
+@import "tailwindcss" source(none);
+@source "./";
+
+/* midou-ui 的 SearchInput 在 Input 基类写死的 px-3 之上追加方向内边距
+   pl-8（左，给放大镜图标让位；lg 档为 pl-9）与 pr-7（右，给清除按钮让位；
+   带 shortcut 提示且无值时为 pr-14），靠库内 CSS「方向类排在 px 之后」
+   的排序生效。应用层 Tailwind 只扫描本仓库源码，但源码里用到 px-3，会在
+   库样式之后再生成一份 .px-3，把库的 .pl-8 / .pr-7 压回 12px——放大镜图标
+   与占位文字相撞，搜索框里像多出一个圆圈。把这几个方向类内联进应用构建，
+   让最后加载的应用层也按 Tailwind 排序在 .px-3 之后重新生成它们，恢复库
+   设计的内边距。（midou-ui 0.4.8 起 SearchInput 不再使用 pl-8.5；若启用
+   shortcut 属性需把 pr-14 补进此列表。） */
+@source inline("pl-8 pr-7");
+
 @custom-variant dark (&:where(.dark, .dark *));
 
-/*
- * Token 桥接：把 midou-ui 的语义 token 映射为 Tailwind 颜色/字体 utility。
- * 迁移到 midou-ui 后本文件不再承载任何视觉设计——色板、圆角、阴影、动画
- * 与组件样式全部来自 midou-ui/style.css；这里只做运行时变量引用，让应用
- * 代码里的 bg-surface / text-ink / border-line 等 utility 解析到库管理的
- * 主题值（亮/暗/强调色三态切换都发生在库内部）。
- */
 @theme inline {
   --color-canvas: var(--canvas);
   --color-surface: var(--surface);
@@ -25,19 +33,39 @@
   --color-accent: var(--accent);
   --color-accent-fill: var(--accent-fill);
   --color-accent-soft: var(--accent-soft);
+  --color-accent-soft-hover: var(--accent-soft-hover);
   --color-accent-line: var(--accent-line);
   --color-accent-ring: var(--accent-ring);
   --color-on-accent: var(--on-accent);
   --color-on-accent-fill: var(--on-accent-fill);
   --color-good: var(--good);
-  --color-warn: var(--warn);
   --color-bad: var(--bad);
+  --color-warn: var(--warn);
   --color-info: var(--info);
-  --font-mono: var(--default-mono-font-family);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Helvetica Neue", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
+  --radius-card: 14px;
 }
 
-/* 仅功能性平台规则（桌面壳行为）：这里没有任何视觉设计内容——颜色、
-   字体、圆角、阴影与动画全部由 midou-ui 负责。 */
+/* 视口只允许纵向滚动：宽内容一律在自己的容器里裁切或纵向滚动（各滚动容器
+   的 overflow-x-hidden），横向滚轮手势不应该平移整个窗口。 */
+html,
+body {
+  overflow-x: clip;
+}
+
+/* WKWebView 的根回弹：文档即使没有可滚动溢出也会弹性回弹，且 Chromium
+   没有这种回弹（浏览器渲染脚本里复现不出来）。手势落在顶栏、侧栏等不可
+   滚动区域，或对话、设置等内部列表滚到边界后继续推、滚动链到页面根，
+   都会把整页内容连同顶栏一起拉离原位再弹回。关掉视口 overscroll 后两类
+   手势都不再产生整页位移，内部滚动容器自身的滚动行为不变。 */
+html,
+body {
+  overscroll-behavior: none;
+}
+
+/* 仅功能性平台规则（桌面壳行为）。 */
 body {
   overflow: hidden;
   user-select: none;
@@ -46,4 +74,115 @@ body {
 input,
 textarea {
   user-select: text;
+}
+
+/* ——— 全应用滚动条：最细一档 ———
+   midou-ui 基础层的全局细滚动条外轨 8px，滚动条区域观感偏粗；应用层
+   在同层后写覆盖为 6px 外轨、1px 透明描边的 4px 可见圆头胶囊（无轨道），
+   颜色仍随日/夜模式与强调色联动。 */
+@layer base {
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in oklab, var(--ink3) 32%, transparent);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+  }
+
+  /* 库的 :hover / :active 带伪类特异性更高，必须连 border 一起重申，
+     否则悬停时描边被库的 1.5px 接管，可见圆头在 4px / 3px 之间抖动。 */
+  ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in oklab, var(--ink3) 50%, transparent);
+    border: 1px solid transparent;
+    background-clip: padding-box;
+  }
+
+  ::-webkit-scrollbar-thumb:active {
+    background: color-mix(in oklab, var(--accent-fill) 65%, transparent);
+    border: 1px solid transparent;
+    background-clip: padding-box;
+  }
+}
+
+/* 标准属性钉回 auto 必须放在层外：避免 WKWebView 切到系统标准滚动条路径
+   （深色模式白胶囊）并忽略上面的 ::-webkit-scrollbar 覆盖。 */
+* {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+
+.tray-scroll,
+.code-scroll {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+
+/* ——— 流式输出 120Hz 合成器动画 ———
+   光标与输入框呼吸边框仅操作 opacity，交由 CoreAnimation 合成器线程驱动，
+   既消除 React 光标节点的 60/120Hz 销毁重建，也避免流式期间大面积旋转
+   conic-gradient 与渲染争抢 GPU。 */
+@keyframes mina-caret-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.mina-streaming-caret > p:last-child::after,
+.mina-streaming-caret > ul:last-child > li:last-child:not(:has(> p))::after,
+.mina-streaming-caret > ul:last-child > li:last-child > p:last-child::after,
+.mina-streaming-caret > ol:last-child > li:last-child:not(:has(> p))::after,
+.mina-streaming-caret > ol:last-child > li:last-child > p:last-child::after,
+.mina-streaming-caret > blockquote:last-child > p:last-child::after,
+.mina-streaming-caret > h1:last-child::after,
+.mina-streaming-caret > h2:last-child::after,
+.mina-streaming-caret > h3:last-child::after,
+.mina-streaming-caret > h4:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 2.5px;
+  height: 1.05em;
+  margin-left: 0.25rem;
+  border-radius: 9999px;
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent-glow);
+  vertical-align: baseline;
+  transform: translateY(0.15em);
+  animation: mina-caret-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes mina-border-breathe {
+  0%, 100% {
+    opacity: 0.95;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.mina-streaming-border {
+  animation: mina-border-breathe 2.2s ease-in-out infinite;
+}
+
+.reduce-motion .mina-streaming-caret *::after,
+.reduce-motion .mina-streaming-border {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mina-streaming-caret *::after,
+  .mina-streaming-border {
+    animation: none !important;
+  }
 }

@@ -544,6 +544,19 @@ export interface ToolActivity {
   result?: string;
 }
 
+export type AttachmentKind = "image" | "file" | "code";
+
+export interface AttachmentPick {
+  path: string;
+  kind: AttachmentKind;
+  name: string;
+}
+
+export interface UserAttachment {
+  path: string;
+  name: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "tool" | "system";
@@ -569,6 +582,8 @@ export interface ChatMessage {
   toolProtocol: string | null;
   attachmentNames: string[];
   userImagePaths: string[];
+  /// 文本/代码附件；旧历史文件可能缺少该字段。
+  userFiles?: UserAttachment[];
   imagePaths: string[];
   imagePath: string | null;
   imageNote: string | null;

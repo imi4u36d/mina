@@ -7,6 +7,7 @@ import {
   useRef,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import { motion } from "motion/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "react-i18next";
 
@@ -20,7 +21,30 @@ export function Topbar() {
   const { t } = useTranslation();
   const page = useApp((state) => state.page);
   const chatMode = useApp((state) => state.chatMode);
+  const sidebarOpen = useApp((state) => state.sidebarOpen);
+  const setSidebarOpen = useApp((state) => state.setSidebarOpen);
+  const startNewChat = useApp((state) => state.startNewChat);
+  const activeWorkspaceId = useApp((state) => state.activeWorkspaceId);
   const setPage = useApp((state) => state.setPage);
+  // 只订阅原始字符串：流式分片不再逐帧带动顶栏重渲染。
+  const streamingKey = useApp((state) =>
+    Object.values(state.streaming)
+      .map((stream) => stream.threadId)
+      .sort()
+      .join("\0"),
+  );
+  const activeThreadId = useApp(
+    (state) => state.snapshot?.chat.activeThreadId ?? null,
+  );
+  const threadTitle = useApp((state) => {
+    const chat = state.snapshot?.chat;
+    const id = chat?.activeThreadId;
+    return chat?.threads.find((thread) => thread.id === id)?.title?.trim() ?? "";
+  });
+  const streamingIds = streamingKey ? streamingKey.split("\0") : [];
+  const showSidebarBadge = sidebarOpen
+    ? streamingIds.some((id) => id !== activeThreadId)
+    : streamingIds.length > 0;
   const fullscreenMode = useApp((state) => state.fullscreenMode);
   const fullscreen = fullscreenMode !== "none";
   const lastFocusedAtRef = useRef<number>(
@@ -83,27 +107,68 @@ export function Topbar() {
     <header
       onMouseDown={handleHeaderMouseDown}
       className={cx(
-        // 伪顶部栏：透明占位槽——只给红绿灯让位、承载窗口拖拽与页签切换，
-        // 无背景无横线；侧边栏与舞台同色延伸到它，和顶部融为一体。
-        "flex h-[52px] shrink-0 items-center gap-3 pr-4",
-        fullscreen ? "pl-6" : "pl-[84px]",
+        // 玻璃工具栏质感：canvas 80% + backdrop 模糊，描边 --line；全屏态也
+        // 保留 pl-[84px]，避免 macOS 悬浮显现的红绿灯盖住左簇按钮。
+        "flex h-[52px] shrink-0 items-center gap-3 border-b border-line bg-[color-mix(in_oklab,var(--canvas)_80%,transparent)] pl-[84px] pr-4 backdrop-blur-lg",
       )}
     >
+      {/* 对话页专属左簇：侧边栏折叠/展开、新建对话、Mina/code 切换与对话标题。 */}
       {page === "chat" ? (
-        <Segmented
-          size="sm"
-          className="shrink-0"
-          value={chatMode}
-          options={[
-            { value: "mina", label: t("chat.agentMina") },
-            { value: "omp", label: t("chat.agentOmp") },
-          ]}
-          onChange={(next) => void useApp.getState().switchChatMode(next)}
-        />
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          <span className="relative inline-flex shrink-0">
+            <Button
+              variant="ghost"
+              size="iconSm"
+              icon="sidebar"
+              active={sidebarOpen}
+              aria-label={
+                sidebarOpen
+                  ? t("chat.collapseSidebar")
+                  : t("chat.expandSidebar")
+              }
+              aria-pressed={sidebarOpen}
+              onClick={() => setSidebarOpen(!sidebarOpen)}
+            />
+            {showSidebarBadge ? (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-[2px] top-[2px] z-10 flex h-[8px] w-[8px] rounded-full bg-accent-fill ring-[1.5px] ring-surface"
+              >
+                <span className="animate-pulse-ring absolute inset-0 rounded-full bg-accent-fill/65" />
+              </span>
+            ) : null}
+          </span>
+          <Button
+            variant="ghost"
+            size="iconSm"
+            icon="compose"
+            aria-label={t("chat.newChatAction")}
+            className="shrink-0"
+            onClick={() =>
+              void startNewChat(
+                chatMode === "omp" ? activeWorkspaceId : null,
+                chatMode,
+              )
+            }
+          />
+          <Segmented
+            size="sm"
+            className="ml-1 shrink-0"
+            value={chatMode}
+            options={[
+              { value: "mina", label: t("chat.agentMina") },
+              { value: "omp", label: t("chat.agentOmp") },
+            ]}
+            onChange={(next) => void useApp.getState().switchChatMode(next)}
+          />
+          {threadTitle ? (
+            <span className="ml-2 min-w-0 truncate text-[13px] font-semibold tracking-[-0.01em] text-ink">
+              {threadTitle}
+            </span>
+          ) : null}
+        </div>
       ) : null}
       <div className="ml-auto flex shrink-0 items-center gap-3">
-        {/* 页面切换：midou Segmented 的共享 layoutId 弹簧指示器取代旧版
-            手工测量的滑动 thumb；图标口径与旧版一致（chat/folder/settings）。 */}
         <Segmented
           size="sm"
           value={page}
@@ -172,16 +237,33 @@ export function FullscreenSync() {
 export function BootScreen() {
   const { t } = useTranslation();
   const fatal = useApp((state) => state.fatal);
+  const reduceMotion = useApp(
+    (state) => state.snapshot?.settings.reduceMotion ?? false,
+  );
   return (
-    <div className="flex h-screen flex-col items-center justify-center gap-4 bg-canvas text-ink">
-      <img
-        src={appIcon}
-        alt="MINA"
-        draggable={false}
-        className="h-14 w-14 scale-[1.2] object-contain"
-      />
+    <div className="flex h-screen select-none flex-col items-center justify-center gap-4 bg-canvas text-ink antialiased">
+      <Reveal>
+        <div className="relative flex h-14 w-14 items-center justify-center">
+          <motion.span
+            animate={reduceMotion ? undefined : { y: [0, -4, 0] }}
+            transition={
+              reduceMotion
+                ? undefined
+                : { duration: 3.8, repeat: Infinity, ease: "easeInOut" }
+            }
+            className="relative inline-flex"
+          >
+            <img
+              src={appIcon}
+              alt="MINA"
+              draggable={false}
+              className="h-14 w-14 scale-[1.2] object-contain"
+            />
+          </motion.span>
+        </div>
+      </Reveal>
       {fatal ? (
-        <Reveal direction="up" className="max-w-[460px]">
+        <Reveal direction="up" delay={0.08} className="max-w-[460px]">
           <Callout
             tone="bad"
             icon="alertCircle"
@@ -199,7 +281,7 @@ export function BootScreen() {
           />
         </Reveal>
       ) : (
-        <Reveal direction="up" delay={0.06}>
+        <Reveal direction="up" delay={0.08}>
           <div className="flex items-center gap-2 text-[12.5px] text-ink3">
             <Spinner size={13} />
             {t("common.bootLoading")}

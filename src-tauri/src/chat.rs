@@ -35,6 +35,15 @@ pub struct ToolResult {
     pub content: String,
 }
 
+/// 文件附件：落盘路径 + 显示名。拖入文件的落盘名不透明（paste-<uuid>.ext），
+/// 胶囊与模型侧的名字不能从 basename 取，单独带一份。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UserAttachment {
+    pub path: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ChatMessage {
@@ -62,6 +71,9 @@ pub struct ChatMessage {
     pub tool_protocol: Option<String>,
     pub attachment_names: Vec<String>,
     pub user_image_paths: Vec<String>,
+    /// 文本/代码附件；正文在构造请求时读取，历史里只存路径与显示名。
+    #[serde(default)]
+    pub user_files: Vec<UserAttachment>,
     pub image_paths: Vec<String>,
     pub image_path: Option<String>,
     pub image_note: Option<String>,
@@ -77,7 +89,12 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
-    pub fn user(content: String, model: Option<String>, images: Vec<String>) -> Self {
+    pub fn user(
+        content: String,
+        model: Option<String>,
+        images: Vec<String>,
+        files: Vec<UserAttachment>,
+    ) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             role: "user".into(),
@@ -85,6 +102,7 @@ impl ChatMessage {
             model,
             created_at: Some(now_seconds()),
             user_image_paths: images,
+            user_files: files,
             ..Self::default()
         }
     }
@@ -192,11 +210,12 @@ struct ChatState {
 }
 
 /// Folders whose files a message points at by absolute path.
-const MEDIA_DIRS: [&str; 5] = [
+const MEDIA_DIRS: [&str; 6] = [
     "images",
     "videos",
     "audio",
     "pasted-images",
+    "pasted-files",
     "identity-images",
 ];
 
@@ -229,6 +248,9 @@ fn rebase_media_path(path: &mut String, support: &Path) {
 fn rebase_message_media(message: &mut ChatMessage, support: &Path) {
     for path in &mut message.user_image_paths {
         rebase_media_path(path, support);
+    }
+    for attachment in &mut message.user_files {
+        rebase_media_path(&mut attachment.path, support);
     }
     for path in &mut message.image_paths {
         rebase_media_path(path, support);
@@ -2463,11 +2485,11 @@ pub(crate) fn build_request(
                 continue;
             }
         }
-        if message.content.is_empty() && message.user_image_paths.is_empty() {
-            continue;
-        }
         let content = message.content.clone();
-        if content.is_empty() && message.user_image_paths.is_empty() {
+        if content.is_empty()
+            && message.user_image_paths.is_empty()
+            && message.user_files.is_empty()
+        {
             continue;
         }
         let stamp = if message.role == "user" {
@@ -2475,7 +2497,7 @@ pub(crate) fn build_request(
         } else {
             None
         };
-        if message.user_image_paths.is_empty() {
+        if message.user_image_paths.is_empty() && message.user_files.is_empty() {
             let final_content = match stamp {
                 Some(tag) => format!("{tag}\n{content}"),
                 None => content,
@@ -2491,6 +2513,9 @@ pub(crate) fn build_request(
             };
             if let Some(text) = text_part {
                 parts.push(json!({"type": "text", "text": text}));
+            }
+            for attachment in message.user_files.iter().take(4) {
+                parts.push(json!({"type": "text", "text": attachment_block(attachment)}));
             }
             for path in message.user_image_paths.iter().take(4) {
                 if let Some(url) = image_data_url(path) {
@@ -2525,6 +2550,22 @@ pub(crate) fn build_request(
         body["tool_choice"] = json!("auto");
     }
     Ok(body)
+}
+
+/// 文本/代码附件的正文块；读失败时也让模型知道用户附了什么，而不是静默丢弃。
+pub(crate) fn attachment_block(attachment: &UserAttachment) -> String {
+    let name = if attachment.name.is_empty() {
+        Path::new(&attachment.path)
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| attachment.path.clone())
+    } else {
+        attachment.name.clone()
+    };
+    match crate::attachments::read_text(Path::new(&attachment.path)) {
+        Ok(text) => format!("附件 `{name}` 的正文：\n{text}"),
+        Err(error) => format!("附件 `{name}` 读取失败：{error}"),
+    }
 }
 
 fn image_data_url(path: &str) -> Option<String> {
@@ -2808,7 +2849,10 @@ mod tests {
         let thread = store.new_thread(None, None);
         let assistant = ChatMessage::assistant("mlx-serve".into());
         let turn_id = assistant.id.clone();
-        store.append(&thread.id, ChatMessage::user("q".into(), None, Vec::new()));
+        store.append(
+            &thread.id,
+            ChatMessage::user("q".into(), None, Vec::new(), Vec::new()),
+        );
         store.append(&thread.id, assistant);
         // run_turn 工具循环的形状：正文/思考已合并进累加器，本轮只补调用与结果。
         let mut checkpoint = TurnCheckpoint::new(&store, &thread.id, &turn_id);
@@ -2849,7 +2893,7 @@ mod tests {
         let paths = temp_paths();
         let store = ChatStore::load(&paths);
         let thread = store.new_thread(None, None);
-        let user = ChatMessage::user("核对一下表".into(), None, Vec::new());
+        let user = ChatMessage::user("核对一下表".into(), None, Vec::new(), Vec::new());
         let assistant = ChatMessage::assistant("mlx-serve".into());
         let turn_id = assistant.id.clone();
         store.append(&thread.id, user);
@@ -2969,7 +3013,7 @@ mod tests {
         let thread = store.new_thread(None, None);
         store.append(
             &thread.id,
-            ChatMessage::user("帮我看看这个报错".into(), None, Vec::new()),
+            ChatMessage::user("帮我看看这个报错".into(), None, Vec::new(), Vec::new()),
         );
         assert_eq!(store.thread_title(&thread.id).as_deref(), Some(""));
         assert_eq!(
@@ -3026,7 +3070,7 @@ mod tests {
         let saved = store.new_thread(None, None);
         store.append(
             &saved.id,
-            ChatMessage::user("你好".into(), None, Vec::new()),
+            ChatMessage::user("你好".into(), None, Vec::new(), Vec::new()),
         );
         let blank = store.new_thread(None, None);
         assert_ne!(blank.id, saved.id);
@@ -3081,8 +3125,12 @@ mod tests {
             updated_at: now_seconds(),
             ..ChatThread::default()
         };
-        full.messages
-            .push(ChatMessage::user("你好".into(), None, Vec::new()));
+        full.messages.push(ChatMessage::user(
+            "你好".into(),
+            None,
+            Vec::new(),
+            Vec::new(),
+        ));
         let blank = ChatThread {
             id: "blank".into(),
             title: "新对话".into(),
@@ -3122,12 +3170,12 @@ mod tests {
         let first = store.new_thread(None, None);
         store.append(
             &first.id,
-            ChatMessage::user("你好".into(), None, Vec::new()),
+            ChatMessage::user("你好".into(), None, Vec::new(), Vec::new()),
         );
         let second = store.new_thread(None, None);
         store.append(
             &second.id,
-            ChatMessage::user("别的话题".into(), None, Vec::new()),
+            ChatMessage::user("别的话题".into(), None, Vec::new(), Vec::new()),
         );
         // The first thread's turn finishes while the second one is open.
         let mut reply = ChatMessage::assistant("m".into());
@@ -3152,6 +3200,84 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(paths.conversation_file()).unwrap())
                 .unwrap();
         assert!(persisted.iter().all(|message| message.id != reply.id));
+        let _ = std::fs::remove_dir_all(&paths.support);
+    }
+
+    #[test]
+    fn old_history_without_user_files_deserializes_cleanly() {
+        let raw = r#"{"id":"m1","role":"user","content":"hi"}"#;
+        let msg: ChatMessage = serde_json::from_str(raw).unwrap();
+        assert!(msg.user_files.is_empty());
+    }
+
+    #[test]
+    fn load_rebases_pasted_file_paths_under_support_dir() {
+        let paths = temp_paths();
+        let pasted = paths.pasted_files_dir();
+        std::fs::create_dir_all(&pasted).unwrap();
+        std::fs::write(pasted.join("paste-1.rs"), b"fn main() {}").unwrap();
+        let legacy = "/Users/someone/Library/Application Support/flashCat/pasted-files/paste-1.rs";
+        let mut msg = ChatMessage::user(
+            "看这个".into(),
+            None,
+            Vec::new(),
+            vec![UserAttachment {
+                path: legacy.into(),
+                name: "main.rs".into(),
+            }],
+        );
+        msg.created_at = Some(1.0);
+        let thread = ChatThread {
+            id: "t-files".into(),
+            title: "文件".into(),
+            updated_at: now_seconds(),
+            messages: vec![msg],
+            ..ChatThread::default()
+        };
+        write_json(&paths.history_file(), &[thread]).unwrap();
+        let store = ChatStore::load(&paths);
+        let loaded = &store.snapshot().threads[0].messages[0];
+        let expected = pasted.join("paste-1.rs").display().to_string();
+        assert_eq!(loaded.user_files[0].path, expected);
+        assert_eq!(loaded.user_files[0].name, "main.rs");
+        let _ = std::fs::remove_dir_all(&paths.support);
+    }
+
+    #[test]
+    fn build_request_inlines_user_files_with_original_name_and_fallback() {
+        let paths = temp_paths();
+        std::fs::create_dir_all(&paths.support).unwrap();
+        let note = paths.support.join("paste-abc.txt");
+        std::fs::write(&note, "hello from file").unwrap();
+        let missing = paths.support.join("missing.log");
+        let settings = crate::settings::Settings::default();
+        let msg = ChatMessage::user(
+            String::new(),
+            None,
+            Vec::new(),
+            vec![
+                UserAttachment {
+                    path: note.display().to_string(),
+                    name: "notes.txt".into(),
+                },
+                UserAttachment {
+                    path: missing.display().to_string(),
+                    name: "gone.log".into(),
+                },
+            ],
+        );
+        let body = build_request(&settings, "m", &[msg], &[], &[]).unwrap();
+        let parts = body["messages"][0]["content"].as_array().unwrap();
+        let texts: Vec<&str> = parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect();
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("notes.txt") && text.contains("hello from file")));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("gone.log") && text.contains("读取失败")));
         let _ = std::fs::remove_dir_all(&paths.support);
     }
 

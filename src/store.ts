@@ -17,7 +17,7 @@ import {
   isImageModel,
   isSpeechModel,
 } from "./lib/capabilities";
-import { copyText, shortModel } from "./lib/format";
+import { copyText, hasToolMarkupHint, shortModel } from "./lib/format";
 import i18n from "./i18n";
 import type {
   AcpPermissionRequest,
@@ -39,6 +39,7 @@ import type {
   Settings,
   ToolActivity,
   ToolCall,
+  UserAttachment,
   VoicePreset,
   Workspace,
 } from "./lib/types";
@@ -59,6 +60,9 @@ export interface StreamState {
   engine: string;
   startedAt: number;
   firstTokenAt: number | null;
+  /// Incremental flag maintained on delta arrival so streaming messages without
+  /// tool wire markup skip full-text regex masking on every frame.
+  hasToolHint: boolean;
 }
 
 export interface StabilizedRate {
@@ -190,6 +194,8 @@ interface AppStore {
   logsPaused: boolean;
   settingsSection: string;
   commandPaletteOpen: boolean;
+  sidebarOpen: boolean;
+  setSidebarOpen: (open: boolean) => void;
   init: () => Promise<void>;
   refresh: () => Promise<void>;
   setPage: (page: PageId) => void;
@@ -200,15 +206,20 @@ interface AppStore {
   selectModel: (model: string) => void;
   switchModel: (engineId: string, model: string) => Promise<void>;
   setFullscreenMode: (mode: FullscreenMode) => void;
-  updateSettings: (patch: Partial<Settings>) => Promise<void>;
+  updateSettings: (patch: Partial<Settings>) => Promise<boolean>;
   send: (
     text: string,
     images?: string[],
     personaId?: string | null,
     voiceReplies?: boolean,
+    files?: UserAttachment[],
   ) => Promise<boolean>;
-  /// omp 编码会话发送：workspaceId 决定 omp 进程的工作目录；images 为附件路径。
-  sendAcp: (text: string, images?: string[]) => Promise<boolean>;
+  /// omp 编码会话发送：workspaceId 决定 omp 进程的工作目录；images/files 为附件。
+  sendAcp: (
+    text: string,
+    images?: string[],
+    files?: UserAttachment[],
+  ) => Promise<boolean>;
   respondPermission: (
     threadId: string,
     requestId: number,
@@ -307,6 +318,10 @@ function flushPendingDeltas() {
   for (const [turnId, delta] of entries) {
     const current = (nextStreaming ?? streaming)[turnId];
     if (!current) continue;
+    const hasToolHint =
+      current.hasToolHint ||
+      (delta.content.length > 0 &&
+        hasToolMarkupHint(current.content.slice(-24) + delta.content));
     nextStreaming ??= { ...streaming };
     nextStreaming[turnId] = {
       ...current,
@@ -314,6 +329,7 @@ function flushPendingDeltas() {
       reasoning: delta.reasoning ? current.reasoning + delta.reasoning : current.reasoning,
       toolCalls: delta.toolCalls.length ? delta.toolCalls : current.toolCalls,
       firstTokenAt: current.firstTokenAt ?? delta.firstTokenAt,
+      hasToolHint,
     };
   }
   if (nextStreaming) {
@@ -759,6 +775,8 @@ export const useApp = create<AppStore>((set, get) => ({
   logsPaused: false,
   settingsSection: "general",
   commandPaletteOpen: false,
+  sidebarOpen: true,
+  setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
 
   init: async () => {
     if (initialized) return;
@@ -896,6 +914,7 @@ export const useApp = create<AppStore>((set, get) => ({
               engine: payload.engine,
               startedAt: Date.now(),
               firstTokenAt: null,
+              hasToolHint: false,
             },
           },
         });
@@ -1465,7 +1484,7 @@ export const useApp = create<AppStore>((set, get) => ({
 
   updateSettings: async (patch) => {
     const { snapshot } = get();
-    if (!snapshot) return;
+    if (!snapshot) return false;
     const generation = ++settingsGeneration;
     const previous = snapshot.settings;
     const next = { ...snapshot.settings, ...patch };
@@ -1474,9 +1493,10 @@ export const useApp = create<AppStore>((set, get) => ({
     try {
       const saved = await api.updateSettings(next);
       // 已有更新的保存发出：这份响应是旧的，丢弃，由更新的那次回写。
-      if (generation !== settingsGeneration) return;
+      if (generation !== settingsGeneration) return true;
       const current = get().snapshot;
       if (current) set({ snapshot: { ...current, settings: saved } });
+      return true;
     } catch (error) {
       get().toast("error", errorMessage(error));
       // The optimistic patch never reached disk. Restore only the keys this
@@ -1495,12 +1515,13 @@ export const useApp = create<AppStore>((set, get) => ({
           if (touched) set({ snapshot: { ...current, settings: restored } });
         }
       }
+      return false;
     } finally {
       settingsInflight -= 1;
     }
   },
 
-  send: async (text, images = [], personaId, voiceReplies) => {
+  send: async (text, images = [], personaId, voiceReplies, files = []) => {
     const { snapshot, selectedEngine, selectedModel, activeWorkspaceId } = get();
     if (!snapshot || !selectedEngine) {
       get().toast("warning", i18n.t("app.needEngine"));
@@ -1521,6 +1542,7 @@ export const useApp = create<AppStore>((set, get) => ({
         model: selectedModel,
         text,
         images,
+        files,
         workspaceId,
         personaId: personaId ?? null,
         voiceReplies,
@@ -1578,6 +1600,7 @@ export const useApp = create<AppStore>((set, get) => ({
                 engine: selectedEngine,
                 startedAt: Date.now(),
                 firstTokenAt: null,
+                hasToolHint: false,
               },
             };
         set({
@@ -1603,7 +1626,7 @@ export const useApp = create<AppStore>((set, get) => ({
     }
   },
 
-  sendAcp: async (text, images = []) => {
+  sendAcp: async (text, images = [], files = []) => {
     const { snapshot } = get();
     if (!snapshot) return false;
     const activeThread = snapshot.chat.threads.find(
@@ -1615,7 +1638,7 @@ export const useApp = create<AppStore>((set, get) => ({
       activeThread?.workspaceId ?? null,
     );
     try {
-      await api.acpSend(workspaceId, text, images);
+      await api.acpSend(workspaceId, text, images, files);
       return true;
     } catch (error) {
       get().toast("error", errorMessage(error));
@@ -1707,6 +1730,7 @@ export const useApp = create<AppStore>((set, get) => ({
                 engine: selectedEngine,
                 startedAt: Date.now(),
                 firstTokenAt: null,
+                hasToolHint: false,
               },
             };
         set({
@@ -1788,8 +1812,10 @@ export const useApp = create<AppStore>((set, get) => ({
 
   setSettingsSection: (settingsSection) => set({ settingsSection }),
 
-  openSettingsSection: (settingsSection) =>
-    set({ settingsSection, page: "settings" }),
+  openSettingsSection: (settingsSection) => {
+    set({ settingsSection });
+    get().setPage("settings");
+  },
 
   applyChat: (chat) => {
     const { snapshot, activeWorkspaceId } = get();

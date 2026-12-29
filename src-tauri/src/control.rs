@@ -415,6 +415,7 @@ async fn chat_send(
         body.model,
         body.text,
         body.images,
+        None,
         body.workspace_id,
         None,
         body.voice_replies,

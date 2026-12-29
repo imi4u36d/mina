@@ -2,6 +2,7 @@
 // Copyright (c) 2026 wangzhuo
 
 import { useEffect, useRef } from "react";
+import { motion } from "motion/react";
 import { MidouProvider, Toaster, cx } from "midou-ui";
 
 import { BootScreen, FullscreenSync, Topbar } from "./components/Chrome";
@@ -48,8 +49,8 @@ export default function App() {
     window.__minaMounted = true;
   }, []);
 
-  // 对话页是切换成本最高的一页（消息 Markdown、输入框镜像层、Welcome 入场
-  // 动效）；挂载后常驻，切走只是隐藏，回来时不再重建整棵 DOM。
+  // 对话页是切换成本最高的一页（消息 Markdown、输入框自适应层、Welcome
+  // 动画）；挂载后常驻，切走只是隐藏，回来时不再重建整棵 DOM。
   const chatMountedRef = useRef(false);
   if (page === "chat") chatMountedRef.current = true;
 
@@ -65,7 +66,8 @@ export default function App() {
     }
   }, [page]);
 
-  // 全局快捷键：⌘K 命令面板、⌘N 新对话、⌘, 设置、⌘1 返回对话。
+  // 全局快捷键：⌘K 命令面板、⌘N 新对话、⌘, 设置、⌘B 折叠/展开对话侧边栏
+  // （仅对话页）、⌘1/⌘2 切页。
   useEffect(() => {
     const numberPages: Record<string, PageId> = {
       Digit1: "chat",
@@ -93,6 +95,13 @@ export default function App() {
         event.preventDefault();
         state.setCommandPaletteOpen(false);
         void state.startNewChat();
+        return;
+      }
+      if (event.code === "KeyB") {
+        if (state.page !== "chat") return;
+        event.preventDefault();
+        state.setCommandPaletteOpen(false);
+        state.setSidebarOpen(!state.sidebarOpen);
         return;
       }
       const targetPage = numberPages[event.code];
@@ -124,9 +133,8 @@ export default function App() {
 
   return (
     // 主题全权交给 midou-ui：accent/mode/reducedMotion 由 settings 受控，
-    // 用户在界面里的改动经 onXxxChange 回流 updateSettings；MidouProvider
-    // 把 .dark / data-accent / .reduce-motion 同步到 <html>（取代旧版
-    // ThemeSync + applyAccent 的私有色板推导）。
+    // 默认品牌色为紫罗兰 violet；MidouProvider 把 .dark / data-accent /
+    // .reduce-motion 同步到 <html>。
     <MidouProvider
       accent={resolveAccentTheme(accentPreset)}
       onAccentChange={(accent) => void updateSettings({ accentPreset: accent })}
@@ -140,7 +148,7 @@ export default function App() {
       {loading || !hasSnapshot ? (
         <BootScreen />
       ) : (
-        <div className="relative flex h-screen min-h-0 bg-canvas text-ink">
+        <div className="relative flex h-screen min-h-0 select-none bg-canvas text-ink antialiased">
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
             <Topbar />
             <div className="flex min-h-0 flex-1">
@@ -151,12 +159,7 @@ export default function App() {
                     data-active={page === "chat" ? "true" : "false"}
                     aria-hidden={page === "chat" ? undefined : true}
                     inert={page === "chat" ? undefined : true}
-                    className={cx(
-                      "absolute inset-0",
-                      page === "chat"
-                        ? "z-10 opacity-100"
-                        : "pointer-events-none z-0 opacity-[0.001]",
-                    )}
+                    className={pageLayer(page === "chat")}
                   >
                     <ChatPage />
                   </div>
@@ -165,7 +168,7 @@ export default function App() {
                   <div
                     data-page-layer
                     data-active="true"
-                    className="absolute inset-0 z-10"
+                    className={pageLayer(true)}
                   >
                     <ResourcesPage />
                   </div>
@@ -174,11 +177,21 @@ export default function App() {
                   <div
                     data-page-layer
                     data-active="true"
-                    className="absolute inset-0 z-10"
+                    className={pageLayer(true)}
                   >
                     <SettingsPage />
                   </div>
                 ) : null}
+                {reduceMotion ? null : (
+                  <motion.div
+                    key={page}
+                    aria-hidden="true"
+                    initial={{ opacity: 1 }}
+                    animate={{ opacity: 0 }}
+                    transition={{ duration: 0.18, ease: "easeOut" }}
+                    className="pointer-events-none absolute inset-0 z-[2] bg-canvas"
+                  />
+                )}
               </main>
             </div>
           </div>
@@ -188,5 +201,21 @@ export default function App() {
       )}
       <Toaster position="top-center" />
     </MidouProvider>
+  );
+}
+
+/// 常驻页层：当前页完整可见可交互；非当前页保留约 0.001 的透明度并暂停
+/// 全部动画——看不见但布局与 DOM 都在，切回对话页无需重建消息、也不重新
+/// 排版。页面淡入由上面的纯色遮罩完成，页面本身不参与 opacity 动画
+/// （WKWebView 对整页透明度动画会逐帧合成大面积模糊层）。
+function pageLayer(active: boolean): string {
+  return cx(
+    "absolute inset-0",
+    active
+      ? "z-[1] opacity-100"
+      : "pointer-events-none z-0 opacity-[0.001] " +
+          "[&[data-active=false]_*]:[animation-play-state:paused]! " +
+          "[&[data-active=false]_*::before]:[animation-play-state:paused]! " +
+          "[&[data-active=false]_*::after]:[animation-play-state:paused]!",
   );
 }

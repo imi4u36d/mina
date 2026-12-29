@@ -6,7 +6,8 @@
 /// userImagePaths，不算生成），所以删除文件与改会话历史由后端一次做完。
 ///
 /// 性能约定：本页只在激活时挂载（离开即卸载，释放视频元素）；缩略图走
-/// useLocalImage 的 asset 协议 + loading="lazy"；视频进入视口附近才设 src；
+/// LocalImage（视口懒加载 + 3 并发解码队列 + asset 协议/data URL 兜底）；
+/// 视频进入视口附近才设 src；
 /// 卡片加 content-visibility 让视口外的 DOM 跳过渲染；查询与排序全部 memo。
 /// 列表分批渲染：首屏 60 张，哨兵接近视口底部再追加 120 张，DOM 量只随
 /// 滚动深度增长；ResourceCard 经 memo + collectResources 的对象身份缓存，
@@ -14,7 +15,7 @@
 /// 输入不被大列表过滤阻塞。
 ///
 /// 视觉全部来自 midou-ui 组件与语义 token（Card/Grid/Segmented/Select/
-/// SearchInput/Switch/Empty/Modal/IconButton/Skeleton）。18+ 徽标与打码遮罩
+/// SearchInput/Switch/Empty/Modal/IconButton）。18+ 徽标与打码遮罩
 /// 保持截图 harness 依赖的 DOM 契约：徽标是文本恰为 "18+" 的 <span>，遮罩是
 /// 带 backdrop-blur-xl 的 span[aria-hidden]——改类名会让 render.mjs 断言失效。
 
@@ -41,14 +42,13 @@ import {
   SearchInput,
   Segmented,
   Select,
-  Skeleton,
   Switch,
 } from "midou-ui";
 
 import { useOpenPath } from "../components/Chrome";
+import { LocalImage } from "../components/LocalImage";
 import { api, errorMessage } from "../lib/api";
 import { relativeTime } from "../lib/format";
-import { useLocalImage } from "../lib/image";
 import { useApp } from "../store";
 import type { ChatSnapshot } from "../lib/types";
 
@@ -203,6 +203,11 @@ export function ResourcesPage() {
   const more = limit < visible.length;
   const shown = more ? visible.slice(0, limit) : visible;
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null);
+  const setScrollNode = useCallback((node: HTMLDivElement | null) => {
+    scrollRef.current = node;
+    setScrollRoot(node);
+  }, []);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const node = sentinelRef.current;
@@ -303,6 +308,7 @@ export function ResourcesPage() {
             value={sort}
             onChange={setSort}
             size="sm"
+            hideMenuScrollbar
             menuWidth={140}
             options={[
               { value: "newest", label: t("resources.sortNewest") },
@@ -313,8 +319,8 @@ export function ResourcesPage() {
         </div>
       </div>
       <div
-        ref={scrollRef}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-4"
+        ref={setScrollNode}
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-6 py-4"
       >
         {visible.length === 0 ? (
           <Empty
@@ -332,6 +338,7 @@ export function ResourcesPage() {
                   item={item}
                   adult={Boolean(flags[item.path])}
                   mosaic={mosaic}
+                  lazyRoot={scrollRoot}
                   onOpen={open}
                   onReveal={reveal}
                   onRequestDelete={requestDelete}
@@ -394,6 +401,7 @@ const ResourceCard = memo(function ResourceCard({
   item,
   adult,
   mosaic,
+  lazyRoot,
   onOpen,
   onReveal,
   onRequestDelete,
@@ -401,14 +409,13 @@ const ResourceCard = memo(function ResourceCard({
   item: ResourceItem;
   adult: boolean;
   mosaic: boolean;
+  lazyRoot: HTMLDivElement | null;
   onOpen: (path: string) => void;
   onReveal: (path: string) => void;
   onRequestDelete: (item: ResourceItem) => void;
 }) {
   const { t } = useTranslation();
   const { ref, near } = useNearView<HTMLDivElement>(item.kind === "video");
-  // 视频卡片不查图片缓存：useLocalImage 收 null 即闲置。
-  const image = useLocalImage(item.kind === "image" ? item.path : null);
   const kindLabel = item.kind === "image" ? t("resources.images") : t("resources.videos");
 
   return (
@@ -428,23 +435,13 @@ const ResourceCard = memo(function ResourceCard({
       >
         <div ref={ref} className="relative h-[130px] overflow-hidden bg-well">
           {item.kind === "image" ? (
-            image.failed ? (
-              <div className="flex h-full w-full items-center justify-center rounded bg-well">
-                <Icon name="image" size={18} className="text-ink3" />
-              </div>
-            ) : image.pending || !image.src ? (
-              <Skeleton variant="rect" width="100%" height="100%" />
-            ) : (
-              <img
-                src={image.src}
-                alt={fileName(item.path)}
-                loading="lazy"
-                decoding="async"
-                draggable={false}
-                onError={image.handleImageError}
-                className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-              />
-            )
+            <LocalImage
+              path={item.path}
+              alt={fileName(item.path)}
+              lazyRoot={lazyRoot}
+              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+              placeholderClassName="h-full w-full"
+            />
           ) : near ? (
             <>
               <video
