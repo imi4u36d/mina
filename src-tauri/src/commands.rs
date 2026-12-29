@@ -810,15 +810,28 @@ pub fn set_chat_agent(state: Shared<'_>, thread_id: String, agent: String) -> Ch
 }
 
 #[tauri::command]
-pub fn set_chat_permission_mode(
+pub async fn set_chat_permission_mode(
     state: Shared<'_>,
     thread_id: String,
     mode: String,
-) -> ChatSnapshot {
+) -> Result<ChatSnapshot, String> {
+    let state = state.inner().clone();
+    let thread = state
+        .chat
+        .snapshot()
+        .threads
+        .into_iter()
+        .find(|thread| thread.id == thread_id)
+        .ok_or_else(|| "会话不存在".to_string())?;
+    let cwd = resolve_acp_cwd(&state, thread.workspace_id.as_deref());
+    state
+        .acp
+        .set_permission_mode(&thread_id, &mode, &cwd, &state.paths.home)
+        .await?;
     state.chat.set_permission_mode(&thread_id, &mode);
     let snapshot = state.chat.snapshot();
     state.emit("chat://threads", &snapshot);
-    snapshot
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -1402,6 +1415,9 @@ pub async fn acp_send(
     }
     let thread = state.chat.ensure_thread(workspace_id.clone());
     state.chat.set_agent(&thread.id, "omp");
+    state
+        .acp
+        .set_thread_permission_mode(&thread.id, &thread.permission_mode);
     // 纯附件回合没有正文可摘要：用附件计数兜底标题，侧栏不至于显示「…」。
     let title_source = if text.trim().is_empty() {
         if !images.is_empty() {

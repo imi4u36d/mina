@@ -25,8 +25,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::auto_approval::AutoApprovalLayout;
 use crate::chat::{
-    attachment_block, ChatMessage, SendReceipt, ToolCall, ToolResult, UserAttachment,
+    attachment_block, normalize_permission_mode, omp_approval_mode, ChatMessage, SendReceipt,
+    ToolCall, ToolResult, UserAttachment,
 };
 use crate::logs::now_seconds;
 
@@ -363,9 +365,17 @@ fn parse_usage(usage: Option<&Value>) -> UsageTokens {
     }
 }
 
+#[derive(Clone)]
+struct ResumableSession {
+    session_id: String,
+    model: String,
+    cwd: PathBuf,
+}
+
 struct SessionHandle {
     session_id: String,
     model: String,
+    permission_mode: String,
     /// 启动该 omp 会话时的工作目录；工作区切换后据此重建会话。
     cwd: PathBuf,
     pid: Option<u32>,
@@ -384,6 +394,7 @@ struct SessionHandle {
 struct SessionClient {
     session_id: String,
     model: String,
+    permission_mode: String,
     pid: Option<u32>,
     handle_id: u64,
     writer: mpsc::UnboundedSender<Value>,
@@ -400,6 +411,7 @@ impl SessionHandle {
         SessionClient {
             session_id: self.session_id.clone(),
             model: self.model.clone(),
+            permission_mode: self.permission_mode.clone(),
             pid: self.pid,
             handle_id: self.handle_id,
             writer: self.writer.clone(),
@@ -462,6 +474,7 @@ struct TurnRecord {
     busy: Arc<AtomicBool>,
     token: CancellationToken,
     model: Option<String>,
+    permission_mode: String,
     text: String,
     images: Vec<String>,
     files: Vec<UserAttachment>,
@@ -489,6 +502,10 @@ pub struct AcpManager {
     turns: Arc<Mutex<HashMap<String, TurnRecord>>>,
     /// omp 配置的模型目录缓存（首次读取或首个会话建立后填充）。
     model_catalog: Mutex<Option<AcpModelCatalog>>,
+    support_dir: PathBuf,
+    thread_permission_modes: Arc<Mutex<HashMap<String, String>>>,
+    resumable_sessions: Arc<Mutex<HashMap<String, ResumableSession>>>,
+    auto_approval_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for AcpManager {
@@ -506,19 +523,18 @@ impl AcpManager {
             binary_override: None,
             turns: Arc::new(Mutex::new(HashMap::new())),
             model_catalog: Mutex::new(None),
+            support_dir: crate::paths::Paths::discover().support,
+            thread_permission_modes: Arc::new(Mutex::new(HashMap::new())),
+            resumable_sessions: Arc::new(Mutex::new(HashMap::new())),
+            auto_approval_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
     #[cfg(test)]
     fn with_binary(binary: PathBuf) -> Self {
-        Self {
-            sessions: Arc::new(Mutex::new(HashMap::new())),
-            next_handle_id: AtomicU64::new(1),
-            create_lock: tokio::sync::Mutex::new(()),
-            binary_override: Some(binary),
-            turns: Arc::new(Mutex::new(HashMap::new())),
-            model_catalog: Mutex::new(None),
-        }
+        let mut manager = Self::new();
+        manager.binary_override = Some(binary);
+        manager
     }
 
     /// 线程的当前回合记录是否仍是 `turn_id`：引导/派发任务发射终态与派发
@@ -551,6 +567,88 @@ impl AcpManager {
             .lock()
             .get(thread_id)
             .map(|handle| handle.cwd.clone())
+    }
+
+    pub fn with_support_dir(mut self, support_dir: PathBuf) -> Self {
+        self.support_dir = support_dir;
+        self
+    }
+
+    fn thread_permission_mode(&self, thread_id: &str) -> String {
+        self.thread_permission_modes
+            .lock()
+            .get(thread_id)
+            .cloned()
+            .unwrap_or_else(|| "ask".into())
+    }
+
+    pub fn set_thread_permission_mode(&self, thread_id: &str, mode: &str) {
+        self.thread_permission_modes.lock().insert(
+            thread_id.to_string(),
+            normalize_permission_mode(mode).to_string(),
+        );
+    }
+
+    async fn ensure_auto_approval(
+        &self,
+        binary: &Path,
+    ) -> Result<AutoApprovalLayout, String> {
+        let _guard = self.auto_approval_lock.lock().await;
+        crate::auto_approval::ensure(binary, &self.support_dir).await
+    }
+
+    /// ACP 只有启动时才能设置原生审批模式；空闲会话切换模式时重建，并尽量恢复原会话。
+    pub async fn set_permission_mode(
+        &self,
+        thread_id: &str,
+        mode: &str,
+        cwd: &Path,
+        home: &Path,
+    ) -> Result<(), String> {
+        let normalized = normalize_permission_mode(mode);
+        let busy = self
+            .turns
+            .lock()
+            .get(thread_id)
+            .map(|record| record.busy.load(Ordering::SeqCst))
+            .unwrap_or(false);
+        let active = self
+            .sessions
+            .lock()
+            .get(thread_id)
+            .map(|handle| handle.turn.lock().is_some())
+            .unwrap_or(false);
+        if busy || active {
+            return Err("omp 正在处理当前会话，请先停止或等待完成".into());
+        }
+        let current_mode = self
+            .session_client(thread_id)
+            .map(|client| client.permission_mode);
+        if normalized == "auto" {
+            let binary = self.resolve_binary(home).await?;
+            self.ensure_auto_approval(&binary).await?;
+        }
+        self.set_thread_permission_mode(thread_id, normalized);
+        if current_mode.as_deref() == Some(normalized) {
+            return Ok(());
+        }
+        let stale = self.sessions.lock().remove(thread_id);
+        if let Some(handle) = stale {
+            if handle.cwd == cwd {
+                self.resumable_sessions.lock().insert(
+                    thread_id.to_string(),
+                    ResumableSession {
+                        session_id: handle.session_id.clone(),
+                        model: handle.model.clone(),
+                        cwd: handle.cwd.clone(),
+                    },
+                );
+            } else {
+                self.resumable_sessions.lock().remove(thread_id);
+            }
+            let _ = self.teardown_session(handle);
+        }
+        Ok(())
     }
 
     async fn resolve_binary(&self, home: &Path) -> Result<PathBuf, String> {
@@ -705,19 +803,71 @@ impl AcpManager {
         outer_cancel: Option<&CancellationToken>,
         preferred_model: Option<&str>,
     ) -> Result<SessionClient, String> {
+        let permission_mode = self.thread_permission_mode(thread_id);
+        self.ensure_session_with_mode(
+            thread_id,
+            cwd,
+            home,
+            emitter,
+            outer_cancel,
+            preferred_model,
+            &permission_mode,
+        )
+        .await
+    }
+
+    async fn ensure_session_with_mode(
+        &self,
+        thread_id: &str,
+        cwd: &Path,
+        home: &Path,
+        emitter: Arc<dyn AcpEmitter>,
+        outer_cancel: Option<&CancellationToken>,
+        preferred_model: Option<&str>,
+        permission_mode: &str,
+    ) -> Result<SessionClient, String> {
+        let permission_mode = normalize_permission_mode(permission_mode);
         if let Some(client) = self.session_client_at(thread_id, cwd) {
-            return Ok(client);
+            if client.permission_mode.as_str() == permission_mode {
+                return Ok(client);
+            }
         }
         let _guard = self.create_lock.lock().await;
         if let Some(client) = self.session_client_at(thread_id, cwd) {
-            return Ok(client);
+            if client.permission_mode.as_str() == permission_mode {
+                return Ok(client);
+            }
         }
+        let mut resumable = self
+            .resumable_sessions
+            .lock()
+            .get(thread_id)
+            .cloned()
+            .filter(|session| session.cwd == cwd);
         // cwd 变了：旧 omp 子进程仍停在原工作区，必须停掉再按新目录重建。
         // 线程此时还存在，正在进行的回合要给 UI 收尾，否则界面会一直转圈。
         let stale = self.sessions.lock().remove(thread_id);
         if let Some(handle) = stale {
+            let cwd_changed = handle.cwd != cwd;
+            if !cwd_changed {
+                let session = ResumableSession {
+                    session_id: handle.session_id.clone(),
+                    model: handle.model.clone(),
+                    cwd: handle.cwd.clone(),
+                };
+                self.resumable_sessions
+                    .lock()
+                    .insert(thread_id.to_string(), session.clone());
+                resumable = Some(session);
+            } else {
+                self.resumable_sessions.lock().remove(thread_id);
+            }
+            let reason = if cwd_changed {
+                "工作区已切换，omp 会话已重启"
+            } else {
+                "权限模式已切换，omp 会话已重启"
+            };
             if let Some(active) = self.teardown_session(handle) {
-                let reason = "工作区已切换，omp 会话已重启";
                 let turn_id = active.turn_id.clone();
                 let message = active.finalize_error(reason);
                 emitter.persist_message(thread_id, &message);
@@ -733,14 +883,19 @@ impl AcpManager {
             }
             emitter.log(
                 "info",
-                &format!("工作区已切换，重启 omp 会话（{}）", cwd.display()),
+                &format!("{reason}（{}）", cwd.display()),
             );
         }
         let binary = self.resolve_binary(home).await?;
+        let auto_approval = if permission_mode == "auto" {
+            Some(self.ensure_auto_approval(&binary).await?)
+        } else {
+            None
+        };
         emitter.log(
             "info",
             &format!(
-                "启动 omp acp：{}（工作目录 {}）",
+                "启动 omp acp（{permission_mode}）：{}（工作目录 {}）",
                 binary.display(),
                 cwd.display()
             ),
@@ -748,6 +903,7 @@ impl AcpManager {
         let mut command = Command::new(&binary);
         command
             .arg("acp")
+            .args(["--approval-mode", omp_approval_mode(permission_mode)])
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -755,6 +911,13 @@ impl AcpManager {
             .kill_on_drop(true)
             // 独立进程组：停止会话时 SIGKILL 整棵进程树，避免孙进程留下。
             .process_group(0);
+        if let Some(layout) = &auto_approval {
+            command
+                .arg("--config")
+                .arg(&layout.overlay)
+                .env("PI_AUTO_APPROVAL_CONFIG_PATH", &layout.config)
+                .env("PI_AUTO_APPROVAL_LOGS_DIR", &layout.logs);
+        }
         let mut child = command
             .spawn()
             .map_err(|error| format!("无法启动 omp acp：{error}"))?;
@@ -831,10 +994,24 @@ impl AcpManager {
             {
                 emitter.log("info", &format!("omp ACP 已握手：v{version}"));
             }
-            let session_new = json!({
-                "cwd": cwd.display().to_string(),
-                "mcpServers": [],
-            });
+            let (method, params) = if let Some(session) = &resumable {
+                (
+                    "session/resume",
+                    json!({
+                        "sessionId": session.session_id,
+                        "cwd": cwd.display().to_string(),
+                        "mcpServers": [],
+                    }),
+                )
+            } else {
+                (
+                    "session/new",
+                    json!({
+                        "cwd": cwd.display().to_string(),
+                        "mcpServers": [],
+                    }),
+                )
+            };
             tokio::time::timeout(
                 SESSION_INIT_TIMEOUT,
                 request_json(
@@ -842,12 +1019,12 @@ impl AcpManager {
                     &next_id,
                     &pending,
                     &cancel,
-                    "session/new",
-                    session_new,
+                    method,
+                    params,
                 ),
             )
             .await
-            .map_err(|_| "omp session/new 超时".to_string())?
+            .map_err(|_| format!("omp {method} 超时"))?
         };
         // 外层引导令牌与整个握手竞速：取消时内联清理子进程并返回 Err，
         // 上层按「已取消」立即收尾，不必等握手超时（initialize/session/new
@@ -877,18 +1054,29 @@ impl AcpManager {
             return Err("omp acp 会话启动后立即退出".into());
         }
 
-        let session_id = new_result
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| "omp session/new 未返回 sessionId".to_string())?
-            .to_string();
-        let initial_catalog = parse_model_catalog(&new_result);
+        let session_id = if let Some(session) = &resumable {
+            session.session_id.clone()
+        } else {
+            new_result
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "omp session/new 未返回 sessionId".to_string())?
+                .to_string()
+        };
+        let initial_catalog = if resumable.is_some() {
+            parse_model_catalog(&new_result).or_else(|| self.model_catalog.lock().clone())
+        } else {
+            parse_model_catalog(&new_result)
+        };
         if let Some(catalog) = &initial_catalog {
             *self.model_catalog.lock() = Some(catalog.clone());
         }
-        let mut model =
-            parse_session_model(&new_result).unwrap_or_else(|| ACCEPTED_MODEL.to_string());
+        let mut model = if let Some(session) = &resumable {
+            parse_session_model(&new_result).unwrap_or_else(|| session.model.clone())
+        } else {
+            parse_session_model(&new_result).unwrap_or_else(|| ACCEPTED_MODEL.to_string())
+        };
         // 用户为线程挑过模型：在首个 prompt 前把会话配置切过去。omp 的
         // session/new 只读自身配置默认值，必须显式 set_config_option。
         if let Some(preferred) = preferred_model
@@ -946,6 +1134,7 @@ impl AcpManager {
         let handle = SessionHandle {
             session_id: session_id.clone(),
             model: model.clone(),
+            permission_mode: permission_mode.to_string(),
             cwd: cwd.to_path_buf(),
             pid,
             writer: writer.clone(),
@@ -959,6 +1148,7 @@ impl AcpManager {
             handle_id,
         };
         self.sessions.lock().insert(thread_id.to_string(), handle);
+        self.resumable_sessions.lock().remove(thread_id);
 
         let watcher_ctx = ctx;
         tokio::spawn(async move {
@@ -975,6 +1165,7 @@ impl AcpManager {
         Ok(SessionClient {
             session_id,
             model,
+            permission_mode: permission_mode.to_string(),
             pid,
             handle_id,
             writer,
@@ -1012,6 +1203,7 @@ impl AcpManager {
             cwd,
             home,
         } = request;
+        let permission_mode = self.thread_permission_mode(&thread_id);
         // 用户消息带上附件路径：气泡缩略图、文件胶囊与历史重载都和 Mina 链路一致。
         let user = ChatMessage::user(text.clone(), None, images.clone(), files.clone());
         let mut assistant = ChatMessage::assistant(ACCEPTED_MODEL.to_string());
@@ -1036,6 +1228,7 @@ impl AcpManager {
                     busy: Arc::new(AtomicBool::new(true)),
                     token: CancellationToken::new(),
                     model,
+                    permission_mode,
                     text,
                     images,
                     files,
@@ -1111,13 +1304,14 @@ impl AcpManager {
             return;
         }
         let client = match self
-            .ensure_session(
+            .ensure_session_with_mode(
                 thread_id,
                 &boot.cwd,
                 &boot.home,
                 emitter.clone(),
                 Some(&boot.token),
                 boot.model.as_deref(),
+                &boot.permission_mode,
             )
             .await
         {
@@ -1265,6 +1459,7 @@ impl AcpManager {
     }
 
     pub fn stop(&self, thread_id: &str, emitter: Arc<dyn AcpEmitter>) -> Result<(), String> {
+        self.resumable_sessions.lock().remove(thread_id);
         let handle = self.sessions.lock().remove(thread_id);
         // 接管受理记录：取消引导令牌并复位忙碌位。引导中的任务看到记录被
         // 接管即静默中止，终态由本函数发射；已派发回合的 ActiveTurn 由
@@ -1315,6 +1510,7 @@ impl AcpManager {
     /// 避免已不存在的线程留下悬空错误事件。受理记录同样接管：引导中的
     /// 任务取消令牌后静默中止，不留下孤儿子进程。
     pub fn stop_silent(&self, thread_id: &str) {
+        self.resumable_sessions.lock().remove(thread_id);
         if let Some(record) = self.turns.lock().remove(thread_id) {
             record.token.cancel();
             record.busy.store(false, Ordering::SeqCst);
@@ -1352,6 +1548,7 @@ impl AcpManager {
 
     /// Kills every live session without emitting chat errors; used on app exit.
     pub fn shutdown(&self) {
+        self.resumable_sessions.lock().clear();
         let handles: Vec<SessionHandle> = {
             let mut sessions = self.sessions.lock();
             sessions.drain().map(|(_, handle)| handle).collect()
@@ -2376,6 +2573,124 @@ done"#,
         for (update, expected) in cases {
             assert_eq!(translate_update(&update), expected, "update: {update}");
         }
+    }
+
+    #[tokio::test]
+    async fn permission_mode_can_be_saved_without_omp_binary() {
+        let manager = AcpManager::new();
+        manager
+            .set_permission_mode(
+                "thread-without-omp",
+                "full",
+                Path::new("/tmp"),
+                Path::new("/definitely/missing/omp-home"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(manager.thread_permission_mode("thread-without-omp"), "full");
+    }
+
+    #[tokio::test]
+    async fn permission_modes_reconfigure_and_resume_acp_session() {
+        let root = temp_dir("permission-modes");
+        let log = root.join("protocol.log");
+        let script = root.join("omp");
+        write_script(
+            &script,
+            &format!(
+                r#"printf 'ARGS:%s\n' "$*" >> "{log}"
+while IFS= read -r line; do
+  printf 'RPC:%s\n' "$line" >> "{log}"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"agentCapabilities":{{"loadSession":true}}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"sess-mode","configOptions":[{{"id":"model","currentValue":"scripted-model"}}]}}}}\n' "$id"
+      ;;
+    *'"method":"session/resume"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
+      ;;
+  esac
+done"#,
+                log = log.display()
+            ),
+        );
+        let extension = root.join(
+            "omp-auto-approval-home/.omp/plugins/node_modules/omp-auto-approval/index.ts",
+        );
+        std::fs::create_dir_all(extension.parent().unwrap()).unwrap();
+        std::fs::write(&extension, "export default function () {}\n").unwrap();
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let manager = AcpManager::with_binary(script).with_support_dir(root.clone());
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+
+        let first = manager
+            .ensure_session_with_mode(
+                "thread-mode",
+                &cwd,
+                &root,
+                emitter.clone(),
+                None,
+                None,
+                "ask",
+            )
+            .await
+            .unwrap();
+        manager
+            .set_permission_mode("thread-mode", "auto", &cwd, &root)
+            .await
+            .unwrap();
+        let automatic = manager
+            .ensure_session_with_mode(
+                "thread-mode",
+                &cwd,
+                &root,
+                emitter.clone(),
+                None,
+                None,
+                "auto",
+            )
+            .await
+            .unwrap();
+        assert_eq!(automatic.session_id, first.session_id);
+        assert_eq!(automatic.permission_mode, "auto");
+
+        manager
+            .set_permission_mode("thread-mode", "full", &cwd, &root)
+            .await
+            .unwrap();
+        let full = manager
+            .ensure_session_with_mode(
+                "thread-mode",
+                &cwd,
+                &root,
+                emitter.clone(),
+                None,
+                None,
+                "full",
+            )
+            .await
+            .unwrap();
+        assert_eq!(full.session_id, first.session_id);
+        assert_eq!(full.model, "scripted-model");
+        assert_eq!(full.permission_mode, "full");
+        manager.stop("thread-mode", emitter).unwrap();
+
+        let protocol = std::fs::read_to_string(&log).unwrap();
+        assert!(protocol.contains("ARGS:acp --approval-mode always-ask"));
+        assert!(protocol.contains("ARGS:acp --approval-mode yolo --config"));
+        assert!(protocol.contains("session/resume"));
+        let config: Value = serde_json::from_slice(
+            &std::fs::read(root.join("auto-approval/config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(config["mode"], "auto");
+        assert!(config["classifierModel"].is_null());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

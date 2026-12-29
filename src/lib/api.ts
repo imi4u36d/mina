@@ -8,6 +8,7 @@ import type {
   AdultFlag,
   AppSnapshot,
   AttachmentPick,
+  ChatPermissionMode,
   ChatSnapshot,
   DownloadTask,
   DraftOptions,
@@ -274,7 +275,7 @@ export const api = {
     call<ChatSnapshot>("set_chat_voice", { threadId, enabled }),
   setChatAgent: (threadId: string, agent: "mina" | "omp") =>
     call<ChatSnapshot>("set_chat_agent", { threadId, agent }),
-  setChatPermissionMode: (threadId: string, mode: "ask" | "full") =>
+  setChatPermissionMode: (threadId: string, mode: ChatPermissionMode) =>
     call<ChatSnapshot>("set_chat_permission_mode", { threadId, mode }),
   clearChat: () => call<ChatSnapshot>("clear_chat"),
   sendMessage: (args: {

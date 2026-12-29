@@ -1054,7 +1054,8 @@ export const useApp = create<AppStore>((set, get) => ({
         // threadId 在线上可能是数字，统一成字符串再用于事件关联与命令参数。
         const normalized = { ...request, threadId: String(request.threadId) };
         // 「完全访问」会话不弹框：直接以 allow 选项自动应答；没有可用的
-        // allow 选项时回退入队，仍走人工确认。
+        // allow 选项时回退入队，仍走人工确认。auto 由 omp 扩展审查，ACP
+        // 明确要求的人工审批请求仍进入队列。
         const mode = get().snapshot?.chat.threads.find(
           (thread) => thread.id === normalized.threadId,
         )?.permissionMode;

@@ -587,6 +587,8 @@ export interface ChatMessage {
   speechNote: string | null;
 }
 
+export type ChatPermissionMode = "ask" | "auto" | "full";
+
 export interface ChatThread {
   id: string;
   title: string;
@@ -597,8 +599,8 @@ export interface ChatThread {
   voiceReplies: boolean;
   /// 会话使用的对话引擎："mina" 走模型提供商；"omp" 通过 ACP 驱动 omp 编码 agent。
   agent?: "mina" | "omp";
-  /// omp 权限模式："ask" 逐条弹框确认工具权限请求（默认）；"full" 自动放行全部请求。
-  permissionMode?: "ask" | "full";
+  /// omp 权限模式："ask" 人工确认；"auto" 当前模型自动审批；"full" 自动放行。
+  permissionMode?: ChatPermissionMode;
   /// 该 omp 会话选定的模型（ACP config option `model`）；缺省沿用 omp 配置默认值。
   ompModel?: string | null;
   messages: ChatMessage[];

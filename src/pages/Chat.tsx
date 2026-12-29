@@ -84,6 +84,7 @@ import type {
   AcpPermissionRequest,
   AttachmentPick,
   ChatMessage,
+  ChatPermissionMode,
   EngineView,
   ModelRow,
   OmpModelCatalog,
@@ -454,13 +455,15 @@ export function ChatPage() {
     }
   };
 
-  const handleSetPermissionMode = async (nextMode: "ask" | "full") => {
+  const handleSetPermissionMode = async (nextMode: ChatPermissionMode) => {
     if (!activeThread) return;
     if ((activeThread.permissionMode ?? "ask") === nextMode) return;
     try {
       const nextChat = await api.setChatPermissionMode(activeThread.id, nextMode);
       applyChat(nextChat);
-      if (nextMode === "full") {
+      if (nextMode === "auto") {
+        toast("info", t("chat.ompPermissionAutoEnabled"));
+      } else if (nextMode === "full") {
         toast("info", t("chat.ompPermissionFullEnabled"));
       }
     } catch (error) {
@@ -2038,8 +2041,8 @@ function ChatComposer({
   onSend: () => void;
   onStop: () => void;
   agent: "mina" | "omp";
-  permissionMode: "ask" | "full";
-  onPermissionModeChange: (mode: "ask" | "full") => void;
+  permissionMode: ChatPermissionMode;
+  onPermissionModeChange: (mode: ChatPermissionMode) => void;
   workspaceName: string | null;
   workspacePath: string | null;
   onSelectWorkspace: (path: string | null) => void;
@@ -2571,13 +2574,22 @@ function ChatComposer({
                     mode:
                       permissionMode === "full"
                         ? t("chat.ompPermissionFull")
-                        : t("chat.ompPermissionAsk"),
+                        : permissionMode === "auto"
+                          ? t("chat.ompPermissionAuto")
+                          : t("chat.ompPermissionAsk"),
                   })}
                   options={[
                     {
                       value: "ask",
                       icon: "shield",
                       label: t("chat.ompPermissionAsk"),
+                    },
+                    {
+                      value: "auto",
+                      icon: "sparkles",
+                      tone: "info",
+                      label: t("chat.ompPermissionAuto"),
+                      description: t("chat.ompPermissionAutoHint"),
                     },
                     {
                       value: "full",

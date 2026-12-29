@@ -132,6 +132,7 @@ impl AppState {
         let voices = crate::voices::VoiceStore::load(&paths);
         let workspaces = WorkspaceStore::load(&paths);
         let upstream = crate::upstream::UpstreamChecker::new(&paths);
+        let acp = crate::acp::AcpManager::new().with_support_dir(paths.support.clone());
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()
@@ -157,7 +158,7 @@ impl AppState {
             }),
             gateway_cancel: parking_lot::Mutex::new(None),
             omp_op: tokio::sync::Mutex::new(()),
-            acp: Arc::new(crate::acp::AcpManager::new()),
+            acp: Arc::new(acp),
             downloads,
             packs_installer: Arc::new(crate::packs::PackInstaller::new()),
             providers,
