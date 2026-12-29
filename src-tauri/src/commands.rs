@@ -860,6 +860,7 @@ pub async fn send_message(
     workspace_id: Option<String>,
     persona_id: Option<String>,
     voice_replies: Option<bool>,
+    thread_id: Option<String>,
 ) -> Result<SendReceipt, String> {
     let state = state.inner().clone();
     send_chat_impl(
@@ -872,6 +873,7 @@ pub async fn send_message(
         workspace_id,
         Some(persona_id),
         voice_replies,
+        thread_id,
     )
     .await
 }
@@ -887,6 +889,7 @@ pub async fn send_chat_impl(
     workspace_id: Option<String>,
     persona_override: Option<Option<String>>,
     voice_replies: Option<bool>,
+    thread_id: Option<String>,
 ) -> Result<SendReceipt, String> {
     if !engine.starts_with("provider:") {
         return Err("MINA 是模型提供商 Agent，只能通过设置中配置的模型提供商对话".into());
@@ -913,7 +916,9 @@ pub async fn send_chat_impl(
     if text.trim().is_empty() && images.is_empty() && files.is_empty() {
         return Err("消息是空的".into());
     }
-    let mut thread = state.chat.ensure_thread(workspace_id);
+    let mut thread = state
+        .chat
+        .resolve_thread(thread_id.as_deref(), workspace_id)?;
     let first_turn = thread.messages.is_empty();
     if thread.messages.is_empty() {
         let resolved = match persona_override {
@@ -1219,6 +1224,7 @@ pub async fn generate_video(
     prompt: String,
     images: Option<Vec<String>>,
     workspace_id: Option<String>,
+    thread_id: Option<String>,
 ) -> Result<SendReceipt, String> {
     let state = state.inner().clone();
     if !engine.starts_with("provider:") {
@@ -1227,7 +1233,9 @@ pub async fn generate_video(
     if prompt.trim().is_empty() && images.as_ref().map(|rows| rows.is_empty()).unwrap_or(true) {
         return Err("描述是空的".into());
     }
-    let thread = state.chat.ensure_thread(workspace_id);
+    let thread = state
+        .chat
+        .resolve_thread(thread_id.as_deref(), workspace_id)?;
     let first_turn = thread.messages.is_empty();
     let turn_persona_id = thread
         .persona_id
@@ -1404,6 +1412,7 @@ pub async fn acp_send(
     text: String,
     images: Option<Vec<String>>,
     files: Option<Vec<crate::chat::UserAttachment>>,
+    thread_id: Option<String>,
 ) -> Result<SendReceipt, String> {
     let state = state.inner().clone();
     sync_acp_model_policy(&state);
@@ -1424,7 +1433,9 @@ pub async fn acp_send(
             return Err(format!("不支持的附件格式: {image}"));
         }
     }
-    let thread = state.chat.ensure_thread(workspace_id.clone());
+    let thread = state
+        .chat
+        .resolve_thread(thread_id.as_deref(), workspace_id.clone())?;
     state.chat.set_agent(&thread.id, "omp");
     state
         .acp

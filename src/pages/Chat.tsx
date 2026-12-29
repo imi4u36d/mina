@@ -53,6 +53,7 @@ import {
   AttachmentChip,
   Composer,
   ComposerAction,
+  ComposerQueue,
   ComposerToggle,
   PermissionPicker,
   SendButton,
@@ -72,6 +73,7 @@ import i18n from "../i18n";
 import { api, errorMessage } from "../lib/api";
 import { resolvePersonaId } from "../lib/defaults";
 import { takeAttachmentQuota } from "../lib/drop";
+import { queuePreviewText } from "../lib/inputQueue";
 import {
   MAX_ATTACHMENT_TEXT_BYTES,
   attachmentExt,
@@ -90,6 +92,7 @@ import type {
   OmpModelCatalog,
   OmpModelOption,
   Persona,
+  QueuedMessage,
   Settings,
   UserAttachment,
 } from "../lib/types";
@@ -100,6 +103,9 @@ const MAX_ATTACHMENTS = 4;
 
 /// omp 模型目录尚未加载时共享的空列表，避免每次渲染分配新数组。
 const EMPTY_OMP_MODELS: OmpModelOption[] = [];
+
+/// 当前会话无排队消息时共享的空数组，避免选择器每次返回新引用。
+const EMPTY_QUEUE: QueuedMessage[] = [];
 /// 有些截图工具会在剪贴板里顺带留一段图片名；只有这种文字才让位给位图，
 /// 普通整句正文仍然走正常粘贴。
 function looksLikeImageReference(text: string): boolean {
@@ -177,6 +183,11 @@ export function ChatPage() {
   const switchOmpModel = useApp((state) => state.switchOmpModel);
   const generateVideo = useApp((state) => state.generateVideo);
   const stop = useApp((state) => state.stop);
+  const enqueueMessage = useApp((state) => state.enqueueMessage);
+  const removeQueuedMessage = useApp((state) => state.removeQueuedMessage);
+  const clearQueuedMessages = useApp((state) => state.clearQueuedMessages);
+  const recallQueuedMessage = useApp((state) => state.recallQueuedMessage);
+  const sendQueuedNow = useApp((state) => state.sendQueuedNow);
   const toast = useApp((state) => state.toast);
   const draft = useApp((state) => state.composerDraft);
   const setDraft = useApp((state) => state.setComposerDraft);
@@ -221,6 +232,14 @@ export function ChatPage() {
     return found?.turnId ?? null;
   });
   const streaming = Boolean(activeTurnId);
+  const queuedItems = useApp((state) => {
+    const id = state.snapshot?.chat.activeThreadId;
+    return id ? (state.queuedMessages[id] ?? EMPTY_QUEUE) : EMPTY_QUEUE;
+  });
+  const dispatchingQueueId = useApp((state) => {
+    const id = state.snapshot?.chat.activeThreadId;
+    return id ? (state.immediateQueueTarget[id] ?? null) : null;
+  });
   const livePhase =
     phase && phase.threadId === activeThreadId ? phase.phase : null;
 
@@ -363,6 +382,8 @@ export function ChatPage() {
     };
     const observer = new ResizeObserver(scheduleStick);
     observer.observe(content);
+    const element = scrollRef.current;
+    if (element) observer.observe(element);
     return () => {
       observer.disconnect();
       if (scrollRafRef.current !== null) {
@@ -538,7 +559,38 @@ export function ChatPage() {
     if (sendingRef.current) return;
     const text = draft.trim();
     if (!text && images.length === 0 && files.length === 0) return;
-    if (streaming) return;
+    if (streaming) {
+      if (!activeThreadId) return;
+      if (!isOmp) {
+        if (videoMode && videoCapable) {
+          if (files.length) {
+            toast("warning", t("chat.videoFilesUnsupported"));
+            return;
+          }
+        } else if (!engine || !model) {
+          toast("warning", t("chat.needModel"));
+          return;
+        }
+      }
+      enqueueMessage({
+        threadId: activeThreadId,
+        text,
+        images: images.slice(),
+        files: files.slice(),
+        agent: isOmp ? "omp" : "mina",
+        videoMode: !isOmp && videoMode && videoCapable,
+        personaId: activePersonaId,
+        voiceReplies: voiceMode,
+      });
+      setDraft("");
+      setImages([]);
+      setFiles([]);
+      if (!isOmp && videoMode && videoCapable && supportsChat) {
+        setVideoMode(false);
+      }
+      requestAnimationFrame(() => textareaRef.current?.focus());
+      return;
+    }
     if (isOmp) {
       await doSend(
         text,
@@ -579,6 +631,48 @@ export function ChatPage() {
     );
   };
 
+  const handleRecallQueued = (itemId?: string) => {
+    if (!activeThreadId) return;
+    const currentText = draft.trim();
+    const hasCurrentDraft =
+      currentText.length > 0 || images.length > 0 || files.length > 0;
+    const stash = hasCurrentDraft
+      ? {
+          threadId: activeThreadId,
+          text: currentText,
+          images: images.slice(),
+          files: files.slice(),
+          agent: (isOmp ? "omp" : "mina") as "mina" | "omp",
+          videoMode: !isOmp && videoMode && videoCapable,
+          personaId: activePersonaId,
+          voiceReplies: voiceMode,
+        }
+      : null;
+    const recalled = recallQueuedMessage(activeThreadId, itemId, stash);
+    if (!recalled) return;
+    setDraft(recalled.text);
+    setImages(recalled.images);
+    setFiles(recalled.files);
+    if (!isOmp && videoCapable) {
+      setVideoMode(recalled.videoMode);
+    }
+    requestAnimationFrame(() => {
+      const area = textareaRef.current;
+      if (!area) return;
+      area.focus();
+      const caret = recalled.text.length;
+      area.setSelectionRange(caret, caret);
+    });
+  };
+
+  const handleSendQueuedNow = (itemId: string) => {
+    if (!activeThreadId) return;
+    stickRef.current = true;
+    void sendQueuedNow(activeThreadId, itemId).then(() => {
+      requestAnimationFrame(() => scrollToBottom(scrollRef));
+    });
+  };
+
   const insertNewline = () => {
     const area = textareaRef.current;
     const start = area?.selectionStart ?? draft.length;
@@ -590,6 +684,21 @@ export function ChatPage() {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      event.key === "ArrowUp" &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      draft.length === 0 &&
+      images.length === 0 &&
+      files.length === 0 &&
+      queuedItems.length > 0
+    ) {
+      event.preventDefault();
+      handleRecallQueued();
+      return;
+    }
     if (
       event.metaKey &&
       !event.shiftKey &&
@@ -989,6 +1098,16 @@ export function ChatPage() {
               onDrop={handleComposerDrop}
               streaming={streaming}
               sending={sending}
+              queuedItems={queuedItems}
+              dispatchingQueueId={dispatchingQueueId}
+              onSendQueuedNow={handleSendQueuedNow}
+              onEditQueued={handleRecallQueued}
+              onRemoveQueued={(itemId) => {
+                if (activeThreadId) removeQueuedMessage(activeThreadId, itemId);
+              }}
+              onClearQueued={() => {
+                if (activeThreadId) clearQueuedMessages(activeThreadId);
+              }}
               engine={engine}
               model={model}
               ompModel={ompModel}
@@ -2002,6 +2121,12 @@ function ChatComposer({
   onDrop,
   streaming,
   sending,
+  queuedItems,
+  dispatchingQueueId,
+  onSendQueuedNow,
+  onEditQueued,
+  onRemoveQueued,
+  onClearQueued,
   engine,
   model,
   ompModel,
@@ -2062,6 +2187,12 @@ function ChatComposer({
   onDrop: (event: DragEvent<HTMLDivElement>) => void;
   streaming: boolean;
   sending: boolean;
+  queuedItems: QueuedMessage[];
+  dispatchingQueueId: string | null;
+  onSendQueuedNow: (itemId: string) => void;
+  onEditQueued: (itemId: string) => void;
+  onRemoveQueued: (itemId: string) => void;
+  onClearQueued: () => void;
   engine: EngineView | null;
   model: string | null;
   ompModel: string | null;
@@ -2305,6 +2436,47 @@ function ChatComposer({
         streaming={streaming}
         dragging={dropActive}
         dropLabel={t("chat.dropAttachments")}
+        queue={
+          queuedItems.length > 0 ? (
+            <ComposerQueue
+              items={queuedItems.map((item) => ({
+                id: item.id,
+                preview: queuePreviewText(item.text),
+                fullText: item.text,
+                imageCount: item.images.length,
+                fileNames: item.files.map((file) => file.name),
+                videoMode: item.videoMode,
+              }))}
+              streaming={streaming}
+              dispatchingId={dispatchingQueueId}
+              title={t("chat.queueTitle")}
+              statusHint={
+                dispatchingQueueId
+                  ? t("chat.queueDispatchingHint")
+                  : streaming
+                    ? t("chat.queueAutoSendHint")
+                    : t("chat.queuePausedHint")
+              }
+              sendNowLabel={t("chat.queueSendNow")}
+              sendingNowLabel={t("chat.queueSendingNow")}
+              sendNowTooltip={
+                streaming
+                  ? t("chat.queueSendNowStreamingTooltip")
+                  : t("chat.queueSendNowIdleTooltip")
+              }
+              editTooltip={t("chat.queueEditTooltip")}
+              removeTooltip={t("chat.queueRemoveTooltip")}
+              clearAllLabel={t("chat.queueClearAll")}
+              imageCountLabel={(count) => t("chat.queueImageCount", { count })}
+              fileCountLabel={(count) => t("chat.queueFileCount", { count })}
+              videoLabel={t("chat.video")}
+              onSendNow={onSendQueuedNow}
+              onEdit={onEditQueued}
+              onRemove={onRemoveQueued}
+              onClearAll={onClearQueued}
+            />
+          ) : null
+        }
         attachments={
           totalAttachments > 0 ? (
             <AnimatePresence initial={false}>
@@ -2682,6 +2854,28 @@ function ChatComposer({
                 onThinkingChange={onThinkingChange}
               />
             )}
+            <AnimatePresence initial={false}>
+              {streaming && canSend ? (
+                <motion.span
+                  key="queue-send"
+                  initial={{ opacity: 0, scale: 0.85, x: 4 }}
+                  animate={{ opacity: 1, scale: 1, x: 0 }}
+                  exit={{ opacity: 0, scale: 0.85, x: 4 }}
+                  transition={springs.snappy}
+                  className="inline-flex shrink-0"
+                >
+                  <SendButton
+                    size="md"
+                    shape="pill"
+                    state="ready"
+                    label={t("chat.queueMessage")}
+                    tooltip={t("chat.queueMessageTooltip")}
+                    shortcut="⏎"
+                    onClick={onSend}
+                  />
+                </motion.span>
+              ) : null}
+            </AnimatePresence>
             <SendButton
               size="md"
               state={sendState}
@@ -2711,13 +2905,19 @@ function ChatComposer({
           onCompositionStart={handleCompositionStart}
           onCompositionEnd={handleCompositionEnd}
           placeholder={
-            omp
-              ? t("chat.ompPlaceholder")
-              : videoMode
-                ? t("chat.videoPlaceholder")
-                : voiceMode
-                  ? t("chat.voicePlaceholder")
-                  : t("chat.inputPlaceholder")
+            streaming
+              ? queuedItems.length > 0
+                ? t("chat.queueContinuePlaceholder")
+                : omp
+                  ? t("chat.ompQueuePlaceholder")
+                  : t("chat.queuePlaceholder")
+              : omp
+                ? t("chat.ompPlaceholder")
+                : videoMode
+                  ? t("chat.videoPlaceholder")
+                  : voiceMode
+                    ? t("chat.voicePlaceholder")
+                    : t("chat.inputPlaceholder")
           }
           rows={1}
           className="w-full resize-none bg-transparent text-[14.5px] leading-[1.62] text-ink caret-ink placeholder:text-ink3 focus:outline-none [&::-webkit-scrollbar]:hidden"

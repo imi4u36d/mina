@@ -645,6 +645,20 @@ export interface ChatSnapshot {
   conversation: ChatMessage[];
 }
 
+/// 一条在输入框上方排队待发送的用户消息（按 threadId 分桶，FIFO 顺序）。
+export interface QueuedMessage {
+  id: string;
+  threadId: string;
+  text: string;
+  images: string[];
+  files: AttachmentPick[];
+  agent: "mina" | "omp";
+  videoMode: boolean;
+  personaId: string | null;
+  voiceReplies: boolean;
+  createdAt: number;
+}
+
 export interface Workspace {
   path: string;
   name: string;

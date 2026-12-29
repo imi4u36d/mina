@@ -19,6 +19,210 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const DIST = path.join(ROOT, "dist");
 const BRIDGE = path.join(ROOT, "scripts/screenshots/mock-bridge.js");
 
+async function assertChatQueue(page) {
+  const msg1 = "第一条排队消息：补充单元测试";
+  const msg2 = "第二条排队消息：检查深色模式边框";
+  const msg3 = "第三条排队消息：顺便整理变更说明";
+  const seedTurnId = "queue-seed-turn-1";
+
+  const started = await page.evaluate((turnId) => {
+    const chat = window.__MINA_FIXTURES__.snapshot.chat;
+    const threadId = chat.activeThreadId ?? chat.threads[0]?.id;
+    if (!threadId) return null;
+    const now = Date.now() / 1000;
+    const base = {
+      model: "gpt-4.1-mini",
+      personaId: null,
+      createdAt: now,
+      promptTokens: null,
+      completionTokens: null,
+      reasoningTokens: null,
+      cachedTokens: null,
+      finishReason: null,
+      seconds: null,
+      tokensPerSecond: null,
+      firstTokenSeconds: null,
+      thinkingSeconds: null,
+      reasoning: null,
+      interrupted: false,
+      error: null,
+      toolCalls: [],
+      toolResults: [],
+      toolProtocol: null,
+      attachmentNames: [],
+      userImagePaths: [],
+      userFiles: [],
+      imagePaths: [],
+      imagePath: null,
+      imageNote: null,
+      videoPath: null,
+      videoNote: null,
+      speechPaths: [],
+      speechPath: null,
+      speechNote: null,
+    };
+    const ok = window.__MINA_MOCK__.fire("chat://start", {
+      threadId,
+      turnId,
+      workspaceId: null,
+      personaId: null,
+      voiceReplies: false,
+      title: "",
+      user: { ...base, id: `${turnId}-u`, role: "user", content: "先帮我看下当前实现", streaming: false },
+      assistant: { ...base, id: turnId, role: "assistant", content: "正在整理方案…", streaming: true },
+      engine: "provider:openai-main",
+      model: "gpt-4.1-mini",
+      kind: "chat",
+    });
+    return ok ? threadId : null;
+  }, seedTurnId);
+  if (!started) throw new Error("chat://start 没有送达或缺少 activeThreadId");
+
+  const textarea = page.locator("textarea");
+  await textarea.waitFor({ timeout: 3000 });
+  await textarea.fill(msg1);
+  await textarea.press("Enter");
+  await page.getByText("待发送队列").waitFor({ timeout: 3000 });
+  await page.getByText(msg1).waitFor({ timeout: 3000 });
+  if ((await page.getByRole("button", { name: "立即发送" }).count()) !== 1) {
+    throw new Error("第一条排队后立即发送按钮数量不为 1");
+  }
+  if ((await textarea.inputValue()) !== "") {
+    throw new Error("排队后输入框未清空");
+  }
+
+  await textarea.fill(msg2);
+  await page.getByRole("button", { name: "排队" }).click();
+  await page.getByText(msg2).waitFor({ timeout: 3000 });
+  if ((await page.getByRole("button", { name: "立即发送" }).count()) !== 2) {
+    throw new Error("第二条排队后立即发送按钮数量不为 2");
+  }
+
+  await textarea.focus();
+  await textarea.press("ArrowUp");
+  await page.waitForTimeout(100);
+  if ((await textarea.inputValue()) !== msg2) {
+    throw new Error(`ArrowUp 未召回队尾消息：${await textarea.inputValue()}`);
+  }
+  await page
+    .waitForFunction(
+      () =>
+        [...document.querySelectorAll("button")].filter((button) =>
+          button.textContent?.includes("立即发送"),
+        ).length === 1,
+      { timeout: 2000 },
+    )
+    .catch(() => {
+      throw new Error("ArrowUp 召回后队列数量未减为 1");
+    });
+  await textarea.press("Enter");
+  await page
+    .waitForFunction(
+      () =>
+        [...document.querySelectorAll("button")].filter((button) =>
+          button.textContent?.includes("立即发送"),
+        ).length === 2,
+      { timeout: 2000 },
+    )
+    .catch(() => {
+      throw new Error("重新排队后队列数量未恢复为 2");
+    });
+
+  await page.getByRole("button", { name: "立即发送" }).nth(1).click();
+  await page.waitForTimeout(120);
+  const stopped = await page.evaluate(
+    (turnId) =>
+      window.__MINA_MOCK__.calls.some(
+        (call) => call.command === "stop_message" && call.args?.turnId === turnId,
+      ),
+    seedTurnId,
+  );
+  if (!stopped) throw new Error("点击立即发送未调用 stop_message");
+
+  await page.evaluate(
+    ({ threadId, turnId }) => {
+      const now = Date.now() / 1000;
+      window.__MINA_MOCK__.fire("chat://done", {
+        threadId,
+        turnId,
+        interrupted: true,
+        duration: 0.4,
+        message: {
+          id: turnId,
+          role: "assistant",
+          content: "正在整理方案…",
+          model: "gpt-4.1-mini",
+          personaId: null,
+          createdAt: now,
+          promptTokens: null,
+          completionTokens: null,
+          reasoningTokens: null,
+          cachedTokens: null,
+          finishReason: "stop",
+          seconds: 0.4,
+          tokensPerSecond: null,
+          firstTokenSeconds: null,
+          thinkingSeconds: null,
+          reasoning: null,
+          streaming: false,
+          interrupted: true,
+          error: null,
+          toolCalls: [],
+          toolResults: [],
+          toolProtocol: null,
+          attachmentNames: [],
+          userImagePaths: [],
+          userFiles: [],
+          imagePaths: [],
+          imagePath: null,
+          imageNote: null,
+          videoPath: null,
+          videoNote: null,
+          speechPaths: [],
+          speechPath: null,
+          speechNote: null,
+        },
+      });
+    },
+    { threadId: started, turnId: seedTurnId },
+  );
+  await page.waitForTimeout(180);
+
+  const dispatched = await page.evaluate(
+    ({ threadId, text }) =>
+      window.__MINA_MOCK__.calls.some(
+        (call) =>
+          call.command === "send_message" &&
+          call.args?.threadId === threadId &&
+          call.args?.text === text,
+      ),
+    { threadId: started, text: msg2 },
+  );
+  if (!dispatched) {
+    throw new Error("当前回合取消后未立即派发目标排队消息");
+  }
+  if ((await page.getByRole("button", { name: "立即发送" }).count()) !== 1) {
+    throw new Error("立即发送后未保留其余排队消息");
+  }
+  await page.getByText(msg1).waitFor({ timeout: 2000 });
+
+  await textarea.fill(msg3);
+  await textarea.press("Enter");
+  await page.getByText(msg3).waitFor({ timeout: 3000 });
+  await page
+    .waitForFunction(
+      () =>
+        [...document.querySelectorAll("button")].filter((button) =>
+          button.textContent?.includes("立即发送"),
+        ).length === 2,
+      { timeout: 2000 },
+    )
+    .catch(() => {
+      throw new Error("截图前队列未包含 2 条消息");
+    });
+  await page.waitForTimeout(450);
+}
+
 const SHOTS = [
   { name: "chat", page: "chat", theme: "light" },
   {
@@ -209,6 +413,8 @@ const SHOTS = [
     },
   },
   { name: "chat-dark", page: "chat", theme: "dark" },
+  { name: "chat-queue", page: "chat", theme: "light", assert: assertChatQueue },
+  { name: "chat-queue-dark", page: "chat", theme: "dark", assert: assertChatQueue },
   { name: "settings-dark", page: "settings", theme: "dark" },
 ];
 

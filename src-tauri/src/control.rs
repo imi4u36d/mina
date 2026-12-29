@@ -419,6 +419,7 @@ async fn chat_send(
         body.workspace_id,
         None,
         body.voice_replies,
+        None,
     )
     .await
     {

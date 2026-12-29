@@ -17,8 +17,10 @@
   // 事件名 → listen 注册的回调 id；配合 __MINA_MOCK__.fire 让渲染脚本
   // 模拟后端向已挂载的页面推事件（如后台生成完成后的 chat://threads）。
   const listeners = new Map();
+  const calls = [];
   let callbackId = 1;
   let eventId = 1;
+  let mockTurnSeq = 1;
 
   const allModels = () => snapshot.engines?.flatMap((engine) => engine.models ?? []) ?? [];
 
@@ -80,6 +82,64 @@
     acp_cancel: () => null,
     acp_stop: () => null,
     acp_respond_permission: () => null,
+    send_message: (args) => {
+      const now = Date.now() / 1000;
+      const turnId = `mock-turn-${mockTurnSeq++}`;
+      const threadId = args?.threadId ?? snapshot.chat?.activeThreadId ?? "thread-1";
+      const user = {
+        id: `${turnId}-u`,
+        role: "user",
+        content: args?.text ?? "",
+        model: args?.model ?? null,
+        personaId: args?.personaId ?? null,
+        createdAt: now,
+        promptTokens: null,
+        completionTokens: null,
+        reasoningTokens: null,
+        cachedTokens: null,
+        finishReason: null,
+        seconds: null,
+        tokensPerSecond: null,
+        firstTokenSeconds: null,
+        thinkingSeconds: null,
+        reasoning: null,
+        streaming: false,
+        interrupted: false,
+        error: null,
+        toolCalls: [],
+        toolResults: [],
+        toolProtocol: null,
+        attachmentNames: [],
+        userImagePaths: args?.images ?? [],
+        userFiles: args?.files ?? [],
+        imagePaths: [],
+        imagePath: null,
+        imageNote: null,
+        videoPath: null,
+        videoNote: null,
+        speechPaths: [],
+        speechPath: null,
+        speechNote: null,
+      };
+      const assistant = {
+        ...user,
+        id: turnId,
+        role: "assistant",
+        content: "",
+        userImagePaths: [],
+        userFiles: [],
+        streaming: true,
+      };
+      return {
+        threadId,
+        turnId,
+        workspaceId: args?.workspaceId ?? null,
+        personaId: args?.personaId ?? null,
+        user,
+        assistant,
+      };
+    },
+    stop_message: () => true,
     // omp 模型目录与切换：code 模式模型选择器读取 omp ACP configOptions。
     acp_models: () => ({
       current: "magpie/opencode-go/deepseek-v4.1-flash",
@@ -163,6 +223,7 @@
     // `getCurrentWindow()` 读这里；标签与 tauri.conf.json 的主窗口一致。
     metadata: { currentWindow: { label: "main" } },
     invoke(command, args) {
+      calls.push({ command, args });
       const route = routes[command];
       if (route) return Promise.resolve(route(args));
       window.__MINA_MOCK__.unknown.add(command);
@@ -184,6 +245,7 @@
 
   window.__MINA_MOCK__ = {
     unknown: new Set(),
+    calls,
     commands: Object.keys(routes),
     // 渲染脚本钩子：按 Tauri 事件的载荷形状（{ payload }）调用已注册的
     // 监听回调；没有监听者时返回 false，便于断言区分「没订阅」与「订阅了」。

@@ -17,6 +17,20 @@ import {
   isImageModel,
   isSpeechModel,
 } from "./lib/capabilities";
+import {
+  clearImmediateTarget,
+  clearThreadQueue,
+  enqueueMessage as enqueueQueuedItem,
+  pruneQueuesForThreads,
+  recallQueued,
+  removeQueuedMessage as removeQueuedItem,
+  resolveTurnDoneAction,
+  restoreQueuedMessage,
+  setImmediateTarget,
+  takeQueuedMessage,
+  type ImmediateTargetMap,
+  type QueuedMessageMap,
+} from "./lib/inputQueue";
 import { copyText, hasToolMarkupHint, shortModel } from "./lib/format";
 import i18n from "./i18n";
 import type {
@@ -36,6 +50,7 @@ import type {
   Persona,
   ProviderDefaults,
   ProviderView,
+  QueuedMessage,
   RuntimeView,
   Settings,
   ToolActivity,
@@ -184,6 +199,8 @@ interface AppStore {
   /// 它，两处的数字与更新节奏始终一致。
   liveDecodeRate: StabilizedRate;
   streaming: Record<string, StreamState>;
+  queuedMessages: QueuedMessageMap;
+  immediateQueueTarget: ImmediateTargetMap;
   chatPhase: { threadId: string; turnId: string; phase: string } | null;
   /// 当前由后端原生播放器播放的语音文件；null 表示没有在播。
   speechPlayback: { path: string; playing: boolean } | null;
@@ -221,20 +238,38 @@ interface AppStore {
     personaId?: string | null,
     voiceReplies?: boolean,
     files?: UserAttachment[],
+    threadId?: string | null,
   ) => Promise<boolean>;
   /// omp 编码会话发送：workspaceId 决定 omp 进程的工作目录；images/files 为附件。
   sendAcp: (
     text: string,
     images?: string[],
     files?: UserAttachment[],
+    threadId?: string | null,
   ) => Promise<boolean>;
   respondPermission: (
     threadId: string,
     requestId: number,
     optionId: string | null,
   ) => Promise<void>;
-  generateVideo: (prompt: string, images?: string[]) => Promise<boolean>;
-  stop: (turnId: string) => Promise<void>;
+  generateVideo: (
+    prompt: string,
+    images?: string[],
+    threadId?: string | null,
+  ) => Promise<boolean>;
+  stop: (
+    turnId: string,
+    options?: { keepImmediateTarget?: boolean },
+  ) => Promise<boolean>;
+  enqueueMessage: (draft: Omit<QueuedMessage, "id" | "createdAt">) => QueuedMessage;
+  removeQueuedMessage: (threadId: string, itemId: string) => void;
+  clearQueuedMessages: (threadId: string) => void;
+  recallQueuedMessage: (
+    threadId: string,
+    itemId?: string,
+    stash?: Omit<QueuedMessage, "id" | "createdAt"> | null,
+  ) => QueuedMessage | null;
+  sendQueuedNow: (threadId: string, itemId: string) => Promise<void>;
   toast: (kind: ToastKind, message: string) => void;
   setComposerDraft: (draft: string) => void;
   setLogsPaused: (paused: boolean) => void;
@@ -250,6 +285,107 @@ interface AppStore {
 
 let initialized = false;
 let switchGeneration = 0;
+const drainingThreads = new Set<string>();
+let queuedIdSeq = 0;
+
+function nextQueuedId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  queuedIdSeq += 1;
+  return `queued-${Date.now()}-${queuedIdSeq}`;
+}
+
+async function dispatchQueuedItem(
+  threadId: string,
+  itemId: string,
+): Promise<void> {
+  if (drainingThreads.has(threadId)) return;
+  const state = useApp.getState();
+  const threadExists =
+    state.snapshot?.chat.threads.some((thread) => thread.id === threadId) ??
+    false;
+  if (!threadExists) {
+    const cleared = clearThreadQueue(
+      state.queuedMessages,
+      state.immediateQueueTarget,
+      threadId,
+    );
+    if (
+      cleared.queues !== state.queuedMessages ||
+      cleared.targets !== state.immediateQueueTarget
+    ) {
+      useApp.setState({
+        queuedMessages: cleared.queues,
+        immediateQueueTarget: cleared.targets,
+      });
+    }
+    return;
+  }
+  const isStreaming = Object.values(state.streaming).some(
+    (stream) => stream.threadId === threadId,
+  );
+  if (isStreaming) return;
+  const taken = takeQueuedMessage(
+    state.queuedMessages,
+    state.immediateQueueTarget,
+    threadId,
+    itemId,
+  );
+  if (!taken.item) return;
+
+  drainingThreads.add(threadId);
+  useApp.setState({
+    queuedMessages: taken.queues,
+    immediateQueueTarget: taken.targets,
+  });
+
+  const item = taken.item;
+  let ok = false;
+  try {
+    const fileAttachments: UserAttachment[] = item.files.map((file) => ({
+      path: file.path,
+      name: file.name,
+    }));
+    if (item.agent === "omp") {
+      ok = await useApp
+        .getState()
+        .sendAcp(item.text, item.images, fileAttachments, threadId);
+    } else if (item.videoMode) {
+      ok = await useApp
+        .getState()
+        .generateVideo(item.text, item.images, threadId);
+    } else {
+      ok = await useApp
+        .getState()
+        .send(
+          item.text,
+          item.images,
+          item.personaId,
+          item.voiceReplies,
+          fileAttachments,
+          threadId,
+        );
+    }
+  } finally {
+    drainingThreads.delete(threadId);
+  }
+
+  if (!ok) {
+    const latest = useApp.getState();
+    if (
+      latest.snapshot?.chat.threads.some((thread) => thread.id === threadId)
+    ) {
+      useApp.setState({
+        queuedMessages: restoreQueuedMessage(
+          latest.queuedMessages,
+          item,
+          taken.index,
+        ),
+      });
+    }
+  }
+}
 
 /// 日志和下载进度都是高频事件。逐条 set 会让顶栏和当前页面按事件频率
 /// 重渲染，所以先攒起来，再以 ~10fps 合并写入；日志只碰独立的 logs 字段。
@@ -775,6 +911,8 @@ export const useApp = create<AppStore>((set, get) => ({
   engineThroughput: null,
   liveDecodeRate: { value: null, isLive: false, isHolding: false },
   streaming: {},
+  queuedMessages: {},
+  immediateQueueTarget: {},
   chatPhase: null,
   speechPlayback: null,
   acpPermissions: [],
@@ -991,10 +1129,27 @@ export const useApp = create<AppStore>((set, get) => ({
       on<Payloads["chat://done"]>("chat://done", (payload) => {
         clearPendingDelta(payload.turnId);
         markTurnFinished(payload.turnId);
-        const { snapshot, streaming, acpPermissions } = get();
+        const {
+          snapshot,
+          streaming,
+          acpPermissions,
+          queuedMessages,
+          immediateQueueTarget,
+          chatPhase,
+        } = get();
         if (!snapshot) return;
         const nextStreaming = { ...streaming };
         delete nextStreaming[payload.turnId];
+        const action = resolveTurnDoneAction(
+          queuedMessages,
+          immediateQueueTarget,
+          payload.threadId,
+          payload.interrupted,
+        );
+        const nextImmediateTargets = clearImmediateTarget(
+          immediateQueueTarget,
+          payload.threadId,
+        );
         // A round that finishes in the background updates its own thread only:
         // never append a reply for another thread into the open conversation.
         const viewing = payload.threadId === snapshot.chat.activeThreadId;
@@ -1014,18 +1169,29 @@ export const useApp = create<AppStore>((set, get) => ({
             },
           },
           streaming: nextStreaming,
-          chatPhase: null,
+          chatPhase:
+            chatPhase?.threadId === payload.threadId ? null : chatPhase,
+          immediateQueueTarget: nextImmediateTargets,
           acpPermissions: clearThreadPermissions(acpPermissions, payload.threadId),
         });
-        if (payload.interrupted) {
+        if (payload.interrupted && !action.suppressStopToast) {
           get().toast("info", i18n.t("app.generationStopped"));
         }
         scheduleMetricsRefresh();
+        if (action.kind === "dispatch") {
+          void dispatchQueuedItem(payload.threadId, action.itemId);
+        }
       }),
       on<Payloads["chat://error"]>("chat://error", (payload) => {
         clearPendingDelta(payload.turnId);
         markTurnFinished(payload.turnId);
-        const { snapshot, streaming, acpPermissions } = get();
+        const {
+          snapshot,
+          streaming,
+          acpPermissions,
+          immediateQueueTarget,
+          chatPhase,
+        } = get();
         if (!snapshot) return;
         const nextStreaming = { ...streaming };
         delete nextStreaming[payload.turnId];
@@ -1046,7 +1212,12 @@ export const useApp = create<AppStore>((set, get) => ({
             },
           },
           streaming: nextStreaming,
-          chatPhase: null,
+          chatPhase:
+            chatPhase?.threadId === payload.threadId ? null : chatPhase,
+          immediateQueueTarget: clearImmediateTarget(
+            immediateQueueTarget,
+            payload.threadId,
+          ),
           acpPermissions: clearThreadPermissions(acpPermissions, payload.threadId),
         });
         get().toast("error", payload.message);
@@ -1131,22 +1302,31 @@ export const useApp = create<AppStore>((set, get) => ({
         });
       }),
       on<Payloads["chat://threads"]>("chat://threads", (chat) => {
-        const { snapshot, streaming } = get();
+        const { snapshot, streaming, queuedMessages, immediateQueueTarget } =
+          get();
         if (!snapshot) return;
+        const validIds = new Set(chat.threads.map((thread) => thread.id));
+        const pruned = pruneQueuesForThreads(
+          queuedMessages,
+          immediateQueueTarget,
+          validIds,
+        );
         // Never clobber a live placeholder with an older persisted copy.
         const live = Object.values(streaming).some(
           (stream) => stream.threadId === chat.activeThreadId,
         );
-        if (live) {
-          set({
-            snapshot: {
-              ...snapshot,
-              chat: { ...snapshot.chat, threads: chat.threads },
-            },
-          });
-        } else {
-          set({ snapshot: { ...snapshot, chat } });
-        }
+        set({
+          snapshot: {
+            ...snapshot,
+            chat: live ? { ...snapshot.chat, threads: chat.threads } : chat,
+          },
+          ...(pruned.queues !== queuedMessages
+            ? { queuedMessages: pruned.queues }
+            : {}),
+          ...(pruned.targets !== immediateQueueTarget
+            ? { immediateQueueTarget: pruned.targets }
+            : {}),
+        });
       }),
       on<Payloads["download://progress"]>("download://progress", (task) => {
         queueDownload(task);
@@ -1582,7 +1762,14 @@ export const useApp = create<AppStore>((set, get) => ({
     }
   },
 
-  send: async (text, images = [], personaId, voiceReplies, files = []) => {
+  send: async (
+    text,
+    images = [],
+    personaId,
+    voiceReplies,
+    files = [],
+    threadId = null,
+  ) => {
     const { snapshot, selectedEngine, selectedModel, activeWorkspaceId } = get();
     if (!snapshot || !selectedEngine) {
       get().toast("warning", i18n.t("app.needEngine"));
@@ -1592,11 +1779,17 @@ export const useApp = create<AppStore>((set, get) => ({
       get().toast("warning", i18n.t("app.needModel"));
       return false;
     }
-    const workspaceId = resolveWorkspaceForChat(
-      snapshot.chat,
-      snapshot.workspaces,
-      activeWorkspaceId,
-    );
+    const targetThreadId = threadId ?? snapshot.chat.activeThreadId;
+    const targetThread = targetThreadId
+      ? snapshot.chat.threads.find((thread) => thread.id === targetThreadId)
+      : undefined;
+    const workspaceId = targetThread
+      ? validWorkspaceId(snapshot.workspaces, targetThread.workspaceId)
+      : resolveWorkspaceForChat(
+          snapshot.chat,
+          snapshot.workspaces,
+          activeWorkspaceId,
+        );
     try {
       const receipt = await api.sendMessage({
         engine: selectedEngine,
@@ -1607,6 +1800,7 @@ export const useApp = create<AppStore>((set, get) => ({
         workspaceId,
         personaId: personaId ?? null,
         voiceReplies,
+        threadId: targetThreadId,
       });
       const current = get().snapshot;
       if (current) {
@@ -1664,16 +1858,24 @@ export const useApp = create<AppStore>((set, get) => ({
                 hasToolHint: false,
               },
             };
+        const viewing = threadId
+          ? receipt.threadId === current.chat.activeThreadId
+          : !current.chat.activeThreadId ||
+            receipt.threadId === current.chat.activeThreadId;
         set({
           snapshot: {
             ...current,
             chat: {
               ...current.chat,
-              activeThreadId: receipt.threadId,
-              conversation: appendMessage(
-                appendMessage(current.chat.conversation, receipt.user),
-                receipt.assistant,
-              ),
+              activeThreadId: viewing
+                ? receipt.threadId
+                : current.chat.activeThreadId,
+              conversation: viewing
+                ? appendMessage(
+                    appendMessage(current.chat.conversation, receipt.user),
+                    receipt.assistant,
+                  )
+                : current.chat.conversation,
               threads,
             },
           },
@@ -1687,19 +1889,20 @@ export const useApp = create<AppStore>((set, get) => ({
     }
   },
 
-  sendAcp: async (text, images = [], files = []) => {
+  sendAcp: async (text, images = [], files = [], threadId = null) => {
     const { snapshot } = get();
     if (!snapshot) return false;
-    const activeThread = snapshot.chat.threads.find(
-      (thread) => thread.id === snapshot.chat.activeThreadId,
+    const targetThreadId = threadId ?? snapshot.chat.activeThreadId;
+    const targetThread = snapshot.chat.threads.find(
+      (thread) => thread.id === targetThreadId,
     );
     // code 模式不需要先选项目：没有归属时后端会让 omp 直接在主目录运行。
     const workspaceId = validWorkspaceId(
       snapshot.workspaces,
-      activeThread?.workspaceId ?? null,
+      targetThread?.workspaceId ?? null,
     );
     try {
-      await api.acpSend(workspaceId, text, images, files);
+      await api.acpSend(workspaceId, text, images, files, targetThreadId);
       return true;
     } catch (error) {
       get().toast("error", errorMessage(error));
@@ -1721,17 +1924,23 @@ export const useApp = create<AppStore>((set, get) => ({
     }
   },
 
-  generateVideo: async (prompt, images = []) => {
+  generateVideo: async (prompt, images = [], threadId = null) => {
     const { snapshot, selectedEngine, selectedModel, activeWorkspaceId } = get();
     if (!snapshot || !selectedEngine || !selectedModel) {
       get().toast("warning", i18n.t("app.needVideoModel"));
       return false;
     }
-    const workspaceId = resolveWorkspaceForChat(
-      snapshot.chat,
-      snapshot.workspaces,
-      activeWorkspaceId,
-    );
+    const targetThreadId = threadId ?? snapshot.chat.activeThreadId;
+    const targetThread = targetThreadId
+      ? snapshot.chat.threads.find((thread) => thread.id === targetThreadId)
+      : undefined;
+    const workspaceId = targetThread
+      ? validWorkspaceId(snapshot.workspaces, targetThread.workspaceId)
+      : resolveWorkspaceForChat(
+          snapshot.chat,
+          snapshot.workspaces,
+          activeWorkspaceId,
+        );
     try {
       const receipt = await api.generateVideo({
         engine: selectedEngine,
@@ -1739,6 +1948,7 @@ export const useApp = create<AppStore>((set, get) => ({
         prompt,
         images,
         workspaceId,
+        threadId: targetThreadId,
       });
       const current = get().snapshot;
       if (current) {
@@ -1794,16 +2004,24 @@ export const useApp = create<AppStore>((set, get) => ({
                 hasToolHint: false,
               },
             };
+        const viewing = threadId
+          ? receipt.threadId === current.chat.activeThreadId
+          : !current.chat.activeThreadId ||
+            receipt.threadId === current.chat.activeThreadId;
         set({
           snapshot: {
             ...current,
             chat: {
               ...current.chat,
-              activeThreadId: receipt.threadId,
-              conversation: appendMessage(
-                appendMessage(current.chat.conversation, receipt.user),
-                receipt.assistant,
-              ),
+              activeThreadId: viewing
+                ? receipt.threadId
+                : current.chat.activeThreadId,
+              conversation: viewing
+                ? appendMessage(
+                    appendMessage(current.chat.conversation, receipt.user),
+                    receipt.assistant,
+                  )
+                : current.chat.conversation,
               threads,
             },
           },
@@ -1817,10 +2035,16 @@ export const useApp = create<AppStore>((set, get) => ({
     }
   },
 
-  stop: async (turnId) => {
-    const { snapshot, streaming } = get();
+  stop: async (turnId, options) => {
+    const { snapshot, streaming, immediateQueueTarget } = get();
     const stream = streaming[turnId];
     const threadId = stream?.threadId ?? snapshot?.chat.activeThreadId ?? null;
+    if (!options?.keepImmediateTarget && threadId) {
+      const nextTargets = clearImmediateTarget(immediateQueueTarget, threadId);
+      if (nextTargets !== immediateQueueTarget) {
+        set({ immediateQueueTarget: nextTargets });
+      }
+    }
     const thread = snapshot?.chat.threads.find((item) => item.id === threadId);
     const isAcp = stream ? stream.engine === "omp" : thread?.agent === "omp";
     try {
@@ -1837,8 +2061,121 @@ export const useApp = create<AppStore>((set, get) => ({
           set({ streaming: nextStreaming });
         }
       }
+      return true;
     } catch (error) {
       get().toast("error", errorMessage(error));
+      return false;
+    }
+  },
+
+  enqueueMessage: (draft) => {
+    const item: QueuedMessage = {
+      ...draft,
+      id: nextQueuedId(),
+      createdAt: Date.now(),
+    };
+    set((state) => ({
+      queuedMessages: enqueueQueuedItem(state.queuedMessages, item),
+    }));
+    return item;
+  },
+
+  removeQueuedMessage: (threadId, itemId) => {
+    set((state) => {
+      const result = removeQueuedItem(
+        state.queuedMessages,
+        state.immediateQueueTarget,
+        threadId,
+        itemId,
+      );
+      if (!result.removed) return state;
+      return {
+        queuedMessages: result.queues,
+        immediateQueueTarget: result.targets,
+      };
+    });
+  },
+
+  clearQueuedMessages: (threadId) => {
+    set((state) => {
+      const cleared = clearThreadQueue(
+        state.queuedMessages,
+        state.immediateQueueTarget,
+        threadId,
+      );
+      if (
+        cleared.queues === state.queuedMessages &&
+        cleared.targets === state.immediateQueueTarget
+      ) {
+        return state;
+      }
+      return {
+        queuedMessages: cleared.queues,
+        immediateQueueTarget: cleared.targets,
+      };
+    });
+  },
+
+  recallQueuedMessage: (threadId, itemId, stash) => {
+    const { queuedMessages, immediateQueueTarget } = get();
+    const stashItem: QueuedMessage | null = stash
+      ? {
+          ...stash,
+          id: nextQueuedId(),
+          createdAt: Date.now(),
+        }
+      : null;
+    const result = recallQueued(
+      queuedMessages,
+      immediateQueueTarget,
+      threadId,
+      itemId,
+      stashItem,
+    );
+    if (!result.recalled) return null;
+    set({
+      queuedMessages: result.queues,
+      immediateQueueTarget: result.targets,
+    });
+    return result.recalled;
+  },
+
+  sendQueuedNow: async (threadId, itemId) => {
+    const { queuedMessages, streaming, immediateQueueTarget } = get();
+    const exists = (queuedMessages[threadId] ?? []).some(
+      (item) => item.id === itemId,
+    );
+    if (!exists) return;
+    const activeStream = Object.values(streaming).find(
+      (stream) => stream.threadId === threadId,
+    );
+    if (!activeStream) {
+      await dispatchQueuedItem(threadId, itemId);
+      return;
+    }
+    set({
+      immediateQueueTarget: setImmediateTarget(
+        immediateQueueTarget,
+        threadId,
+        itemId,
+      ),
+    });
+    const ok = await get().stop(activeStream.turnId, {
+      keepImmediateTarget: true,
+    });
+    if (get().immediateQueueTarget[threadId] !== itemId) return;
+    const stillStreaming = Object.values(get().streaming).some(
+      (stream) => stream.threadId === threadId,
+    );
+    if (!stillStreaming) {
+      await dispatchQueuedItem(threadId, itemId);
+    } else if (!ok) {
+      set((state) => ({
+        immediateQueueTarget: clearImmediateTarget(
+          state.immediateQueueTarget,
+          threadId,
+        ),
+      }));
     }
   },
 
@@ -1879,8 +2216,15 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   applyChat: (chat) => {
-    const { snapshot, activeWorkspaceId } = get();
+    const { snapshot, activeWorkspaceId, queuedMessages, immediateQueueTarget } =
+      get();
     if (!snapshot) return;
+    const validIds = new Set(chat.threads.map((thread) => thread.id));
+    const pruned = pruneQueuesForThreads(
+      queuedMessages,
+      immediateQueueTarget,
+      validIds,
+    );
     // 项目选择 = 活跃 omp 会话的项目：composer 选择器显示的就是它，新建会话
     // 也用它。打开/新建/移动会话后同步，界面不再出现「显示 A、发往 B」。
     set({
@@ -1890,6 +2234,12 @@ export const useApp = create<AppStore>((set, get) => ({
         snapshot.workspaces,
         activeWorkspaceId,
       ),
+      ...(pruned.queues !== queuedMessages
+        ? { queuedMessages: pruned.queues }
+        : {}),
+      ...(pruned.targets !== immediateQueueTarget
+        ? { immediateQueueTarget: pruned.targets }
+        : {}),
     });
   },
 

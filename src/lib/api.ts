@@ -287,12 +287,14 @@ export const api = {
     workspaceId?: string | null;
     personaId?: string | null;
     voiceReplies?: boolean;
+    threadId?: string | null;
   }) =>
     call<SendReceipt>("send_message", {
       ...args,
       files: args.files ?? [],
       personaId: args.personaId ?? null,
       voiceReplies: args.voiceReplies ?? null,
+      threadId: args.threadId ?? null,
     }),
   generateVideo: (args: {
     engine: string;
@@ -300,7 +302,12 @@ export const api = {
     prompt: string;
     images?: string[];
     workspaceId?: string | null;
-  }) => call<SendReceipt>("generate_video", args),
+    threadId?: string | null;
+  }) =>
+    call<SendReceipt>("generate_video", {
+      ...args,
+      threadId: args.threadId ?? null,
+    }),
   stopMessage: (turnId: string) => call<boolean>("stop_message", { turnId }),
 
   // omp coding-agent sessions over ACP.
@@ -309,12 +316,14 @@ export const api = {
     text: string,
     images?: string[],
     files?: UserAttachment[],
+    threadId?: string | null,
   ) =>
     call<SendReceipt>("acp_send", {
       workspaceId,
       text,
       images: images ?? [],
       files: files ?? [],
+      threadId: threadId ?? null,
     }),
   acpCancel: (threadId: string) => call<void>("acp_cancel", { threadId }),
   acpStop: (threadId: string) => call<void>("acp_stop", { threadId }),

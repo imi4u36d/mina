@@ -893,11 +893,238 @@ export function AttachmentChip({
   );
 }
 
-/* ——— 7. Composer：统一对话输入容器（120Hz 轻量呼吸边框） ——— */
+/* ——— 7. ComposerQueue：停靠在输入框正上方的待发送队列托盘 ——— */
+
+export interface ComposerQueueItem {
+  id: string;
+  preview: string;
+  fullText: string;
+  imageCount: number;
+  fileNames: string[];
+  videoMode?: boolean;
+}
+
+export interface ComposerQueueProps {
+  items: ComposerQueueItem[];
+  streaming: boolean;
+  dispatchingId: string | null;
+  title: string;
+  statusHint: string;
+  sendNowLabel: string;
+  sendingNowLabel: string;
+  sendNowTooltip: string;
+  editTooltip: string;
+  removeTooltip: string;
+  clearAllLabel: string;
+  imageCountLabel: (count: number) => string;
+  fileCountLabel: (count: number) => string;
+  videoLabel: string;
+  onSendNow: (id: string) => void;
+  onEdit: (id: string) => void;
+  onRemove: (id: string) => void;
+  onClearAll: () => void;
+  className?: string;
+}
+
+export function ComposerQueue({
+  items,
+  streaming,
+  dispatchingId,
+  title,
+  statusHint,
+  sendNowLabel,
+  sendingNowLabel,
+  sendNowTooltip,
+  editTooltip,
+  removeTooltip,
+  clearAllLabel,
+  imageCountLabel,
+  fileCountLabel,
+  videoLabel,
+  onSendNow,
+  onEdit,
+  onRemove,
+  onClearAll,
+  className,
+}: ComposerQueueProps) {
+  const hasDispatching = Boolean(dispatchingId);
+  return (
+    <div className={cx("flex flex-col", className)}>
+      <div className="flex items-center justify-between gap-2 border-b border-line/60 px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {hasDispatching ? (
+            <Spinner size={12} className="shrink-0 text-accent" />
+          ) : streaming ? (
+            <Icon
+              name="clock"
+              size={12.5}
+              weight="duotone"
+              className="shrink-0 text-accent"
+            />
+          ) : (
+            <Icon
+              name="pause"
+              size={12.5}
+              weight="duotone"
+              className="shrink-0 text-warn"
+            />
+          )}
+          <span className="shrink-0 text-[11.5px] font-medium text-ink">
+            {title}
+          </span>
+          <span className="num inline-flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded-full bg-[color-mix(in_oklab,var(--accent-fill)_14%,transparent)] px-1.5 text-[10px] font-semibold leading-none text-accent">
+            {items.length}
+          </span>
+          <span className="min-w-0 truncate text-[11px] text-ink3">
+            {statusHint}
+          </span>
+        </div>
+        {items.length > 1 ? (
+          <button
+            type="button"
+            disabled={hasDispatching}
+            onClick={onClearAll}
+            className={cx(
+              "shrink-0 cursor-pointer rounded-[6px] px-1.5 py-0.5 text-[11px] font-medium text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] hover:text-ink disabled:cursor-not-allowed disabled:opacity-45",
+              TOOLBAR_FOCUS,
+            )}
+          >
+            {clearAllLabel}
+          </button>
+        ) : null}
+      </div>
+
+      <div className="max-h-[164px] space-y-0.5 overflow-y-auto px-1.5 py-1">
+        <AnimatePresence initial={false}>
+          {items.map((item, index) => {
+            const isDispatching = dispatchingId === item.id;
+            const isNext = index === 0 || isDispatching;
+            const attachmentLabel =
+              item.fileNames.length === 1
+                ? item.fileNames[0]
+                : fileCountLabel(item.fileNames.length);
+            return (
+              <motion.div
+                key={item.id}
+                layout="position"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4, transition: { duration: 0.14 } }}
+                transition={springs.snappy}
+                className={cx(
+                  "group/qitem flex items-center gap-2 rounded-[9px] px-2 py-1.5 transition-colors",
+                  isDispatching
+                    ? "bg-[color-mix(in_oklab,var(--accent-fill)_8%,transparent)]"
+                    : "hover:bg-[color-mix(in_oklab,var(--ink)_4%,transparent)]",
+                )}
+              >
+                <span
+                  className={cx(
+                    "num inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[6px] font-mono text-[10px] font-semibold leading-none",
+                    isNext
+                      ? "bg-[color-mix(in_oklab,var(--accent-fill)_14%,transparent)] text-accent"
+                      : "bg-[color-mix(in_oklab,var(--ink)_6%,transparent)] text-ink3",
+                  )}
+                >
+                  {isDispatching ? <Spinner size={10} /> : index + 1}
+                </span>
+
+                <div
+                  title={item.fullText}
+                  onDoubleClick={() => {
+                    if (!isDispatching) onEdit(item.id);
+                  }}
+                  className="flex min-w-0 flex-1 items-center gap-1.5"
+                >
+                  {item.preview ? (
+                    <span className="min-w-0 truncate text-[12.5px] leading-[1.4] text-ink">
+                      {item.preview}
+                    </span>
+                  ) : null}
+                  {item.videoMode ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-line/70 bg-surface/80 px-1.5 py-px text-[10px] font-medium text-accent">
+                      <Icon name="film" size={10} />
+                      <span>{videoLabel}</span>
+                    </span>
+                  ) : null}
+                  {item.imageCount > 0 ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-line/70 bg-surface/80 px-1.5 py-px text-[10px] text-ink2">
+                      <Icon name="image" size={10} />
+                      <span>{imageCountLabel(item.imageCount)}</span>
+                    </span>
+                  ) : null}
+                  {item.fileNames.length > 0 ? (
+                    <span className="inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-[5px] border border-line/70 bg-surface/80 px-1.5 py-px text-[10px] text-ink2">
+                      <Icon name="fileText" size={10} className="shrink-0" />
+                      <span className="truncate">{attachmentLabel}</span>
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  <Tooltip content={sendNowTooltip} side="top" disabled={hasDispatching}>
+                    <button
+                      type="button"
+                      disabled={hasDispatching}
+                      onClick={() => onSendNow(item.id)}
+                      className={cx(
+                        "inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[7px] px-2 text-[11px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                        "bg-[color-mix(in_oklab,var(--accent-fill)_12%,transparent)] text-accent hover:bg-[color-mix(in_oklab,var(--accent-fill)_19%,transparent)] dark:bg-[color-mix(in_oklab,var(--accent-fill)_18%,transparent)] dark:hover:bg-[color-mix(in_oklab,var(--accent-fill)_26%,transparent)]",
+                        TOOLBAR_FOCUS,
+                      )}
+                    >
+                      {isDispatching ? (
+                        <Spinner size={11} />
+                      ) : (
+                        <Icon name="arrowUp" size={11} weight="bold" />
+                      )}
+                      <span>{isDispatching ? sendingNowLabel : sendNowLabel}</span>
+                    </button>
+                  </Tooltip>
+                  <Tooltip content={editTooltip} side="top" disabled={isDispatching}>
+                    <button
+                      type="button"
+                      aria-label={editTooltip}
+                      disabled={isDispatching}
+                      onClick={() => onEdit(item.id)}
+                      className={cx(
+                        "inline-flex h-[24px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[7px] transition-colors disabled:cursor-not-allowed disabled:opacity-45",
+                        TOOLBAR_GHOST,
+                        TOOLBAR_FOCUS,
+                      )}
+                    >
+                      <Icon name="compose" size={12.5} weight="regular" />
+                    </button>
+                  </Tooltip>
+                  <Tooltip content={removeTooltip} side="top">
+                    <button
+                      type="button"
+                      aria-label={removeTooltip}
+                      onClick={() => onRemove(item.id)}
+                      className={cx(
+                        "inline-flex h-[24px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[7px] border border-transparent bg-transparent text-ink3 transition-colors hover:bg-[color-mix(in_oklab,var(--bad)_10%,transparent)] hover:text-bad",
+                        TOOLBAR_FOCUS,
+                      )}
+                    >
+                      <Icon name="close" size={11.5} weight="bold" />
+                    </button>
+                  </Tooltip>
+                </div>
+              </motion.div>
+            );
+          })}
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+}
+
+/* ——— 8. Composer：统一对话输入容器（120Hz 轻量呼吸边框） ——— */
 
 export type ComposerGlowMode = "always" | "active" | "streaming" | "off";
 
 export function Composer({
+  queue,
   attachments,
   left,
   right,
@@ -908,6 +1135,7 @@ export function Composer({
   className,
   children,
 }: {
+  queue?: ReactNode;
   attachments?: ReactNode;
   left?: ReactNode;
   right?: ReactNode;
@@ -939,6 +1167,32 @@ export function Composer({
       }}
       className={cx("w-full", className)}
     >
+      <AnimatePresence initial={false}>
+        {queue ? (
+          <motion.div
+            key="queue-tray"
+            initial={{ opacity: 0, height: 0, y: 8 }}
+            animate={{ opacity: 1, height: "auto", y: 0 }}
+            exit={{ opacity: 0, height: 0, y: 6 }}
+            transition={{ duration: 0.22, ease: easings.smooth }}
+            className="overflow-hidden px-5"
+          >
+            <div
+              className={cx(
+                "relative rounded-t-[14px] border border-b-0 bg-[color-mix(in_oklab,var(--surface)_68%,var(--well))] backdrop-blur-sm shadow-[inset_0_-6px_10px_-8px_rgba(0,0,0,0.12)] transition-colors duration-200 dark:shadow-[inset_0_-6px_12px_-8px_rgba(0,0,0,0.45)]",
+                streaming
+                  ? "border-accent-line/70"
+                  : focused
+                    ? "border-accent-line/45"
+                    : "border-line-strong/75",
+              )}
+            >
+              {queue}
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+
       <div className="relative rounded-[20px] p-[1.5px]">
         {/* 轻量流式呼吸边框：静态渐变 + 纯 opacity 合成器动画，替代旋转
             conic-gradient 大图层，避免流式期间争抢 GPU。 */}

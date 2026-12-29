@@ -485,6 +485,23 @@ impl ChatStore {
         self.new_thread(workspace_id, None)
     }
 
+    pub fn resolve_thread(
+        &self,
+        thread_id: Option<&str>,
+        workspace_id: Option<String>,
+    ) -> Result<ChatThread, String> {
+        if let Some(id) = thread_id.map(str::trim).filter(|id| !id.is_empty()) {
+            let state = self.state.lock();
+            return state
+                .threads
+                .iter()
+                .find(|thread| thread.id == id)
+                .cloned()
+                .ok_or_else(|| "会话不存在".to_string());
+        }
+        Ok(self.ensure_thread(workspace_id))
+    }
+
     pub fn append(&self, thread_id: &str, message: ChatMessage) {
         let mut state = self.state.lock();
         if let Some(thread) = state
@@ -495,12 +512,21 @@ impl ChatStore {
             thread.messages.push(message.clone());
             thread.updated_at = now_seconds();
         }
-        state.conversation.push(message.clone());
-        let conversation = state.conversation.clone();
+        // Only mirror into the open conversation view; background turns (e.g.
+        // auto-dispatched queued messages) must not pollute another thread.
+        let viewing = state.active_thread.as_deref() == Some(thread_id);
+        let conversation = if viewing {
+            state.conversation.push(message);
+            Some(state.conversation.clone())
+        } else {
+            None
+        };
         let threads = state.threads.clone();
         drop(state);
         self.persist_threads(&threads);
-        self.persist_conversation(&conversation);
+        if let Some(conversation) = conversation {
+            self.persist_conversation(&conversation);
+        }
     }
 
     pub fn replace(&self, thread_id: &str, message: ChatMessage) {
@@ -3103,6 +3129,58 @@ mod tests {
         assert_eq!(clean_title(""), "");
         let long = "长".repeat(30);
         assert_eq!(clean_title(&long), format!("{}…", "长".repeat(24)));
+    }
+
+    #[test]
+    fn resolve_thread_targets_explicit_background_thread() {
+        let paths = temp_paths();
+        let store = ChatStore::load(&paths);
+        let a = store.new_thread(None, None);
+        store.append(
+            &a.id,
+            ChatMessage::user("first".into(), None, Vec::new(), Vec::new()),
+        );
+        let b = store.new_thread(None, None);
+        store.append(
+            &b.id,
+            ChatMessage::user("second".into(), None, Vec::new(), Vec::new()),
+        );
+        let resolved = store.resolve_thread(Some(&a.id), None).unwrap();
+        assert_eq!(resolved.id, a.id);
+        let _ = std::fs::remove_dir_all(&paths.support);
+    }
+
+    #[test]
+    fn resolve_thread_rejects_missing_thread() {
+        let paths = temp_paths();
+        let store = ChatStore::load(&paths);
+        let result = store.resolve_thread(Some("missing"), None);
+        assert!(result.is_err());
+        let _ = std::fs::remove_dir_all(&paths.support);
+    }
+
+    #[test]
+    fn append_on_background_thread_does_not_pollute_active_conversation() {
+        let paths = temp_paths();
+        let store = ChatStore::load(&paths);
+        let a = store.new_thread(None, None);
+        store.append(
+            &a.id,
+            ChatMessage::user("a-init".into(), None, Vec::new(), Vec::new()),
+        );
+        let b = store.new_thread(None, None);
+        store.append(
+            &b.id,
+            ChatMessage::user("b-init".into(), None, Vec::new(), Vec::new()),
+        );
+        let bg_msg = ChatMessage::user("bg-queued".into(), None, Vec::new(), Vec::new());
+        let bg_id = bg_msg.id.clone();
+        store.append(&a.id, bg_msg);
+        let snap = store.snapshot();
+        let thread_a = snap.threads.iter().find(|t| t.id == a.id).unwrap();
+        assert!(thread_a.messages.iter().any(|m| m.id == bg_id));
+        assert!(!snap.conversation.iter().any(|m| m.id == bg_id));
+        let _ = std::fs::remove_dir_all(&paths.support);
     }
 
     #[test]
