@@ -1471,8 +1471,11 @@ impl AcpManager {
         } else {
             parse_model_catalog(&new_result)
         };
-        if let Some(catalog) = &initial_catalog {
-            *self.model_catalog.lock() = Some(catalog.clone());
+        // 只有无 overlay 的探针能写入 raw 目录；session/new 可能已被 enabledModels 过滤。
+        if !policy.configured {
+            if let Some(catalog) = &initial_catalog {
+                *self.model_catalog.lock() = Some(catalog.clone());
+            }
         }
         let filtered_catalog = initial_catalog
             .as_ref()
@@ -2940,6 +2943,53 @@ done"#
             .replace("__ARGS_LOG__", &args_log.display().to_string())
             .replace("__OBSERVED__", &observed.display().to_string())
             .replace("__READBACK_MARKER__", &readback_marker.display().to_string())
+            .replace("__DISABLED__", POLICY_DISABLED_MODEL)
+            .replace("__ALLOWED__", POLICY_ALLOWED_MODEL)
+            .replace("__OTHER__", POLICY_OTHER_MODEL);
+        write_script(&script, &body);
+        script
+    }
+
+    fn overlay_filtering_fake_omp(root: &Path) -> PathBuf {
+        let script = root.join("omp");
+        let observed = root.join("observed.yml");
+        let body = r#"OBSERVED="__OBSERVED__"
+if [ "$1" = "--config" ]; then
+  config="$2"
+  cp "$config" "$OBSERVED"
+  allowed=$(sed -n 's/^  - "\(.*\)"$/\1/p' "$config" | tr '\n' ' ')
+else
+  allowed="__DISABLED__ __ALLOWED__ __OTHER__ "
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      options=""
+      current=""
+      for model in __DISABLED__ __ALLOWED__ __OTHER__; do
+        for allowed_model in $allowed; do
+          if [ "$allowed_model" = "$model" ]; then
+            if [ -z "$current" ]; then current="$model"; fi
+            item=$(printf '{"value":"%s","name":"%s"}' "$model" "$model")
+            if [ -n "$options" ]; then
+              options="$options,$item"
+            else
+              options="$item"
+            fi
+            break
+          fi
+        done
+      done
+      if [ -z "$current" ]; then current="__DISABLED__"; fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-overlay-%s","configOptions":[{"id":"model","currentValue":"%s","options":[%s]}]}}\n' "$id" "$$" "$current" "$options"
+      ;;
+  esac
+done"#
+            .replace("__OBSERVED__", &observed.display().to_string())
             .replace("__DISABLED__", POLICY_DISABLED_MODEL)
             .replace("__ALLOWED__", POLICY_ALLOWED_MODEL)
             .replace("__OTHER__", POLICY_OTHER_MODEL);
@@ -4562,6 +4612,47 @@ done"#,
             1
         );
         manager.stop_silent("thread-session-fallback");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn overlay_filtered_session_new_does_not_pollute_raw_catalog() {
+        let root = temp_dir("overlay-filtered-catalog");
+        let script = overlay_filtering_fake_omp(&root);
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        manager.set_model_policy(policy_for_test(true, &[]));
+        let client = manager
+            .ensure_session("thread-overlay-catalog", &cwd, &root, emitter, None, None)
+            .await
+            .unwrap();
+        assert_eq!(client.model, POLICY_DISABLED_MODEL);
+        let observed = std::fs::read_to_string(root.join("observed.yml")).unwrap();
+        assert!(observed.contains(POLICY_DISABLED_MODEL));
+        assert!(!observed.contains(POLICY_ALLOWED_MODEL));
+        let cached = manager
+            .model_catalog
+            .lock()
+            .clone()
+            .expect("raw catalog must exist after the unfiltered probe");
+        assert_eq!(cached.options.len(), 3);
+
+        manager.set_model_policy(policy_for_test(false, &["chat-model"]));
+        let catalog = manager
+            .models(&root)
+            .await
+            .expect("raw catalog must survive an overlay-filtered session/new");
+        let values: Vec<&str> = catalog
+            .options
+            .iter()
+            .map(|option| option.value.as_str())
+            .collect();
+        assert_eq!(values, vec![POLICY_ALLOWED_MODEL]);
+        assert_eq!(catalog.current.as_deref(), Some(POLICY_ALLOWED_MODEL));
+        manager.stop_silent("thread-overlay-catalog");
         let _ = std::fs::remove_dir_all(&root);
     }
 
