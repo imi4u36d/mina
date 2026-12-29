@@ -33,7 +33,7 @@ import i18n from "../i18n";
 import { api, errorMessage } from "../lib/api";
 import { relativeTime } from "../lib/format";
 import type { ChatThread, Workspace } from "../lib/types";
-import { threadHasContent, useApp } from "../store";
+import { compareThreadRecency, threadHasContent, useApp } from "../store";
 
 /// 对话侧边栏，基于自持的 ChatSidebarParts（与 midou-ui 0.5.0 通用原子对齐）。
 /// 折叠/展开与新建对话统一收口到顶栏左簇（Chrome.tsx）与 ⌘B / ⌘N；页头只留
@@ -230,9 +230,7 @@ export function ChatSidebar({
         key: workspace.path,
         path: workspace.path,
         label: workspace.name,
-        threads: [...(byPath.get(workspace.path) ?? [])].sort(
-          (a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.updatedAt - a.updatedAt,
-        ),
+        threads: [...(byPath.get(workspace.path) ?? [])].sort(compareThreadRecency),
       });
     }
     if (orphans.length) {
@@ -240,9 +238,7 @@ export function ChatSidebar({
         key: "__none",
         path: null,
         label: t("chat.noProject"),
-        threads: [...orphans].sort(
-          (a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.updatedAt - a.updatedAt,
-        ),
+        threads: [...orphans].sort(compareThreadRecency),
       });
     }
     return rows;

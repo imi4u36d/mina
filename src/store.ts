@@ -781,20 +781,30 @@ function appendMessage(
   return [...conversation, message];
 }
 
+/// 侧边栏排序契约，与后端 snapshot() 一致：置顶在前（pinnedAt 降序），
+/// 再按 updatedAt 降序。任何抬高 updatedAt 的本地补丁都必须按它重排，
+/// 否则列表停留在旧次序，下一次点击会话（openChat 回写后端已排序快照）
+/// 会把顺序「snap」回来——用户看到的就是「点击后顺序变了」。
+export function compareThreadRecency(a: ChatThread, b: ChatThread): number {
+  return (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.updatedAt - a.updatedAt;
+}
+
 function patchThread(
   threads: ChatThread[],
   threadId: string,
   message: ChatMessage,
 ): ChatThread[] {
-  return threads.map((thread) =>
-    thread.id === threadId
-      ? {
-          ...thread,
-          updatedAt: Date.now() / 1000,
-          messages: replaceMessage(thread.messages, message),
-        }
-      : thread,
-  );
+  return threads
+    .map((thread) =>
+      thread.id === threadId
+        ? {
+            ...thread,
+            updatedAt: Date.now() / 1000,
+            messages: replaceMessage(thread.messages, message),
+          }
+        : thread,
+    )
+    .sort(compareThreadRecency);
 }
 
 function engineById(
@@ -1016,6 +1026,9 @@ export const useApp = create<AppStore>((set, get) => ({
                 ? {
                     ...thread,
                     title: payload.title || thread.title,
+                    // 后端 append() 在受理时已抬高 updated_at：这里同步抬高，
+                    // 会话立刻回到列表头部，与后端快照一致。
+                    updatedAt: Date.now() / 1000,
                     agent:
                       payload.engine === "omp"
                         ? "omp"
@@ -1041,6 +1054,9 @@ export const useApp = create<AppStore>((set, get) => ({
               },
               ...snapshot.chat.threads,
             ];
+        // 两个分支都是新数组：受理即「最近活跃」，原地重排保持与后端
+        // snapshot() 同序，点击会话回写快照时侧边栏不再跳变。
+        threads.sort(compareThreadRecency);
         set({
           snapshot: {
             ...snapshot,
