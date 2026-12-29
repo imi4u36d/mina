@@ -613,7 +613,7 @@ export interface OmpModelOption {
   description: string | null;
 }
 
-/// omp 的模型目录：current 是 omp 自身配置选中的默认模型。
+/// omp 的模型目录：current 是 omp ACP 会话当前默认模型，可能已回退到 MINA 可用模型。
 export interface OmpModelCatalog {
   current: string | null;
   options: OmpModelOption[];

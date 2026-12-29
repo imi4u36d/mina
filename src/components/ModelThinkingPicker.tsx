@@ -58,7 +58,7 @@ function optionKey(engineId: string, modelId: string): string {
 }
 
 /// code（omp）模式的模型选择器：选项来自 omp ACP 的 configOptions，
-/// 与 MINA 的模型提供商无关；未读取到目录时显示加载/不可用占位。
+/// 后端按 MINA 已启用提供商过滤；未读取到目录时显示加载/不可用占位。
 export function OmpModelPicker({
   value,
   options,

@@ -688,6 +688,7 @@ function normalizeSnapshot(snapshot: AppSnapshot): AppSnapshot {
 }
 
 const autoDiscoveredProviders = new Set<string>();
+let ompModelsGeneration = 0;
 
 function discoverEmptyProviderModels(snapshot: AppSnapshot): void {
   for (const provider of snapshot.providers) {
@@ -1251,12 +1252,16 @@ export const useApp = create<AppStore>((set, get) => ({
             )
               ? selectedModel
               : chooseModel(nextEngine);
-          set({
-            snapshot: nextSnapshot,
-            selectedEngine: nextEngine?.id ?? null,
-            selectedModel: nextModel,
-          });
-          discoverEmptyProviderModels(nextSnapshot);
+            ompModelsGeneration += 1;
+            set({
+                snapshot: nextSnapshot,
+                selectedEngine: nextEngine?.id ?? null,
+                selectedModel: nextModel,
+                ompModels: null,
+                ompModelsLoading: false,
+                ompModelsError: null,
+            });
+            discoverEmptyProviderModels(nextSnapshot);
         },
       ),
       on<Payloads["adult://flags"]>("adult://flags", (adultFlags) => {
@@ -1492,16 +1497,21 @@ export const useApp = create<AppStore>((set, get) => ({
     }
   },
 
-  loadOmpModels: async () => {
-    if (get().ompModels || get().ompModelsLoading) return;
-    set({ ompModelsLoading: true, ompModelsError: null });
-    try {
-      const catalog = await api.ompModels();
-      set({ ompModels: catalog, ompModelsLoading: false });
-    } catch (error) {
-      set({ ompModelsLoading: false, ompModelsError: errorMessage(error) });
-    }
-  },
+    loadOmpModels: async () => {
+        if (get().ompModels || get().ompModelsLoading) return;
+        const generation = ++ompModelsGeneration;
+        set({ ompModelsLoading: true, ompModelsError: null });
+        try {
+            const catalog = await api.ompModels();
+            if (generation === ompModelsGeneration) {
+                set({ ompModels: catalog, ompModelsLoading: false });
+            }
+        } catch (error) {
+            if (generation === ompModelsGeneration) {
+                set({ ompModelsLoading: false, ompModelsError: errorMessage(error) });
+            }
+        }
+    },
 
   switchOmpModel: async (threadId, model) => {
     try {

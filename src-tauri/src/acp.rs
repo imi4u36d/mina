@@ -8,7 +8,7 @@
 //! context across turns; the frontend only sees the existing `chat://*` event
 //! channel plus `acp://permission` for tool approvals.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -88,6 +88,184 @@ pub struct AcpModelOption {
 pub struct AcpModelCatalog {
     pub current: Option<String>,
     pub options: Vec<AcpModelOption>,
+}
+
+#[derive(Clone, Debug)]
+struct AcpProviderRule {
+    aliases: HashSet<String>,
+    models: HashSet<String>,
+}
+
+/// MINA provider state applied to omp's ACP model catalog. An empty provider
+/// registry preserves standalone omp behavior; once MINA has providers, only
+/// models reachable through an enabled MINA provider are allowed.
+#[derive(Clone, Debug, Default)]
+pub struct AcpModelPolicy {
+    configured: bool,
+    rules: Vec<AcpProviderRule>,
+}
+
+impl AcpModelPolicy {
+    pub fn from_providers(providers: &[crate::providers::ProviderView]) -> Self {
+        let rules = providers
+            .iter()
+            .filter(|provider| provider.enabled)
+            .map(|provider| {
+                let mut aliases = HashSet::new();
+                for value in [
+                    provider.name.as_str(),
+                    provider.template.as_str(),
+                    provider.id.as_str(),
+                ] {
+                    aliases.extend(provider_aliases(value));
+                }
+                let models = provider
+                    .models
+                    .iter()
+                    .filter(|model| model.has_capability("chat"))
+                    .map(|model| model.id.clone())
+                    .collect();
+                AcpProviderRule { aliases, models }
+            })
+            .collect();
+        Self {
+            configured: !providers.is_empty(),
+            rules,
+        }
+    }
+
+    fn allows(&self, selector: &str) -> bool {
+        if !self.configured {
+            return true;
+        }
+        let Some((provider, model)) = selector.split_once('/') else {
+            return self.rules.iter().any(|rule| rule.models.contains(selector));
+        };
+        let provider = normalize_acp_alias(provider);
+        self.rules.iter().any(|rule| {
+            (rule.aliases.contains(&provider) && rule.models.contains(model))
+                || model.split_once('/').is_some_and(|(route, model_id)| {
+                    rule.aliases.contains(&normalize_acp_alias(route))
+                        && rule.models.contains(model_id)
+                })
+        })
+    }
+}
+
+fn normalize_acp_alias(value: &str) -> String {
+    let mut normalized = String::new();
+    let mut pending_separator = false;
+    for character in value.trim().chars() {
+        if character.is_alphanumeric() {
+            if pending_separator && !normalized.is_empty() {
+                normalized.push('-');
+            }
+            normalized.extend(character.to_lowercase());
+            pending_separator = false;
+        } else {
+            pending_separator = true;
+        }
+    }
+    normalized
+}
+
+fn provider_aliases(value: &str) -> Vec<String> {
+    let normalized = normalize_acp_alias(value);
+    let mut aliases = vec![normalized.clone()];
+    for prefix in ["本机-", "本地-", "local-", "localhost-"] {
+        if let Some(alias) = normalized.strip_prefix(prefix) {
+            aliases.push(alias.to_string());
+        }
+    }
+    for suffix in ["-local", "-localhost"] {
+        if let Some(alias) = normalized.strip_suffix(suffix) {
+            aliases.push(alias.to_string());
+        }
+    }
+    aliases
+        .into_iter()
+        .filter(|alias| !alias.is_empty())
+        .collect()
+}
+
+fn filter_acp_model_catalog(catalog: &AcpModelCatalog, policy: &AcpModelPolicy) -> AcpModelCatalog {
+    if !policy.configured {
+        return catalog.clone();
+    }
+    let options: Vec<_> = catalog
+        .options
+        .iter()
+        .filter(|option| policy.allows(&option.value))
+        .cloned()
+        .collect();
+    let current = match catalog.current.as_deref() {
+        Some(current) if options.iter().any(|option| option.value == current) => {
+            Some(current.to_string())
+        }
+        _ => options.first().map(|option| option.value.clone()),
+    };
+    AcpModelCatalog { current, options }
+}
+
+fn acp_model_allowed(
+    catalog: Option<&AcpModelCatalog>,
+    policy: &AcpModelPolicy,
+    model: &str,
+) -> bool {
+    if !policy.configured {
+        return true;
+    }
+    match catalog {
+        Some(catalog) => catalog.options.iter().any(|option| option.value == model),
+        None => policy.allows(model),
+    }
+}
+
+/// A per-manager temporary overlay. OMP accepts JSON-quoted YAML scalars, so
+/// model IDs are escaped without interpolating them into YAML syntax.
+struct AcpModelOverlay {
+    path: PathBuf,
+    models: Vec<String>,
+}
+
+impl AcpModelOverlay {
+    fn new() -> Self {
+        Self {
+            path: std::env::temp_dir().join(format!(
+                "mina-acp-enabled-models-{}.yml",
+                uuid::Uuid::new_v4()
+            )),
+            models: Vec::new(),
+        }
+    }
+
+    fn write(&mut self, catalog: &AcpModelCatalog) -> Result<(), String> {
+        let models: Vec<String> = catalog
+            .options
+            .iter()
+            .map(|option| option.value.clone())
+            .collect();
+        if self.models == models && self.path.exists() {
+            return Ok(());
+        }
+        let mut content = String::from("enabledModels:\n");
+        for model in &models {
+            let encoded = serde_json::to_string(model).map_err(|error| error.to_string())?;
+            content.push_str("  - ");
+            content.push_str(&encoded);
+            content.push('\n');
+        }
+        std::fs::write(&self.path, content)
+            .map_err(|error| format!("无法写入 omp 模型白名单：{error}"))?;
+        self.models = models;
+        Ok(())
+    }
+}
+
+impl Drop for AcpModelOverlay {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 /// Everything the manager needs to start one prompt turn.
@@ -551,12 +729,15 @@ pub struct AcpManager {
     /// 忙碌位复位后才允许被新受理替换。引导/派发任务的终态发射与派发前
     /// 检查都按 `turn_id` 校验身份，旧任务不再持有当前记录时静默中止。
     turns: Arc<Mutex<HashMap<String, TurnRecord>>>,
-    /// omp 配置的模型目录缓存（首次读取或首个会话建立后填充）。
+    /// Raw omp catalog cache. Provider policy is applied on every read so a
+    /// toggle does not require restarting MINA or losing disabled models.
     model_catalog: Mutex<Option<AcpModelCatalog>>,
     support_dir: PathBuf,
     thread_permission_modes: Arc<Mutex<HashMap<String, String>>>,
     resumable_sessions: Arc<Mutex<HashMap<String, ResumableSession>>>,
     auto_approval_lock: Arc<tokio::sync::Mutex<()>>,
+    model_policy: Mutex<AcpModelPolicy>,
+    model_overlay: Mutex<AcpModelOverlay>,
 }
 
 impl Default for AcpManager {
@@ -578,6 +759,8 @@ impl AcpManager {
             thread_permission_modes: Arc::new(Mutex::new(HashMap::new())),
             resumable_sessions: Arc::new(Mutex::new(HashMap::new())),
             auto_approval_lock: Arc::new(tokio::sync::Mutex::new(())),
+            model_policy: Mutex::new(AcpModelPolicy::default()),
+            model_overlay: Mutex::new(AcpModelOverlay::new()),
         }
     }
 
@@ -586,6 +769,34 @@ impl AcpManager {
         let mut manager = Self::new();
         manager.binary_override = Some(binary);
         manager
+    }
+
+    pub fn set_model_policy(&self, policy: AcpModelPolicy) {
+        *self.model_policy.lock() = policy;
+    }
+
+    fn model_policy(&self) -> AcpModelPolicy {
+        self.model_policy.lock().clone()
+    }
+
+    fn apply_model_policy(
+        &self,
+        catalog: &AcpModelCatalog,
+        policy: &AcpModelPolicy,
+    ) -> Result<AcpModelCatalog, String> {
+        let filtered = filter_acp_model_catalog(catalog, policy);
+        if policy.configured {
+            if filtered.options.is_empty() {
+                return Err("没有可用于 code 模式的已启用模型".into());
+            }
+            self.model_overlay.lock().write(&filtered)?;
+        }
+        Ok(filtered)
+    }
+
+    fn model_overlay_path(&self) -> Option<PathBuf> {
+        let overlay = self.model_overlay.lock();
+        overlay.path.exists().then(|| overlay.path.clone())
     }
 
     /// 线程的当前回合记录是否仍是 `turn_id`：引导/派发任务发射终态与派发
@@ -720,11 +931,13 @@ impl AcpManager {
     /// 读取配置的节奏一致。
     pub async fn models(&self, home: &Path) -> Result<AcpModelCatalog, String> {
         if let Some(catalog) = self.model_catalog.lock().clone() {
-            return Ok(catalog);
+            let policy = self.model_policy();
+            return self.apply_model_policy(&catalog, &policy);
         }
         let _guard = self.create_lock.lock().await;
         if let Some(catalog) = self.model_catalog.lock().clone() {
-            return Ok(catalog);
+            let policy = self.model_policy();
+            return self.apply_model_policy(&catalog, &policy);
         }
         let binary = self.resolve_binary(home).await?;
         let mut command = Command::new(&binary);
@@ -782,7 +995,8 @@ impl AcpManager {
             Err(_) => return Err("omp 模型列表读取超时".into()),
         };
         *self.model_catalog.lock() = Some(catalog.clone());
-        Ok(catalog)
+        let policy = self.model_policy();
+        self.apply_model_policy(&catalog, &policy)
     }
 
     /// 切换指定 omp 会话的模型。有常驻会话时走 `session/set_config_option`；
@@ -806,11 +1020,19 @@ impl AcpManager {
         {
             return Err("omp 正在处理当前会话，请先停止或等待完成".into());
         }
-        let Some(client) = self.session_client(thread_id) else {
-            let catalog = self.models(home).await?;
+        let policy = self.model_policy();
+        let needs_catalog = policy.configured || self.session_client(thread_id).is_none();
+        let catalog = if needs_catalog {
+            Some(self.models(home).await?)
+        } else {
+            None
+        };
+        if let Some(catalog) = &catalog {
             if !catalog.options.iter().any(|option| option.value == model) {
                 return Err(format!("omp 没有可用模型：{model}"));
             }
+        }
+        let Some(client) = self.session_client(thread_id) else {
             return Ok(model.to_string());
         };
         if client.model == model {
@@ -834,6 +1056,11 @@ impl AcpManager {
         .await
         .map_err(|_| "切换 omp 模型超时".to_string())??;
         let next = parse_session_model(&result).unwrap_or_else(|| model.to_string());
+        if let Some(catalog) = &catalog {
+            if !catalog.options.iter().any(|option| option.value == next) {
+                return Err(format!("omp 未接受可用模型：{next}"));
+            }
+        }
         if let Some(handle) = self.sessions.lock().get_mut(thread_id) {
             handle.model = next.clone();
         }
@@ -875,14 +1102,27 @@ impl AcpManager {
         permission_mode: &str,
     ) -> Result<SessionClient, String> {
         let permission_mode = normalize_permission_mode(permission_mode);
+        if self.model_policy().configured {
+            let _ = self.models(home).await?;
+        }
+        let policy = self.model_policy();
+        let catalog = if policy.configured {
+            Some(self.models(home).await?)
+        } else {
+            None
+        };
         if let Some(client) = self.session_client_at(thread_id, cwd) {
-            if client.permission_mode.as_str() == permission_mode {
+            if client.permission_mode.as_str() == permission_mode
+                && acp_model_allowed(catalog.as_ref(), &policy, &client.model)
+            {
                 return Ok(client);
             }
         }
         let _guard = self.create_lock.lock().await;
         if let Some(client) = self.session_client_at(thread_id, cwd) {
-            if client.permission_mode.as_str() == permission_mode {
+            if client.permission_mode.as_str() == permission_mode
+                && acp_model_allowed(catalog.as_ref(), &policy, &client.model)
+            {
                 return Ok(client);
             }
         }
@@ -931,6 +1171,14 @@ impl AcpManager {
             }
             emitter.log("info", &format!("{reason}（{}）", cwd.display()));
         }
+        let overlay = if policy.configured {
+            Some(
+                self.model_overlay_path()
+                    .ok_or_else(|| "omp 模型白名单未就绪".to_string())?,
+            )
+        } else {
+            None
+        };
         let binary = self.resolve_binary(home).await?;
         let auto_approval = if permission_mode == "auto" {
             Some(self.ensure_auto_approval(&binary).await?)
@@ -946,6 +1194,9 @@ impl AcpManager {
             ),
         );
         let mut command = Command::new(&binary);
+        if let Some(overlay) = overlay {
+            command.arg("--config").arg(overlay);
+        }
         command
             .arg("acp")
             .args(["--approval-mode", omp_approval_mode(permission_mode)])
@@ -1125,23 +1376,42 @@ impl AcpManager {
         if let Some(catalog) = &initial_catalog {
             *self.model_catalog.lock() = Some(catalog.clone());
         }
-        let mut model = if let Some(session) = &resumable {
+        let filtered_catalog = initial_catalog
+            .as_ref()
+            .map(|catalog| filter_acp_model_catalog(catalog, &policy));
+        let session_model = if let Some(session) = &resumable {
             parse_session_model(&new_result).unwrap_or_else(|| session.model.clone())
         } else {
             parse_session_model(&new_result).unwrap_or_else(|| ACCEPTED_MODEL.to_string())
         };
+        let mut fallback = None;
+        if policy.configured
+            && !acp_model_allowed(filtered_catalog.as_ref(), &policy, &session_model)
+        {
+            fallback = filtered_catalog
+                .as_ref()
+                .and_then(|catalog| catalog.current.clone());
+            if fallback.is_none() {
+                cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task).await;
+                return Err("omp 没有可用于 code 模式的已启用模型".into());
+            }
+        }
+        let preferred = preferred_model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .filter(|value| acp_model_allowed(filtered_catalog.as_ref(), &policy, value))
+            .map(str::to_string)
+            .or_else(|| fallback.filter(|value| value != &session_model));
+        let mut model = session_model.clone();
         // 用户为线程挑过模型：在首个 prompt 前把会话配置切过去。omp 的
         // session/new 只读自身配置默认值，必须显式 set_config_option。
-        if let Some(preferred) = preferred_model
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && *value != model.as_str())
-        {
-            if let Some(catalog) = &initial_catalog {
+        if let Some(preferred) = preferred.filter(|value| value != &session_model) {
+            if let Some(catalog) = &filtered_catalog {
                 if !catalog.options.is_empty()
                     && !catalog
                         .options
                         .iter()
-                        .any(|option| option.value == preferred)
+                        .any(|option| option.value.as_str() == preferred.as_str())
                 {
                     cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task)
                         .await;
@@ -1159,7 +1429,7 @@ impl AcpManager {
                     json!({
                         "sessionId": session_id,
                         "configId": "model",
-                        "value": preferred,
+                        "value": preferred.clone(),
                     }),
                 ),
             )
@@ -1177,7 +1447,11 @@ impl AcpManager {
                     return Err(format!("切换 omp 模型 {preferred} 超时"));
                 }
             };
-            model = parse_session_model(&switched).unwrap_or_else(|| preferred.to_string());
+            model = parse_session_model(&switched).unwrap_or(preferred);
+        }
+        if policy.configured && !acp_model_allowed(filtered_catalog.as_ref(), &policy, &model) {
+            cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task).await;
+            return Err("omp 未接受可用模型".into());
         }
         emitter.log(
             "info",
@@ -3842,6 +4116,86 @@ done"#,
         // 目录命中缓存后不再拉起第二个探针进程。
         assert_eq!(manager.models(&root).await.unwrap(), catalog);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn provider_policy_filters_opencode_and_preserves_enabled_mimi_routes() {
+        use crate::providers::{ProviderModel, ProviderView};
+
+        let providers = vec![
+            ProviderView {
+                id: "magpie-id".into(),
+                name: "Magpie".into(),
+                template: "custom".into(),
+                enabled: false,
+                models: vec![
+                    ProviderModel {
+                        id: "opencode-go/deepseek-v4.1-flash".into(),
+                        capabilities: vec!["chat".into()],
+                        ..Default::default()
+                    },
+                    ProviderModel {
+                        id: "mimi/chat-model".into(),
+                        capabilities: vec!["chat".into()],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            ProviderView {
+                id: "mimi-id".into(),
+                name: "本机 MIMI".into(),
+                template: "mimi-local".into(),
+                enabled: true,
+                models: vec![
+                    ProviderModel {
+                        id: "chat-model".into(),
+                        capabilities: vec!["chat".into()],
+                        ..Default::default()
+                    },
+                    ProviderModel {
+                        id: "unsloth/other-model".into(),
+                        capabilities: vec!["chat".into()],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        ];
+        let option = |value: &str| AcpModelOption {
+            value: value.into(),
+            name: value.into(),
+            description: None,
+        };
+        let catalog = AcpModelCatalog {
+            current: Some("magpie/opencode-go/deepseek-v4.1-flash".into()),
+            options: vec![
+                option("magpie/opencode-go/deepseek-v4.1-flash"),
+                option("magpie/mimi/chat-model"),
+                option("magpie/mimi/unsloth/other-model"),
+                option("mtplx/chat-model"),
+            ],
+        };
+        let policy = AcpModelPolicy::from_providers(&providers);
+        let filtered = filter_acp_model_catalog(&catalog, &policy);
+        let values: Vec<&str> = filtered
+            .options
+            .iter()
+            .map(|option| option.value.as_str())
+            .collect();
+        assert_eq!(
+            values,
+            vec!["magpie/mimi/chat-model", "magpie/mimi/unsloth/other-model"]
+        );
+        assert_eq!(filtered.current.as_deref(), Some("magpie/mimi/chat-model"));
+
+        let standalone = AcpModelPolicy::default();
+        assert_eq!(filter_acp_model_catalog(&catalog, &standalone), catalog);
+
+        let disabled_only = AcpModelPolicy::from_providers(&providers[..1]);
+        let filtered = filter_acp_model_catalog(&catalog, &disabled_only);
+        assert!(filtered.options.is_empty());
+        assert_eq!(filtered.current, None);
     }
 
     #[tokio::test]
