@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+- **修复主题色切换不生效、身份图标保存回退的问题。** 后端设置校验改为接受 midou-ui 的
+  七套主题色并迁移旧预设（peach / teal / indigo / custom），不再把 ember、cobalt、emerald、
+  cyan、graphite 重置回 violet；身份图标校验同步接受 `sparkles` 并迁移旧 `persona`，与设置页
+  选项一致。
+
 ## [0.2.4] - 2026-12-29
 
 本次更新把对话页整体升级到 midou-ui 0.5.0：侧边栏、输入区与命令面板用组件库原子重建，渲染与
