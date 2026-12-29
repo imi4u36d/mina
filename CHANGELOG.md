@@ -8,7 +8,8 @@
 - **修复 code 模式权限模式不生效，并支持三档会话权限。** 请求批准映射到 omp
   `always-ask`；自主审批使用 `yolo` 加 MINA 私有 `omp-auto-approval` 扩展，由当前会话模型
   审查工具调用；完全访问使用 `yolo` 并保留前端自动放行兜底。切换模式会重建 ACP 进程并尝试
-  `session/resume` 保留原会话，扩展与配置只写入 MINA 支持目录，不改 omp 全局配置。
+  `session/resume` 保留原会话，恢复失败会清除残留并下次新建；扩展与配置只写入 MINA 支持目录，
+  不改 omp 全局配置，扩展未加载时 auto 拒绝启动而不是退化成完全访问。
 - **修复主题色切换不生效、身份图标保存回退的问题。** 后端设置校验改为接受 midou-ui 的
   七套主题色并迁移旧预设（peach / teal / indigo / custom），不再把 ember、cobalt、emerald、
   cyan、graphite 重置回 violet；身份图标校验同步接受 `sparkles` 并迁移旧 `persona`，与设置页

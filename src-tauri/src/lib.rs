@@ -7,10 +7,10 @@
 #![allow(dead_code)]
 
 mod acp;
-mod auto_approval;
 mod adult;
 mod attachments;
 mod audio;
+mod auto_approval;
 mod chat;
 mod commands;
 mod control;

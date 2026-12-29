@@ -147,7 +147,9 @@ MINA 不识别任何本机引擎端口，也不会探测进程、拉起 mimi、�
   `session/update` 映射到既有 `chat://` 事件通道复用对话渲染；权限请求经 `acp://permission`
   推给前端模态框应答；取消发 `session/cancel`。启动时显式传入 `always-ask` 或 `yolo`，避免
   全局配置覆盖会话选择；`auto` 通过 MINA 私有 `auto_approval.rs` 安装/生成扩展配置，并使用
-  当前模型分类器。模式切换可通过 `session/resume` 恢复原会话。会话只存内存，应用重启后开新 session。
+  当前模型分类器。握手后必须收到 `auto-approval` 命令才继续，否则拒绝启动，防止扩展未加载时
+  退化成完全访问。模式切换可通过 `session/resume` 恢复原会话；恢复失败会清除残留并下次新建。
+  会话只存内存，应用重启后开新 session。
 
 ## 构建与验证
 

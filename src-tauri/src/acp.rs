@@ -39,6 +39,11 @@ const SESSION_INIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bound on switching a live omp session's config option (model).
 const CONFIG_SWITCH_TIMEOUT: Duration = Duration::from_secs(15);
 
+#[cfg(not(test))]
+const AUTO_APPROVAL_READY_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const AUTO_APPROVAL_READY_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// Event/command host injected into the manager. Tests use an in-memory
 /// collector so none of the protocol logic needs a Tauri app handle.
 pub trait AcpEmitter: Send + Sync + 'static {
@@ -372,6 +377,36 @@ struct ResumableSession {
     cwd: PathBuf,
 }
 
+/// resume 尝试只在成功建立会话后失效；任何提前返回都会清掉残留，
+/// 下一次启动才会回退到 session/new，而不是重复失败同一个 session_id。
+struct ResumableSessionGuard {
+    sessions: Arc<Mutex<HashMap<String, ResumableSession>>>,
+    thread_id: String,
+    armed: bool,
+}
+
+impl ResumableSessionGuard {
+    fn new(sessions: Arc<Mutex<HashMap<String, ResumableSession>>>, thread_id: &str) -> Self {
+        Self {
+            sessions,
+            thread_id: thread_id.to_string(),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ResumableSessionGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.sessions.lock().remove(&self.thread_id);
+        }
+    }
+}
+
 struct SessionHandle {
     session_id: String,
     model: String,
@@ -445,6 +480,21 @@ impl SessionClient {
             cancel: self.cancel.clone(),
             turn: self.turn.clone(),
             emitter,
+            auto_approval: Arc::new(AutoApprovalStatus::new()),
+        }
+    }
+}
+
+struct AutoApprovalStatus {
+    loaded: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl AutoApprovalStatus {
+    fn new() -> Self {
+        Self {
+            loaded: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
         }
     }
 }
@@ -463,6 +513,7 @@ struct TaskContext {
     cancel: CancellationToken,
     turn: Arc<Mutex<Option<ActiveTurn>>>,
     emitter: Arc<dyn AcpEmitter>,
+    auto_approval: Arc<AutoApprovalStatus>,
 }
 
 /// `send_prompt` 受理的回合及其引导状态。`turn_id` 是终态操作的身份凭据：
@@ -589,10 +640,7 @@ impl AcpManager {
         );
     }
 
-    async fn ensure_auto_approval(
-        &self,
-        binary: &Path,
-    ) -> Result<AutoApprovalLayout, String> {
+    async fn ensure_auto_approval(&self, binary: &Path) -> Result<AutoApprovalLayout, String> {
         let _guard = self.auto_approval_lock.lock().await;
         crate::auto_approval::ensure(binary, &self.support_dir).await
     }
@@ -881,10 +929,7 @@ impl AcpManager {
                     }),
                 );
             }
-            emitter.log(
-                "info",
-                &format!("{reason}（{}）", cwd.display()),
-            );
+            emitter.log("info", &format!("{reason}（{}）", cwd.display()));
         }
         let binary = self.resolve_binary(home).await?;
         let auto_approval = if permission_mode == "auto" {
@@ -958,6 +1003,7 @@ impl AcpManager {
         let cancel = CancellationToken::new();
         let turn = Arc::new(Mutex::new(None));
         let handle_id = self.next_handle_id.fetch_add(1, Ordering::SeqCst);
+        let auto_approval_status = Arc::new(AutoApprovalStatus::new());
         let ctx = TaskContext {
             sessions: self.sessions.clone(),
             thread_id: thread_id.to_string(),
@@ -971,9 +1017,13 @@ impl AcpManager {
             cancel: cancel.clone(),
             turn: turn.clone(),
             emitter: emitter.clone(),
+            auto_approval: auto_approval_status.clone(),
         };
         let reader_task = tokio::spawn(reader_loop(stdout, ctx.clone()));
 
+        let mut resume_guard = resumable
+            .as_ref()
+            .map(|_| ResumableSessionGuard::new(self.resumable_sessions.clone(), thread_id));
         let handshake = async {
             let response = tokio::time::timeout(
                 SESSION_INIT_TIMEOUT,
@@ -1014,14 +1064,7 @@ impl AcpManager {
             };
             tokio::time::timeout(
                 SESSION_INIT_TIMEOUT,
-                request_json(
-                    &writer,
-                    &next_id,
-                    &pending,
-                    &cancel,
-                    method,
-                    params,
-                ),
+                request_json(&writer, &next_id, &pending, &cancel, method, params),
             )
             .await
             .map_err(|_| format!("omp {method} 超时"))?
@@ -1052,6 +1095,16 @@ impl AcpManager {
         if cancel.is_cancelled() {
             cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task).await;
             return Err("omp acp 会话启动后立即退出".into());
+        }
+
+        if auto_approval.is_some() {
+            if wait_for_auto_approval(&auto_approval_status, &cancel).await {
+                emitter.log("info", "omp 自动审批扩展已加载");
+            } else {
+                emitter.log("warning", "omp 自动审批扩展未加载，拒绝启动");
+                cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task).await;
+                return Err("omp 自动审批扩展未生效，已拒绝启动以避免完全访问".into());
+            }
         }
 
         let session_id = if let Some(session) = &resumable {
@@ -1149,6 +1202,9 @@ impl AcpManager {
         };
         self.sessions.lock().insert(thread_id.to_string(), handle);
         self.resumable_sessions.lock().remove(thread_id);
+        if let Some(guard) = &mut resume_guard {
+            guard.disarm();
+        }
 
         let watcher_ctx = ctx;
         tokio::spawn(async move {
@@ -1935,6 +1991,22 @@ async fn reader_loop(mut stdout: ChildStdout, ctx: TaskContext) {
     fail_session(&ctx, &reason, ctx.pid, false);
 }
 
+async fn wait_for_auto_approval(status: &AutoApprovalStatus, cancel: &CancellationToken) -> bool {
+    tokio::time::timeout(AUTO_APPROVAL_READY_TIMEOUT, async {
+        loop {
+            if status.loaded.load(Ordering::SeqCst) {
+                return true;
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => return false,
+                _ = status.notify.notified() => {}
+            }
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
 fn dispatch_inbound(message: Value, ctx: &TaskContext) {
     match classify_inbound(message) {
         Inbound::Response { id, message } => {
@@ -1946,6 +2018,22 @@ fn dispatch_inbound(message: Value, ctx: &TaskContext) {
         Inbound::Notification { method, params } => {
             if method == "session/update" {
                 if let Some(update) = params.get("update") {
+                    if update.get("sessionUpdate").and_then(Value::as_str)
+                        == Some("available_commands_update")
+                    {
+                        let loaded = update
+                            .get("availableCommands")
+                            .and_then(Value::as_array)
+                            .map(|commands| {
+                                commands.iter().any(|command| {
+                                    command.get("name").and_then(Value::as_str)
+                                        == Some("auto-approval")
+                                })
+                            })
+                            .unwrap_or(false);
+                        ctx.auto_approval.loaded.store(loaded, Ordering::SeqCst);
+                        ctx.auto_approval.notify.notify_one();
+                    }
                     for out in translate_update(update) {
                         apply_chat_out(out, ctx);
                     }
@@ -2608,18 +2696,19 @@ while IFS= read -r line; do
       ;;
     *'"method":"session/new"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"sess-mode","configOptions":[{{"id":"model","currentValue":"scripted-model"}}]}}}}\n' "$id"
+      printf '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"sess-mode","update":{{"sessionUpdate":"available_commands_update","availableCommands":[{{"name":"auto-approval"}}]}}}}}}\n'
       ;;
     *'"method":"session/resume"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
+      printf '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"sess-mode","update":{{"sessionUpdate":"available_commands_update","availableCommands":[{{"name":"auto-approval"}}]}}}}}}\n'
       ;;
   esac
 done"#,
                 log = log.display()
             ),
         );
-        let extension = root.join(
-            "omp-auto-approval-home/.omp/plugins/node_modules/omp-auto-approval/index.ts",
-        );
+        let extension = root
+            .join("omp-auto-approval-home/.omp/plugins/node_modules/omp-auto-approval/index.ts");
         std::fs::create_dir_all(extension.parent().unwrap()).unwrap();
         std::fs::write(&extension, "export default function () {}\n").unwrap();
         let cwd = root.join("cwd");
@@ -2684,12 +2773,118 @@ done"#,
         assert!(protocol.contains("ARGS:acp --approval-mode always-ask"));
         assert!(protocol.contains("ARGS:acp --approval-mode yolo --config"));
         assert!(protocol.contains("session/resume"));
-        let config: Value = serde_json::from_slice(
-            &std::fs::read(root.join("auto-approval/config.json")).unwrap(),
-        )
-        .unwrap();
+        let config: Value =
+            serde_json::from_slice(&std::fs::read(root.join("auto-approval/config.json")).unwrap())
+                .unwrap();
         assert_eq!(config["mode"], "auto");
         assert!(config["classifierModel"].is_null());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn failed_resume_clears_state_and_next_attempt_uses_new_session() {
+        let root = temp_dir("resume-fallback");
+        let script = root.join("omp");
+        write_script(
+            &script,
+            r#"LOG="$(dirname "$0")/protocol.log"
+while IFS= read -r line; do
+  printf 'RPC:%s\n' "$line" >> "$LOG"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"scripted","version":"0"},"agentCapabilities":{"loadSession":true}}}\n' "$id"
+      ;;
+    *'"method":"session/resume"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"resume unavailable"}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-new","configOptions":[{"id":"model","currentValue":"scripted-model"}]}}\n' "$id"
+      ;;
+  esac
+done"#,
+        );
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        manager.resumable_sessions.lock().insert(
+            "thread-resume-fallback".into(),
+            ResumableSession {
+                session_id: "sess-old".into(),
+                model: "old-model".into(),
+                cwd: cwd.clone(),
+            },
+        );
+
+        let first = manager
+            .ensure_session_with_mode(
+                "thread-resume-fallback",
+                &cwd,
+                &root,
+                emitter.clone(),
+                None,
+                None,
+                "full",
+            )
+            .await;
+        assert!(first.is_err());
+        assert!(!manager
+            .resumable_sessions
+            .lock()
+            .contains_key("thread-resume-fallback"));
+
+        let second = manager
+            .ensure_session_with_mode(
+                "thread-resume-fallback",
+                &cwd,
+                &root,
+                emitter.clone(),
+                None,
+                None,
+                "full",
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.session_id, "sess-new");
+        assert_eq!(second.model, "scripted-model");
+        manager.stop("thread-resume-fallback", emitter).unwrap();
+        let protocol = std::fs::read_to_string(root.join("protocol.log")).unwrap();
+        assert_eq!(protocol.matches("session/resume").count(), 1);
+        assert_eq!(protocol.matches("session/new").count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn auto_mode_fails_closed_when_extension_is_not_reported() {
+        let root = temp_dir("auto-unloaded");
+        let script = scripted_session_binary(&root, &root.join("stdin.log"));
+        let extension = root
+            .join("omp-auto-approval-home/.omp/plugins/node_modules/omp-auto-approval/index.ts");
+        std::fs::create_dir_all(extension.parent().unwrap()).unwrap();
+        std::fs::write(&extension, "export default function () {}\n").unwrap();
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let manager = AcpManager::with_binary(script).with_support_dir(root.clone());
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+
+        let error = manager
+            .ensure_session_with_mode(
+                "thread-auto-unloaded",
+                &cwd,
+                &root,
+                emitter,
+                None,
+                None,
+                "auto",
+            )
+            .await
+            .err()
+            .expect("auto mode must fail closed");
+        assert!(error.contains("未生效"), "{error}");
+        assert!(manager.sessions.lock().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
