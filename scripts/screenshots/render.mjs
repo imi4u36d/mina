@@ -164,6 +164,10 @@ const SHOTS = [
       if (!((await picker.textContent()) ?? "").includes("DeepSeek V4.1 Flash")) {
         throw new Error("omp 模型无法切回默认模型");
       }
+      // code 模式输入框下方状态行：工作区名 + git 分支（mock 固定 main）。
+      if ((await page.locator("span.font-mono", { hasText: "main" }).count()) === 0) {
+        throw new Error("工作区分支状态行未渲染");
+      }
     },
   },
   {

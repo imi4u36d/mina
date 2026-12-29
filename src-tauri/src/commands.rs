@@ -1602,6 +1602,21 @@ pub fn pin_workspace(state: Shared<'_>, id: String, pinned: bool) -> Vec<Workspa
     list
 }
 
+/// 工作目录当前的 git 分支，用于 code 模式输入框下方的状态行。
+/// 目录不是 git 仓库、处于 detached HEAD 或 git 不可用时返回 None。
+#[tauri::command]
+pub fn workspace_branch(path: String) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args(["-C", &path, "rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!branch.is_empty() && branch != "HEAD").then_some(branch)
+}
+
 #[tauri::command]
 pub fn gateway_info(state: Shared<'_>) -> crate::gateway::GatewayView {
     state.gateway.read().clone()

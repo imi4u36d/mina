@@ -344,6 +344,8 @@ export const api = {
     call<Workspace[]>("remove_workspace", { id }),
   pinWorkspace: (id: string, pinned: boolean) =>
     call<Workspace[]>("pin_workspace", { id, pinned }),
+  workspaceBranch: (path: string) =>
+    call<string | null>("workspace_branch", { path }),
 
   gatewayInfo: () => call<GatewayView>("gateway_info"),
   restartGateway: (port?: number) =>

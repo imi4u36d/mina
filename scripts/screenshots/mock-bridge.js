@@ -56,6 +56,8 @@
     refresh_provider_models: () => snapshot.providers ?? [],
     set_provider_default: () => snapshot.providerDefaults,
     workspaces: () => snapshot.workspaces ?? [],
+    // code 模式输入框下方状态行的工作区 git 分支（演示固定值）。
+    workspace_branch: () => "main",
     download_tasks: () => snapshot.downloads ?? [],
     pack_tasks: () => [],
     // 编码 Agent 分区：omp 探测结果，演示值与 OmpStatus 形状一致。

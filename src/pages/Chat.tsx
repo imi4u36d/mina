@@ -839,13 +839,42 @@ export function ChatPage() {
     }
   };
 
-  if (!settings) return null;
   const activeWorkspace = activeThread?.workspaceId
     ? workspaces.find((workspace) => workspace.path === activeThread.workspaceId) ??
       null
     : null;
   const workspaceName = activeWorkspace?.name ?? null;
   const workspacePath = activeWorkspace?.path ?? null;
+
+  // code 模式输入框下方的工作区/分支状态行：工作区变化或一轮结束时重取，
+  // 以反映 omp 在会话中切换或新建的分支。
+  const [workspaceBranch, setWorkspaceBranch] = useState<string | null>(null);
+  const [branchEpoch, setBranchEpoch] = useState(0);
+  const streamingRef = useRef(streaming);
+  useEffect(() => {
+    if (streamingRef.current && !streaming) setBranchEpoch((epoch) => epoch + 1);
+    streamingRef.current = streaming;
+  }, [streaming]);
+  useEffect(() => {
+    if (!workspacePath) {
+      setWorkspaceBranch(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .workspaceBranch(workspacePath)
+      .then((branch) => {
+        if (!cancelled) setWorkspaceBranch(branch);
+      })
+      .catch(() => {
+        if (!cancelled) setWorkspaceBranch(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspacePath, branchEpoch]);
+
+  if (!settings) return null;
 
   return (
     <ChatSidebar
@@ -979,6 +1008,7 @@ export function ChatPage() {
               }
               workspaceName={workspaceName}
               workspacePath={workspacePath}
+              workspaceBranch={workspaceBranch}
               onSelectWorkspace={(path) => void handleSelectWorkspace(path)}
               onChooseWorkspace={() => void handleChooseWorkspace()}
               onPaste={pasteImages}
@@ -1992,6 +2022,7 @@ function ChatComposer({
   onPermissionModeChange,
   workspaceName,
   workspacePath,
+  workspaceBranch,
   onSelectWorkspace,
   onChooseWorkspace,
   onPaste,
@@ -2052,6 +2083,7 @@ function ChatComposer({
   onPermissionModeChange: (mode: ChatPermissionMode) => void;
   workspaceName: string | null;
   workspacePath: string | null;
+  workspaceBranch: string | null;
   onSelectWorkspace: (path: string | null) => void;
   onChooseWorkspace: () => void;
   onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
@@ -2723,7 +2755,46 @@ function ChatComposer({
           className="w-full resize-none bg-transparent text-[14.5px] leading-[1.62] text-ink caret-ink placeholder:text-ink3 focus:outline-none [&::-webkit-scrollbar]:hidden"
         />
       </Composer>
+      {omp && workspacePath ? (
+        <div className="mt-2 flex items-center gap-4 px-1.5 text-[11.5px] leading-none text-ink2">
+          <span
+            className="flex min-w-0 items-center gap-1.5"
+            title={workspacePath ?? undefined}
+          >
+            <Icon name="folder" size={12} className="shrink-0" />
+            <span className="truncate">{workspaceName}</span>
+          </span>
+          {workspaceBranch ? (
+            <span className="flex min-w-0 items-center gap-1.5">
+              <BranchIcon />
+              <span className="truncate font-mono">{workspaceBranch}</span>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
+  );
+}
+
+function BranchIcon() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <line x1="6" y1="3" x2="6" y2="15" />
+      <circle cx="18" cy="6" r="3" />
+      <circle cx="6" cy="18" r="3" />
+      <path d="M18 9a9 9 0 0 1-9 9" />
+    </svg>
   );
 }
 

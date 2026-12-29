@@ -304,6 +304,7 @@ pub fn run() {
             commands::choose_workspace,
             commands::remove_workspace,
             commands::pin_workspace,
+            commands::workspace_branch,
             commands::pick_images,
             commands::pick_attachments,
             commands::image_data_url,

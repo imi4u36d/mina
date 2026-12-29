@@ -5,6 +5,9 @@
 
 ## [Unreleased]
 
+- **code 模式输入框下方新增工作区与分支状态行。** 状态行显示当前工作区名称与所在
+  git 分支；分支由 `workspace_branch` 命令实时读取，目录非 git 仓库或 detached HEAD 时
+  只显示工作区。工作区切换或一轮生成结束后重取，反映 omp 会话中切换或新建的分支。
 - **修复 code 模式权限模式不生效，并支持三档会话权限。** 请求批准映射到 omp
   `always-ask`；自主审批使用 `yolo` 加 MINA 私有 `omp-auto-approval` 扩展，由当前会话模型
   审查工具调用；完全访问使用 `yolo` 并保留前端自动放行兜底。切换模式会重建 ACP 进程并尝试
