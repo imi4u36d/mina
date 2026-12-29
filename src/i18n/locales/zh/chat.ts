@@ -135,6 +135,8 @@ export default {
   ompPermissionModeTitle: "权限模式：{{mode}}",
   ompPermissionFullHint: "完全访问下，omp 的工具操作将自动放行，不再逐条询问",
   ompPermissionFullEnabled: "已开启完全访问：omp 操作将自动批准",
+  ompModelLoading: "正在读取 omp 模型…",
+  ompModelUnavailable: "无法读取 omp 模型",
   send: "发送",
   generationParams: "生成参数",
   save: "保存",

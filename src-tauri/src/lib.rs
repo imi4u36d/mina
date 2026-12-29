@@ -296,6 +296,8 @@ pub fn run() {
             commands::acp_cancel,
             commands::acp_stop,
             commands::acp_respond_permission,
+            commands::acp_models,
+            commands::acp_set_model,
             commands::workspaces,
             commands::add_workspace,
             commands::choose_workspace,

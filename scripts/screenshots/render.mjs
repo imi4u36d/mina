@@ -146,6 +146,24 @@ const SHOTS = [
       if ((await page.locator("header").getByText("code", { exact: true }).count()) === 0) {
         throw new Error("code 引擎切换未渲染");
       }
+      // code 模式的模型选择器读取 omp 自身模型目录，不显示 Mina 的提供商模型。
+      if ((await page.getByText("DeepSeek V4.1 Flash · OpenCode Go").count()) === 0) {
+        throw new Error("omp 模型选择器未显示 omp 当前模型");
+      }
+      // 选中 omp 模型必须真正触发切换并更新当前值（再切回默认，保持截图稳定）。
+      const picker = page.getByRole("button", { name: "选择模型" });
+      await picker.click();
+      await page.getByRole("option", { name: /Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL/ }).click();
+      await page.waitForTimeout(150);
+      if (!((await picker.textContent()) ?? "").includes("Qwen4-35B")) {
+        throw new Error("omp 模型切换后选择器未更新");
+      }
+      await picker.click();
+      await page.getByRole("option", { name: /DeepSeek V4\.1 Flash/ }).click();
+      await page.waitForTimeout(150);
+      if (!((await picker.textContent()) ?? "").includes("DeepSeek V4.1 Flash")) {
+        throw new Error("omp 模型无法切回默认模型");
+      }
     },
   },
   {

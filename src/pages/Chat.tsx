@@ -60,7 +60,10 @@ import {
 import { ChatSidebar } from "../components/ChatSidebar";
 import { LocalImage } from "../components/LocalImage";
 import { MarkdownView } from "../components/Markdown";
-import { ModelThinkingPicker } from "../components/ModelThinkingPicker";
+import {
+  ModelThinkingPicker,
+  OmpModelPicker,
+} from "../components/ModelThinkingPicker";
 import {
   PersonaEditorModal,
   resolvePersonaIcon,
@@ -83,6 +86,8 @@ import type {
   ChatMessage,
   EngineView,
   ModelRow,
+  OmpModelCatalog,
+  OmpModelOption,
   Persona,
   Settings,
   UserAttachment,
@@ -92,6 +97,8 @@ import { useApp } from "../store";
 /// 输入框一次最多几个附件（图片与文本/代码文件合计）。
 const MAX_ATTACHMENTS = 4;
 
+/// omp 模型目录尚未加载时共享的空列表，避免每次渲染分配新数组。
+const EMPTY_OMP_MODELS: OmpModelOption[] = [];
 /// 有些截图工具会在剪贴板里顺带留一段图片名；只有这种文字才让位给位图，
 /// 普通整句正文仍然走正常粘贴。
 function looksLikeImageReference(text: string): boolean {
@@ -161,6 +168,11 @@ export function ChatPage() {
   const sendAcp = useApp((state) => state.sendAcp);
   const respondPermission = useApp((state) => state.respondPermission);
   const acpPermissions = useApp((state) => state.acpPermissions);
+  const ompModels = useApp((state) => state.ompModels);
+  const ompModelsLoading = useApp((state) => state.ompModelsLoading);
+  const ompModelsError = useApp((state) => state.ompModelsError);
+  const loadOmpModels = useApp((state) => state.loadOmpModels);
+  const switchOmpModel = useApp((state) => state.switchOmpModel);
   const generateVideo = useApp((state) => state.generateVideo);
   const stop = useApp((state) => state.stop);
   const toast = useApp((state) => state.toast);
@@ -182,6 +194,11 @@ export function ChatPage() {
     setMode(activeThread.agent === "omp" ? "omp" : "mina");
   }, [activeThread?.id, activeThread?.agent, setMode]);
   const isOmp = mode === "omp";
+  useEffect(() => {
+    if (!isOmp) return;
+    void loadOmpModels();
+  }, [isOmp, loadOmpModels]);
+  const ompModel = activeThread?.ompModel ?? ompModels?.current ?? null;
   const defaultPersonaId = resolvePersonaId(personas, settings?.defaultPersonaId);
   const engine =
     engines.find((row) => row.id === selectedEngineId) ??
@@ -964,6 +981,14 @@ export function ChatPage() {
               sending={sending}
               engine={engine}
               model={model}
+              ompModel={ompModel}
+              ompModels={ompModels}
+              ompModelsLoading={ompModelsLoading}
+              ompModelsError={ompModelsError}
+              ompModelDisabled={!activeThread}
+              onPickOmpModel={(picked) => {
+                if (activeThread) void switchOmpModel(activeThread.id, picked);
+              }}
               runtime={runtime}
               switchingModel={Boolean(switchingModel)}
               engines={engines}
@@ -1969,6 +1994,12 @@ function ChatComposer({
   sending,
   engine,
   model,
+  ompModel,
+  ompModels,
+  ompModelsLoading,
+  ompModelsError,
+  ompModelDisabled,
+  onPickOmpModel,
   runtime,
   switchingModel,
   engines,
@@ -2023,6 +2054,12 @@ function ChatComposer({
   sending: boolean;
   engine: EngineView | null;
   model: string | null;
+  ompModel: string | null;
+  ompModels: OmpModelCatalog | null;
+  ompModelsLoading: boolean;
+  ompModelsError: string | null;
+  ompModelDisabled: boolean;
+  onPickOmpModel: (model: string) => void;
   runtime: EngineView["runtime"] | undefined;
   switchingModel: boolean;
   engines: EngineView[];
@@ -2604,17 +2641,28 @@ function ChatComposer({
         }
         right={
           <>
-            <ModelThinkingPicker
-              engines={engines}
-              engineId={engine?.id ?? null}
-              value={model}
-              onPick={onPickModel}
-              onGoProviders={onGoProviders}
-              onOpenParams={onOpenParams}
-              thinkingMode={thinkingMode}
-              reasoningEffort={reasoningEffort}
-              onThinkingChange={onThinkingChange}
-            />
+            {omp ? (
+              <OmpModelPicker
+                value={ompModel}
+                options={ompModels?.options ?? EMPTY_OMP_MODELS}
+                loading={ompModelsLoading}
+                error={ompModelsError}
+                disabled={streaming || ompModelDisabled}
+                onPick={onPickOmpModel}
+              />
+            ) : (
+              <ModelThinkingPicker
+                engines={engines}
+                engineId={engine?.id ?? null}
+                value={model}
+                onPick={onPickModel}
+                onGoProviders={onGoProviders}
+                onOpenParams={onOpenParams}
+                thinkingMode={thinkingMode}
+                reasoningEffort={reasoningEffort}
+                onThinkingChange={onThinkingChange}
+              />
+            )}
             <SendButton
               size="md"
               state={sendState}

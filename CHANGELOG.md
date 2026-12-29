@@ -9,6 +9,10 @@
   七套主题色并迁移旧预设（peach / teal / indigo / custom），不再把 ember、cobalt、emerald、
   cyan、graphite 重置回 violet；身份图标校验同步接受 `sparkles` 并迁移旧 `persona`，与设置页
   选项一致。
+- **修复 code 模式下模型选择不生效、对话仍请求 opencode 配置模型的问题。** code 模式的
+  模型选择器改为读取 omp ACP `configOptions` 的真实模型列表（由 `session/new` 返回），
+  选中后通过 `session/set_config_option` 立即切换当前 omp 会话；选择按会话保存（`ompModel`），
+  会话重建后继续生效。Mina 专属的思考等级、生成参数与身份/语音控件不再在 code 模式展示。
 
 ## [0.2.4] - 2026-12-29
 

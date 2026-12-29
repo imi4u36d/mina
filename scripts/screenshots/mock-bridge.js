@@ -80,6 +80,25 @@
     acp_cancel: () => null,
     acp_stop: () => null,
     acp_respond_permission: () => null,
+    // omp 模型目录与切换：code 模式模型选择器读取 omp ACP configOptions。
+    acp_models: () => ({
+      current: "magpie/opencode-go/deepseek-v4.1-flash",
+      options: [
+        {
+          value: "magpie/opencode-go/deepseek-v4.1-flash",
+          name: "DeepSeek V4.1 Flash · OpenCode Go",
+          description: "magpie/opencode-go/deepseek-v4.1-flash",
+        },
+        {
+          value:
+            "magpie/mimi/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF--Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL",
+          name: "Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL · mimi",
+          description:
+            "magpie/mimi/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF--Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL",
+        },
+      ],
+    }),
+    acp_set_model: (args) => args.model,
     choose_workspace: () => null,
     pack_index: () => ({
       engines: {},

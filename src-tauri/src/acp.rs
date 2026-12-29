@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use parking_lot::Mutex;
+use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -32,6 +33,9 @@ use crate::logs::now_seconds;
 /// Bound on session handshake: a broken binary must fail the command instead
 /// of leaving the settings/chat UI waiting forever.
 const SESSION_INIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bound on switching a live omp session's config option (model).
+const CONFIG_SWITCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Event/command host injected into the manager. Tests use an in-memory
 /// collector so none of the protocol logic needs a Tauri app handle.
@@ -61,12 +65,32 @@ impl AcpEmitter for crate::state::AppState {
     }
 }
 
+/// One model offered by omp's ACP `configOptions` (id `model`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpModelOption {
+    pub value: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// omp's available chat models. `current` is the model omp's own config
+/// selects by default; a thread without an override uses it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpModelCatalog {
+    pub current: Option<String>,
+    pub options: Vec<AcpModelOption>,
+}
+
 /// Everything the manager needs to start one prompt turn.
 pub struct PromptRequest {
     pub thread_id: String,
     pub workspace_id: Option<String>,
     pub persona_id: Option<String>,
     pub title: Option<String>,
+    /// Thread-scoped omp model override (ACP config option `model`).
+    pub model: Option<String>,
     pub text: String,
     /// 本轮附件：图片路径，编成 ACP image 内容块随文本块一起发送。
     pub images: Vec<String>,
@@ -437,6 +461,7 @@ struct TurnRecord {
     turn_id: String,
     busy: Arc<AtomicBool>,
     token: CancellationToken,
+    model: Option<String>,
     text: String,
     images: Vec<String>,
     files: Vec<UserAttachment>,
@@ -445,7 +470,7 @@ struct TurnRecord {
     assistant: ChatMessage,
 }
 
-/// 受理时模型未知的占位值（与 `parse_session_model` 的兜底一致）；
+/// 受理时模型未知的占位值；`session/new` 未回读模型时也用它兜底，
 /// `run_bootstrap` 在 `session/new` 返回后把真实模型回填进回合消息。
 const ACCEPTED_MODEL: &str = "omp";
 
@@ -462,6 +487,8 @@ pub struct AcpManager {
     /// 忙碌位复位后才允许被新受理替换。引导/派发任务的终态发射与派发前
     /// 检查都按 `turn_id` 校验身份，旧任务不再持有当前记录时静默中止。
     turns: Arc<Mutex<HashMap<String, TurnRecord>>>,
+    /// omp 配置的模型目录缓存（首次读取或首个会话建立后填充）。
+    model_catalog: Mutex<Option<AcpModelCatalog>>,
 }
 
 impl Default for AcpManager {
@@ -478,6 +505,7 @@ impl AcpManager {
             create_lock: tokio::sync::Mutex::new(()),
             binary_override: None,
             turns: Arc::new(Mutex::new(HashMap::new())),
+            model_catalog: Mutex::new(None),
         }
     }
 
@@ -489,6 +517,7 @@ impl AcpManager {
             create_lock: tokio::sync::Mutex::new(()),
             binary_override: Some(binary),
             turns: Arc::new(Mutex::new(HashMap::new())),
+            model_catalog: Mutex::new(None),
         }
     }
 
@@ -540,6 +569,131 @@ impl AcpManager {
         })
     }
 
+    /// 列出 omp 可用的对话模型（读取 `omp acp` 的 `session/new` 配置项）。
+    /// 结果按进程缓存：omp 配置文件变更后重启 MINA 生效，与 omp 自己
+    /// 读取配置的节奏一致。
+    pub async fn models(&self, home: &Path) -> Result<AcpModelCatalog, String> {
+        if let Some(catalog) = self.model_catalog.lock().clone() {
+            return Ok(catalog);
+        }
+        let _guard = self.create_lock.lock().await;
+        if let Some(catalog) = self.model_catalog.lock().clone() {
+            return Ok(catalog);
+        }
+        let binary = self.resolve_binary(home).await?;
+        let mut command = Command::new(&binary);
+        command
+            .arg("acp")
+            .current_dir(home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .process_group(0);
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("无法启动 omp acp：{error}"))?;
+        let pid = child.id();
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "omp stdin 未管道化".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "omp stdout 未管道化".to_string())?;
+        let probe = async {
+            let mut lines = BufReader::new(stdout).lines();
+            let initialize = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": initialize_params(),
+            });
+            write_json_line(&mut stdin, &initialize).await?;
+            read_rpc_result(&mut lines, 1).await?;
+            let session_new = json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": {
+                    "cwd": home.display().to_string(),
+                    "mcpServers": [],
+                },
+            });
+            write_json_line(&mut stdin, &session_new).await?;
+            let result = read_rpc_result(&mut lines, 2).await?;
+            parse_model_catalog(&result)
+                .filter(|catalog| !catalog.options.is_empty())
+                .ok_or_else(|| "omp 未返回可用模型".to_string())
+        };
+        let outcome = tokio::time::timeout(SESSION_INIT_TIMEOUT, probe).await;
+        kill_process_group(pid);
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        let catalog = match outcome {
+            Ok(result) => result?,
+            Err(_) => return Err("omp 模型列表读取超时".into()),
+        };
+        *self.model_catalog.lock() = Some(catalog.clone());
+        Ok(catalog)
+    }
+
+    /// 切换指定 omp 会话的模型。有常驻会话时走 `session/set_config_option`；
+    /// 会话尚未启动时按模型目录校验，首次发送建立会话时再应用。
+    pub async fn set_model(
+        &self,
+        thread_id: &str,
+        model: &str,
+        home: &Path,
+    ) -> Result<String, String> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err("模型不能为空".into());
+        }
+        if self
+            .turns
+            .lock()
+            .get(thread_id)
+            .map(|record| record.busy.load(Ordering::SeqCst))
+            .unwrap_or(false)
+        {
+            return Err("omp 正在处理当前会话，请先停止或等待完成".into());
+        }
+        let Some(client) = self.session_client(thread_id) else {
+            let catalog = self.models(home).await?;
+            if !catalog.options.iter().any(|option| option.value == model) {
+                return Err(format!("omp 没有可用模型：{model}"));
+            }
+            return Ok(model.to_string());
+        };
+        if client.model == model {
+            return Ok(client.model);
+        }
+        let result = tokio::time::timeout(
+            CONFIG_SWITCH_TIMEOUT,
+            request_json(
+                &client.writer,
+                &client.next_id,
+                &client.pending,
+                &client.cancel,
+                "session/set_config_option",
+                json!({
+                    "sessionId": client.session_id.clone(),
+                    "configId": "model",
+                    "value": model,
+                }),
+            ),
+        )
+        .await
+        .map_err(|_| "切换 omp 模型超时".to_string())??;
+        let next = parse_session_model(&result).unwrap_or_else(|| model.to_string());
+        if let Some(handle) = self.sessions.lock().get_mut(thread_id) {
+            handle.model = next.clone();
+        }
+        Ok(next)
+    }
+
     /// `outer_cancel` 为引导令牌：握手全程与之竞速，用户在中途按停止时内联
     /// 清理子进程并返回 Err，而不是等满握手超时。
     async fn ensure_session(
@@ -549,6 +703,7 @@ impl AcpManager {
         home: &Path,
         emitter: Arc<dyn AcpEmitter>,
         outer_cancel: Option<&CancellationToken>,
+        preferred_model: Option<&str>,
     ) -> Result<SessionClient, String> {
         if let Some(client) = self.session_client_at(thread_id, cwd) {
             return Ok(client);
@@ -657,7 +812,6 @@ impl AcpManager {
         let reader_task = tokio::spawn(reader_loop(stdout, ctx.clone()));
 
         let handshake = async {
-            let initialize = initialize_request();
             let response = tokio::time::timeout(
                 SESSION_INIT_TIMEOUT,
                 request_json(
@@ -666,7 +820,7 @@ impl AcpManager {
                     &pending,
                     &cancel,
                     "initialize",
-                    initialize,
+                    initialize_params(),
                 ),
             )
             .await
@@ -729,7 +883,61 @@ impl AcpManager {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| "omp session/new 未返回 sessionId".to_string())?
             .to_string();
-        let model = parse_session_model(&new_result);
+        let initial_catalog = parse_model_catalog(&new_result);
+        if let Some(catalog) = &initial_catalog {
+            *self.model_catalog.lock() = Some(catalog.clone());
+        }
+        let mut model =
+            parse_session_model(&new_result).unwrap_or_else(|| ACCEPTED_MODEL.to_string());
+        // 用户为线程挑过模型：在首个 prompt 前把会话配置切过去。omp 的
+        // session/new 只读自身配置默认值，必须显式 set_config_option。
+        if let Some(preferred) = preferred_model
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != model.as_str())
+        {
+            if let Some(catalog) = &initial_catalog {
+                if !catalog.options.is_empty()
+                    && !catalog
+                        .options
+                        .iter()
+                        .any(|option| option.value == preferred)
+                {
+                    cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task)
+                        .await;
+                    return Err(format!("omp 没有可用模型：{preferred}"));
+                }
+            }
+            let switched = tokio::time::timeout(
+                CONFIG_SWITCH_TIMEOUT,
+                request_json(
+                    &writer,
+                    &next_id,
+                    &pending,
+                    &cancel,
+                    "session/set_config_option",
+                    json!({
+                        "sessionId": session_id,
+                        "configId": "model",
+                        "value": preferred,
+                    }),
+                ),
+            )
+            .await;
+            let switched = match switched {
+                Ok(Ok(result)) => result,
+                Ok(Err(error)) => {
+                    cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task)
+                        .await;
+                    return Err(format!("无法切换 omp 模型 {preferred}：{error}"));
+                }
+                Err(_) => {
+                    cleanup_failed_spawn(&mut child, &ctx, reader_task, writer_task, stderr_task)
+                        .await;
+                    return Err(format!("切换 omp 模型 {preferred} 超时"));
+                }
+            };
+            model = parse_session_model(&switched).unwrap_or_else(|| preferred.to_string());
+        }
         emitter.log(
             "info",
             &format!("omp acp 会话就绪：session {session_id} · model {model}"),
@@ -797,6 +1005,7 @@ impl AcpManager {
             workspace_id,
             persona_id,
             title,
+            model,
             text,
             images,
             files,
@@ -826,6 +1035,7 @@ impl AcpManager {
                     turn_id: turn_id.clone(),
                     busy: Arc::new(AtomicBool::new(true)),
                     token: CancellationToken::new(),
+                    model,
                     text,
                     images,
                     files,
@@ -907,6 +1117,7 @@ impl AcpManager {
                 &boot.home,
                 emitter.clone(),
                 Some(&boot.token),
+                boot.model.as_deref(),
             )
             .await
         {
@@ -1157,20 +1368,6 @@ impl AcpManager {
     }
 }
 
-fn initialize_request() -> Value {
-    json!({
-        "protocolVersion": 1,
-        "clientCapabilities": {
-            "fs": {"readTextFile": false, "writeTextFile": false},
-            "terminal": false,
-        },
-        "clientInfo": {
-            "name": "mina",
-            "version": env!("CARGO_PKG_VERSION"),
-        },
-    })
-}
-
 /// 按魔数判定图片 MIME，不信扩展名：扩展名可能与内容不符（如 tiff 字节存成
 /// .png），错 MIME 会让 omp 解码失败或误认。白名单外返回 None。
 pub(crate) fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -1201,20 +1398,98 @@ fn image_content_block(path: &Path) -> Result<Value, String> {
     }))
 }
 
-fn parse_session_model(result: &Value) -> String {
-    result
+fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {
+            "fs": {"readTextFile": false, "writeTextFile": false},
+            "terminal": false,
+        },
+        "clientInfo": {
+            "name": "mina",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+    })
+}
+
+fn parse_model_catalog(result: &Value) -> Option<AcpModelCatalog> {
+    let option = result
         .get("configOptions")
-        .and_then(Value::as_array)
-        .and_then(|options| {
-            options
-                .iter()
-                .find(|option| option.get("id").and_then(Value::as_str) == Some("model"))
-        })
-        .and_then(|option| option.get("currentValue"))
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|option| option.get("id").and_then(Value::as_str) == Some("model"))?;
+    let current = option
+        .get("currentValue")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| "omp".to_string())
+        .map(str::to_string);
+    let options = option
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let value = item.get("value").and_then(Value::as_str)?;
+                    Some(AcpModelOption {
+                        value: value.to_string(),
+                        name: item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or(value)
+                            .to_string(),
+                        description: item
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .filter(|description| !description.is_empty())
+                            .map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(AcpModelCatalog { current, options })
+}
+
+fn parse_session_model(result: &Value) -> Option<String> {
+    parse_model_catalog(result).and_then(|catalog| catalog.current)
+}
+
+async fn write_json_line(writer: &mut ChildStdin, value: &Value) -> Result<(), String> {
+    let mut line = serde_json::to_string(value).map_err(|error| error.to_string())?;
+    line.push('\n');
+    writer
+        .write_all(line.as_bytes())
+        .await
+        .map_err(|error| format!("写入 omp 失败：{error}"))?;
+    writer
+        .flush()
+        .await
+        .map_err(|error| format!("写入 omp 失败：{error}"))
+}
+
+async fn read_rpc_result(
+    lines: &mut tokio::io::Lines<BufReader<ChildStdout>>,
+    id: u64,
+) -> Result<Value, String> {
+    while let Some(line) = lines
+        .next_line()
+        .await
+        .map_err(|error| format!("读取 omp 失败：{error}"))?
+    {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if message.get("id").and_then(Value::as_u64) != Some(id) {
+            continue;
+        }
+        if let Some(error) = message.get("error") {
+            return Err(format_rpc_error(error));
+        }
+        return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+    }
+    Err("omp 会话提前退出".into())
 }
 
 fn kill_process_group(pid: Option<u32>) {
@@ -1907,6 +2182,14 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2107,6 +2390,14 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2125,7 +2416,7 @@ done"#,
         let collector = Arc::new(TestEmitter::default());
         let emitter: Arc<dyn AcpEmitter> = collector.clone();
         let client = manager
-            .ensure_session("thread-perm", &cwd, &root, emitter.clone(), None)
+            .ensure_session("thread-perm", &cwd, &root, emitter.clone(), None, None)
             .await
             .unwrap();
         assert_eq!(client.model, "scripted-model");
@@ -2236,6 +2527,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{"clientCapabilities":{'*'"protocolVersion":1}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"scripted","version":"0"},"authMethods":[],"agentCapabilities":{}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2264,6 +2563,7 @@ done"#,
                     workspace_id: Some("ws".into()),
                     persona_id: None,
                     title: None,
+                    model: None,
                     text: String::new(),
                     images: vec![png.display().to_string(), bad.display().to_string()],
                     files: Vec::new(),
@@ -2306,6 +2606,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{"clientCapabilities":{'*'"protocolVersion":1}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"scripted","version":"0"},"authMethods":[],"agentCapabilities":{}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2334,6 +2642,7 @@ done"#,
                     workspace_id: Some("ws".into()),
                     persona_id: None,
                     title: Some("Prompt".into()),
+                    model: None,
                     text: "hello omp".into(),
                     images: Vec::new(),
                     files: Vec::new(),
@@ -2429,6 +2738,7 @@ done"#,
                     workspace_id: Some("ws".into()),
                     persona_id: None,
                     title: None,
+                    model: None,
                     text: "hello".into(),
                     images: Vec::new(),
                     files: Vec::new(),
@@ -2452,6 +2762,7 @@ done"#,
                     workspace_id: Some("ws".into()),
                     persona_id: None,
                     title: None,
+                    model: None,
                     text: "again".into(),
                     images: Vec::new(),
                     files: Vec::new(),
@@ -2476,6 +2787,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{"clientCapabilities":{'*'"protocolVersion":1}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       sleep 1
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"scripted","version":"0"},"authMethods":[],"agentCapabilities":{}}}\n' "$id"
       ;;
@@ -2498,6 +2817,7 @@ done"#,
             workspace_id: Some("ws".into()),
             persona_id: None,
             title: None,
+            model: None,
             text: text.into(),
             images: Vec::new(),
             files: Vec::new(),
@@ -2540,6 +2860,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2568,6 +2896,7 @@ done"#,
                     workspace_id: Some("ws".into()),
                     persona_id: None,
                     title: None,
+                    model: None,
                     text: "hello".into(),
                     images: Vec::new(),
                     files: Vec::new(),
@@ -2609,6 +2938,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2646,6 +2983,7 @@ done"#,
                     workspace_id: Some("ws".into()),
                     persona_id: None,
                     title: None,
+                    model: None,
                     text: "hello".into(),
                     images: Vec::new(),
                     files: Vec::new(),
@@ -2699,6 +3037,7 @@ done"#,
                     workspace_id: Some("ws".into()),
                     persona_id: None,
                     title: None,
+                    model: None,
                     text: "hello".into(),
                     images: Vec::new(),
                     files: Vec::new(),
@@ -2744,6 +3083,7 @@ done"#,
             workspace_id: Some("ws".into()),
             persona_id: None,
             title: None,
+            model: None,
             text: text.into(),
             images: Vec::new(),
             files: Vec::new(),
@@ -2752,7 +3092,7 @@ done"#,
         };
         // 先建立旧工作区的会话，模拟「已有会话后切工作区再发消息」。
         manager
-            .ensure_session("thread-cwd", &cwd_a, &root, emitter.clone(), None)
+            .ensure_session("thread-cwd", &cwd_a, &root, emitter.clone(), None, None)
             .await
             .unwrap();
         assert_eq!(
@@ -2805,7 +3145,7 @@ done"#,
         let emitter: Arc<dyn AcpEmitter> = collector.clone();
 
         manager
-            .ensure_session("thread-switch", &cwd_a, &root, emitter.clone(), None)
+            .ensure_session("thread-switch", &cwd_a, &root, emitter.clone(), None, None)
             .await
             .unwrap();
         let first_pid = manager
@@ -2820,7 +3160,7 @@ done"#,
         );
 
         manager
-            .ensure_session("thread-switch", &cwd_b, &root, emitter, None)
+            .ensure_session("thread-switch", &cwd_b, &root, emitter, None, None)
             .await
             .unwrap();
         wait_pid_dead(first_pid, Duration::from_secs(5)).await;
@@ -2864,7 +3204,7 @@ done"#,
         let collector = Arc::new(TestEmitter::default());
         let emitter: Arc<dyn AcpEmitter> = collector.clone();
         manager
-            .ensure_session("thread-delete", &cwd, &root, emitter, None)
+            .ensure_session("thread-delete", &cwd, &root, emitter, None, None)
             .await
             .unwrap();
         let pid = manager
@@ -2897,6 +3237,14 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
@@ -2926,6 +3274,7 @@ done"#,
                     workspace_id: None,
                     persona_id: None,
                     title: None,
+                    model: None,
                     text: String::new(),
                     images: Vec::new(),
                     files: vec![attachment.clone()],
@@ -2944,6 +3293,175 @@ done"#,
         assert!(prompt_line.contains("hello.rs"));
         assert!(prompt_line.contains("fn hi() {}"));
         manager.stop("thread-files", emitter).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn models_probe_reads_omp_config_options() {
+        let root = temp_dir("models-probe");
+        let script = root.join("omp");
+        write_script(
+            &script,
+            r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{"clientCapabilities":{'*'"protocolVersion":1}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-models","configOptions":[{"id":"model","currentValue":"magpie/default","options":[{"value":"magpie/default","name":"Default Model","description":"magpie/default"},{"value":"magpie/other","name":"Other Model"}]}]}}\n' "$id"
+      ;;
+  esac
+done"#,
+        );
+        let manager = AcpManager::with_binary(script);
+        let catalog = manager.models(&root).await.unwrap();
+        assert_eq!(catalog.current.as_deref(), Some("magpie/default"));
+        assert_eq!(catalog.options.len(), 2);
+        assert_eq!(catalog.options[1].value, "magpie/other");
+        assert_eq!(catalog.options[1].name, "Other Model");
+        assert_eq!(catalog.options[1].description, None);
+        // 目录命中缓存后不再拉起第二个探针进程。
+        assert_eq!(manager.models(&root).await.unwrap(), catalog);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn preferred_model_and_live_switch_use_config_option() {
+        let root = temp_dir("model-switch");
+        let log = root.join("stdin.log");
+        let script = root.join("omp");
+        let body = format!(
+            r#"LOG="{log}"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  value=$(printf '%s' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{{"clientCapabilities":{{'*'"protocolVersion":1}}}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentCapabilities":{{}}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"sess-switch","configOptions":[{{"id":"model","currentValue":"default-model","options":[{{"value":"default-model","name":"Default"}},{{"value":"preferred-model","name":"Preferred"}}]}}]}}}}\n' "$id"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"configOptions":[{{"id":"model","currentValue":"%s","options":[{{"value":"default-model","name":"Default"}},{{"value":"preferred-model","name":"Preferred"}}]}}]}}}}\n' "$id" "$value"
+      ;;
+  esac
+done"#,
+            log = log.display()
+        );
+        write_script(&script, &body);
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let client = manager
+            .ensure_session(
+                "thread-model",
+                &cwd,
+                &root,
+                emitter,
+                None,
+                Some("preferred-model"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(client.model, "preferred-model");
+        let applied = manager
+            .set_model("thread-model", "default-model", &root)
+            .await
+            .unwrap();
+        assert_eq!(applied, "default-model");
+        assert_eq!(
+            manager.session_client("thread-model").unwrap().model,
+            "default-model"
+        );
+        let lines = std::fs::read_to_string(&log).unwrap();
+        let switches: Vec<&str> = lines
+            .lines()
+            .filter(|line| line.contains("session/set_config_option"))
+            .collect();
+        assert_eq!(switches.len(), 2);
+        assert!(switches[0].contains("preferred-model"));
+        assert!(switches[1].contains("default-model"));
+        manager.stop_silent("thread-model");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn model_switch_without_readback_keeps_requested_model() {
+        let root = temp_dir("model-switch-no-readback");
+        let script = root.join("omp");
+        write_script(
+            &script,
+            r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      case "$line" in
+        *'"params":{"clientCapabilities":{'*'"protocolVersion":1}}'*)
+          ;;
+        *)
+          printf '\173"jsonrpc":"2.0","id":%s,"error":\173"code":-32602,"message":"initialize params missing top-level clientCapabilities"\175\175\n' "$id"
+          continue
+          ;;
+      esac
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-no-readback","configOptions":[{"id":"model","currentValue":"default-model","options":[{"value":"default-model","name":"Default"},{"value":"preferred-model","name":"Preferred"}]}]}}\n' "$id"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+  esac
+done"#,
+        );
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let client = manager
+            .ensure_session(
+                "thread-no-readback",
+                &cwd,
+                &root,
+                emitter,
+                None,
+                Some("preferred-model"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(client.model, "preferred-model");
+        let applied = manager
+            .set_model("thread-no-readback", "default-model", &root)
+            .await
+            .unwrap();
+        assert_eq!(applied, "default-model");
+        assert_eq!(
+            manager.session_client("thread-no-readback").unwrap().model,
+            "default-model"
+        );
+        manager.stop_silent("thread-no-readback");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2969,6 +3487,7 @@ done"#,
             workspace_id: None,
             persona_id: None,
             title: Some("smoke".into()),
+            model: None,
             text: "Reply with exactly: OK".into(),
             images: Vec::new(),
             files: Vec::new(),

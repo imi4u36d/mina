@@ -24,7 +24,12 @@ import {
   thinkingLevelToSettings,
   type ThinkingLevel,
 } from "../lib/thinking";
-import type { EngineView, ModelRow, Settings } from "../lib/types";
+import type {
+  EngineView,
+  ModelRow,
+  OmpModelOption,
+  Settings,
+} from "../lib/types";
 
 const ENGINE_LOGOS: Record<string, string> = {
   splash: splashLogo,
@@ -50,6 +55,77 @@ function providerGlyph(id: string) {
 
 function optionKey(engineId: string, modelId: string): string {
   return JSON.stringify([engineId, modelId]);
+}
+
+/// code（omp）模式的模型选择器：选项来自 omp ACP 的 configOptions，
+/// 与 MINA 的模型提供商无关；未读取到目录时显示加载/不可用占位。
+export function OmpModelPicker({
+  value,
+  options,
+  loading,
+  error,
+  disabled,
+  onPick,
+}: {
+  value: string | null;
+  options: OmpModelOption[];
+  loading: boolean;
+  error?: string | null;
+  disabled?: boolean;
+  onPick: (value: string) => void;
+}) {
+  const { t } = useTranslation();
+  const selectOptions = useMemo<SelectOption<string>[]>(
+    () =>
+      options.map((option) => ({
+        value: option.value,
+        label: option.name || shortModel(option.value),
+        keywords: `${option.value} ${option.name} ${option.description ?? ""}`,
+        description:
+          option.description && option.description !== option.value
+            ? option.description
+            : undefined,
+      })),
+    [options],
+  );
+  if (selectOptions.length === 0) {
+    // 首次渲染到目录返回之间保持「加载中」，不要把空列表误报为不可用。
+    const pending = loading || (!error && options.length === 0);
+    return (
+      <Button
+        size="sm"
+        variant="ghost"
+        icon="models"
+        disabled
+        title={error ?? undefined}
+      >
+        {pending ? t("chat.ompModelLoading") : t("chat.ompModelUnavailable")}
+      </Button>
+    );
+  }
+  return (
+    <Select
+      value={value ?? ""}
+      options={selectOptions}
+      onChange={(next) => {
+        if (next !== value) onPick(next);
+      }}
+      icon="models"
+      size="sm"
+      direction="up"
+      align="right"
+      menuWidth="max-content"
+      ghost
+      hideMenuScrollbar
+      searchable
+      searchPlaceholder={t("models.pickerSearch")}
+      emptyText={t("models.pickerNoMatch")}
+      className="max-w-[220px]"
+      placeholder={value ? shortModel(value) : t("chat.pickModel")}
+      disabled={disabled}
+      ariaLabel={t("chat.pickModel")}
+    />
+  );
 }
 
 /// 对话输入区右侧选择器：分组可搜索模型 Select（Ghost-first、极简无标签选项行）、
