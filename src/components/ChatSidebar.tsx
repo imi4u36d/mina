@@ -12,11 +12,6 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   Button,
-  ChatSessionGroup,
-  ChatSessionItem,
-  ChatSidebar as MidouChatSidebar,
-  ChatSidebarFloatingTrigger,
-  ChatSidebarLayout,
   Empty,
   Icon,
   MenuDivider,
@@ -27,44 +22,30 @@ import {
   useOverlayEscape,
 } from "midou-ui";
 
+import {
+  ChatSessionGroup,
+  ChatSessionItem,
+  ChatSidebar as LocalChatSidebar,
+  ChatSidebarLayout,
+  getHighestSessionStatus,
+} from "./ChatSidebarParts";
 import i18n from "../i18n";
 import { api, errorMessage } from "../lib/api";
 import { relativeTime } from "../lib/format";
 import type { ChatThread, Workspace } from "../lib/types";
 import { threadHasContent, useApp } from "../store";
 
-/// 对话侧边栏，基于 midou-ui 0.4.4 的 ChatSidebar 家族（ChatSidebarLayout /
-/// ChatSidebar / ChatSessionGroup / ChatSessionItem / ChatSidebarFloatingTrigger）
-/// 适配。两种形态按模式切换：Mina 模式的会话列表与项目无关（平铺全部、按日期
-/// 分组）；code 模式会话与 Mina 完全独立，omp 会话按归属项目分组平铺（组头即
-/// 项目，点组头折叠/展开，行内 + 在项目内新建）。
-///
-/// 侧边栏贴着对话页左缘展开，推动（而不是盖住）对话内容；收起后对话区顶满，
-/// 左上角由库的悬浮触发器（展开 + 新建对话双键）接管入口。表面与调宽分隔条、
-/// 窄容器降级为 Overlay 抽屉、会话行的原地重命名与菜单二次确认等交互全部由
-/// 库组件提供，本文件只负责数据编排与后端动作。
-///
-/// 项目（后端 workspaces.json 的本地目录）只属于 code 模式：新增走原生目录
-/// 选择器（choose_workspace）；移除只把项目撤出列表，挂在它下面的对话保留，
-/// 可从对话菜单「移动到项目」重新归属。
+/// 对话侧边栏，基于自持的 ChatSidebarParts（与 midou-ui 0.5.0 通用原子对齐）。
+/// 折叠/展开与新建对话统一收口到顶栏左簇（Chrome.tsx）与 ⌘B / ⌘N；页头只留
+/// 标题与计数（code 模式保留「+ 添加项目」）。
+/// 两种形态按模式切换：Mina 模式按日期分组；code 模式按归属项目分组（组头即项目）。
 
-/// 侧边栏宽度边界与默认值；与 settings.rs 的 clamp(180, 320) 保持一致。
 const SIDEBAR_MIN_WIDTH = 180;
 const SIDEBAR_MAX_WIDTH = 320;
-const SIDEBAR_DEFAULT_WIDTH = 220;
-
-/// 拖拽调宽落盘的去抖时长：拖拽中库每帧回调 onWidthChange，去抖把一次拖拽的
-/// 上百次回调收敛为 settle 后的一次写入。
+const SIDEBAR_DEFAULT_WIDTH = 240;
 const WIDTH_PERSIST_DEBOUNCE_MS = 400;
-
-/// Overlay 抽屉断点：与 ChatSidebarLayout 的 overlayBreakpoint（默认 640）保持
-/// 一致并显式传给库。仅当容器宽度低于此值时侧边栏降级为带遮罩的抽屉；也只有
-/// 在这种模式下选中会话 / 新建对话才自动收起侧边栏——桌面推开模式（出厂产品
-/// 唯一可达模式，minWidth 1080）保持展开，与迁移前行为一致。
 const SIDEBAR_OVERLAY_BREAKPOINT = 640;
 
-/// 项目分组组头右侧的操作钮：置顶 / 移除项目。库的 workspace 组头在 hover /
-/// focus 时显露这组动作（与「+ 新建」同槽）。
 function ProjectGroupActions({
   workspace,
   onPin,
@@ -115,16 +96,13 @@ export function ChatSidebar({
   const { t } = useTranslation();
   const chat = useApp((state) => state.snapshot?.chat);
   const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
-  const activeWorkspaceId = useApp((state) => state.activeWorkspaceId);
   const applyChat = useApp((state) => state.applyChat);
   const toast = useApp((state) => state.toast);
   const page = useApp((state) => state.page);
   const settings = useApp((state) => state.snapshot?.settings);
   const updateSettings = useApp((state) => state.updateSettings);
 
-  // 宽度：设置值受控。库的 onWidthChange 在拖拽的每一帧（以及双击重置）都回调，
-  // 逐帧落盘会造成大量 IPC + settings.json 写入。因此拖拽期间用本地值跟手
-  // （保证视觉同步），落盘做去抖——拖拽 settle 后才写一次；卸载时冲刷未写的值。
+  // 宽度：拖拽期间用本地值跟手，落盘做去抖并在卸载时冲刷。
   const storedWidth = useMemo(() => {
     const stored = settings?.sidebarWidth;
     if (typeof stored === "number" && Number.isFinite(stored)) {
@@ -136,8 +114,6 @@ export function ChatSidebar({
   const width = dragWidth ?? storedWidth;
   const latestWidth = useRef<number | null>(null);
   const persistTimer = useRef<number | null>(null);
-  // 当前已落盘的宽度：去抖写入用它判断是否跳过 no-op 写（如双击重置恰已在
-  // 目标宽度时，省掉一次无谓的 settings.json 写入）。
   const storedWidthRef = useRef(storedWidth);
   storedWidthRef.current = storedWidth;
 
@@ -151,7 +127,6 @@ export function ChatSidebar({
         persistTimer.current = null;
         const value = latestWidth.current;
         latestWidth.current = null;
-        // 跳过 no-op 写：最终宽度与已落盘值相同时不动 settings.json。
         if (value !== null && value !== storedWidthRef.current) {
           void updateSettings({ sidebarWidth: value });
         }
@@ -160,12 +135,10 @@ export function ChatSidebar({
     [updateSettings],
   );
 
-  // 落盘值追上本地拖拽值后撤掉本地覆盖，回到以设置值为准（避免陈旧遮蔽）。
   useEffect(() => {
     if (dragWidth !== null && dragWidth === storedWidth) setDragWidth(null);
   }, [dragWidth, storedWidth]);
 
-  // 卸载时冲刷未落盘的宽度，避免拖拽恰在页面销毁结束时丢失。
   useEffect(() => {
     return () => {
       if (persistTimer.current !== null) window.clearTimeout(persistTimer.current);
@@ -177,10 +150,6 @@ export function ChatSidebar({
     };
   }, [updateSettings]);
 
-  // Overlay 模式探测：ChatSidebarLayout 不向外暴露 isOverlay，这里用 ResizeObserver
-  // 量容器宽度并与 overlayBreakpoint 比较（断点显式传给库，二者判定一致；容器宽
-  // 度即库所量的根宽，不用 window.innerWidth 以免与全局栏存在时产生偏差）。只有
-  // Overlay 抽屉模式才需要选中会话 / 新建对话时自动收起侧边栏。
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [isOverlay, setIsOverlay] = useState(false);
   useEffect(() => {
@@ -206,7 +175,6 @@ export function ChatSidebar({
     [streamingKey],
   );
 
-  // 置顶的项目排前面（新置顶的更靠前），其余保持后端的插入顺序。
   const projects = useMemo(() => {
     const pinned = workspaces.filter((workspace) => workspace.pinnedAt);
     const rest = workspaces.filter((workspace) => !workspace.pinnedAt);
@@ -214,8 +182,6 @@ export function ChatSidebar({
     return [...pinned, ...rest];
   }, [workspaces]);
 
-  // 会话按模式完全独立：code 模式只看 omp 会话（分组平铺），Mina 模式只看
-  // 非 omp 会话（按日期分组）。
   const threads = useMemo(
     () =>
       (chat?.threads ?? []).filter((thread) => {
@@ -240,14 +206,11 @@ export function ChatSidebar({
   }, [threads, query]);
   const groups = useMemo(() => groupThreads(filtered), [filtered, t]);
 
-  // code 模式的项目分组：会话挂在归属项目组下、按更新时间倒序；无线程归属
-  // 工作区的会话进「无项目」组，排最后。
   const projectGroups = useMemo(() => {
     const known = new Set(projects.map((workspace) => workspace.path));
     const byPath = new Map<string, ChatThread[]>();
     const orphans: ChatThread[] = [];
     for (const thread of filtered) {
-      // 指向已移除项目的线程也进「无项目」，不变成找不回的幽灵。
       if (thread.workspaceId && known.has(thread.workspaceId)) {
         const bucket = byPath.get(thread.workspaceId);
         if (bucket) bucket.push(thread);
@@ -262,7 +225,6 @@ export function ChatSidebar({
       label: string;
       threads: ChatThread[];
     }> = [];
-    // 所有项目都列出来：新加的项目还没有会话也要出现，才能被选为目标。
     for (const workspace of projects) {
       rows.push({
         key: workspace.path,
@@ -286,12 +248,10 @@ export function ChatSidebar({
     return rows;
   }, [filtered, projects, t]);
 
-  // 搜索时只列有命中会话的项目组；无搜索词时全部项目都出现。
   const visibleProjectGroups = query
     ? projectGroups.filter((group) => group.threads.length > 0)
     : projectGroups;
 
-  // 项目组折叠态：点组头收起/展开线程列表。
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
     new Set(),
   );
@@ -303,12 +263,8 @@ export function ChatSidebar({
       return next;
     });
 
-  // Escape 关侧边栏；菜单或弹窗在栈顶时先由它们消费按键，侧边栏保持不动。
-  // 切到其他页面后不再响应 Escape，免得在设置页按 Esc 把看不见的侧边栏收掉。
   useOverlayEscape(open && page === "chat", () => onOpenChange(false));
 
-  // 收起侧边栏、或切走对话页时，顺手关掉删除/移除弹窗并清空搜索；否则弹层会
-  // 留在新页面之上。（会话行菜单由库内部管理，随触发元素卸载自动收起。）
   useEffect(() => {
     if (open && page === "chat") return;
     setDeleteTarget(null);
@@ -320,7 +276,6 @@ export function ChatSidebar({
 
   const addProject = async () => {
     try {
-      // null = 用户在目录选择器里取消；结果经 workspaces://changed 事件回写。
       await api.chooseWorkspace();
     } catch (error) {
       toast("error", errorMessage(error));
@@ -345,7 +300,6 @@ export function ChatSidebar({
     }
   };
 
-  // 级联删除不可逆：确认框要写明会连带删除多少会话。
   const removeThreadCount = useMemo(() => {
     if (!removeTarget) return 0;
     return (chat?.threads ?? []).filter(
@@ -353,11 +307,9 @@ export function ChatSidebar({
     ).length;
   }, [chat, removeTarget]);
 
-  // --- 对话（自历史面板迁移） ---
+  // --- 对话 ---
 
   const openThread = async (thread: ChatThread) => {
-    // 仅 Overlay 抽屉模式自动收起：否则遮罩会一直压在已 inert 的对话区上。桌面
-    // 推开模式保持展开（与迁移前行为一致），悬浮触发器仍可手动再展开。
     if (isOverlay) onOpenChange(false);
     try {
       await useApp.getState().selectPageForThread(thread.id);
@@ -374,7 +326,6 @@ export function ChatSidebar({
     }
   };
 
-  // 库的会话行支持原地重命名（双击 / F2 / 菜单），提交时回调这里的最终标题。
   const renameThread = async (thread: ChatThread, nextTitle: string) => {
     try {
       applyChat(await api.renameChat(thread.id, nextTitle || thread.title));
@@ -383,8 +334,6 @@ export function ChatSidebar({
     }
   };
 
-  // 删除走确认框（写明不可恢复 + 会话标题），不用库菜单内的二次点击确认，
-  // 避免双重确认。
   const deleteThread = async () => {
     if (!deleteTarget) return;
     try {
@@ -403,18 +352,6 @@ export function ChatSidebar({
     }
   };
 
-  // 新建对话：code 模式落到当前选中项目（与 composer 选择器一致），Mina 模式
-  // 与项目无关。顶栏 Zone A 的 + 与收起态悬浮触发器共用；仅 Overlay 抽屉模式
-  // 自动收起（必须收起抽屉）。⌘N / 命令面板直接走 startNewChat，不经过这里，
-  // 不受影响。
-  const newChat = () => {
-    if (isOverlay) onOpenChange(false);
-    void useApp
-      .getState()
-      .startNewChat(agent === "omp" ? activeWorkspaceId : null, agent);
-  };
-
-  // 库内会话行的「移动到项目」扩展菜单：无项目 + 全部项目。
   const moveMenu = (thread: ChatThread): ReactNode => (
     <>
       <MenuLabel>{t("chat.moveToProject")}</MenuLabel>
@@ -438,8 +375,6 @@ export function ChatSidebar({
   );
 
   const sidebarLabels = {
-    close: t("chat.collapseSidebar"),
-    newChat: t("chat.newChatAction"),
     moreActions: t("chat.threadActions"),
     pin: t("chat.pin"),
     unpin: t("chat.unpin"),
@@ -448,8 +383,6 @@ export function ChatSidebar({
     newInGroup: t("chat.newChatAction"),
   };
 
-  // 库的 ChatSidebar 渲染 `empty ?? children`：empty 一旦传入就会顶掉列表，
-  // 所以只在列表确实为空时传，否则传 undefined 让 children 渲染。
   const emptyState = query ? (
     <div className="px-2 py-8 text-center">
       <div className="text-[11.5px] text-ink3">{t("chat.noMatchingChats")}</div>
@@ -472,11 +405,15 @@ export function ChatSidebar({
 
   const sidebarContent =
     agent === "omp" ? (
-      <MidouChatSidebar
-        title={t("chat.projects")}
-        onClose={() => onOpenChange(false)}
-        onNewChat={newChat}
-        newChatShortcut="⌘N"
+      <LocalChatSidebar
+        title={
+          <span className="inline-flex items-center gap-1.5 pl-1">
+            <span>{t("chat.projects")}</span>
+            <span className="num rounded-[5px] bg-[color-mix(in_oklab,var(--ink)_5.5%,transparent)] px-1.5 py-px text-[10px] font-normal text-ink3">
+              {projects.length}
+            </span>
+          </span>
+        }
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder={t("chat.searchTitles")}
@@ -502,6 +439,11 @@ export function ChatSidebar({
               ? null
               : projects.find((row) => row.path === group.path) ?? null;
           const collapsed = collapsedGroups.has(group.key);
+          const groupStatus = getHighestSessionStatus(
+            group.threads.map((thread) =>
+              streamingThreadIds.has(thread.id) ? "running" : "idle",
+            ),
+          );
           return (
             <ChatSessionGroup
               key={group.key}
@@ -511,11 +453,15 @@ export function ChatSidebar({
               subtitle={group.path ?? undefined}
               open={!collapsed}
               onOpenChange={() => toggleGroup(group.key)}
+              collapsedStatus={groupStatus}
               collapsedCount={group.threads.length}
               onNewInGroup={
                 group.path === null
                   ? undefined
-                  : () => void useApp.getState().startNewChat(group.path, "omp")
+                  : () => {
+                      if (isOverlay) onOpenChange(false);
+                      void useApp.getState().startNewChat(group.path, "omp");
+                    }
               }
               actions={
                 workspace ? (
@@ -553,13 +499,17 @@ export function ChatSidebar({
             </ChatSessionGroup>
           );
         })}
-      </MidouChatSidebar>
+      </LocalChatSidebar>
     ) : (
-      <MidouChatSidebar
-        title={t("chat.conversations")}
-        onClose={() => onOpenChange(false)}
-        onNewChat={newChat}
-        newChatShortcut="⌘N"
+      <LocalChatSidebar
+        title={
+          <span className="inline-flex items-center gap-1.5 pl-1">
+            <span>{t("chat.conversations")}</span>
+            <span className="num rounded-[5px] bg-[color-mix(in_oklab,var(--ink)_5.5%,transparent)] px-1.5 py-px text-[10px] font-normal text-ink3">
+              {threads.length}
+            </span>
+          </span>
+        }
         searchValue={query}
         onSearchChange={setQuery}
         searchPlaceholder={t("chat.searchTitles")}
@@ -593,7 +543,7 @@ export function ChatSidebar({
             ))}
           </ChatSessionGroup>
         ))}
-      </MidouChatSidebar>
+      </LocalChatSidebar>
     );
 
   return (
@@ -609,15 +559,6 @@ export function ChatSidebar({
         overlayBreakpoint={SIDEBAR_OVERLAY_BREAKPOINT}
         resizeLabel={t("chat.resizeSidebar")}
         sidebarAriaLabel={t("chat.sidebar")}
-        floatingTrigger={
-          <ChatSidebarFloatingTrigger
-            onOpen={() => onOpenChange(true)}
-            onNewChat={newChat}
-            openLabel={t("chat.sidebar")}
-            newChatLabel={t("chat.newChatAction")}
-            newChatShortcut="⌘N"
-          />
-        }
         sidebar={sidebarContent}
       >
         {children}
@@ -684,7 +625,6 @@ export function ChatSidebar({
   );
 }
 
-/// 置顶一组，其余按更新时间分桶；与原历史面板的分组一致。
 function groupThreads(threads: ChatThread[]) {
   const pinned = threads.filter((thread) => thread.pinnedAt);
   const rest = threads.filter((thread) => !thread.pinnedAt);

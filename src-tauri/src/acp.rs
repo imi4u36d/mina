@@ -24,7 +24,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::chat::{ChatMessage, SendReceipt, ToolCall, ToolResult};
+use crate::chat::{
+    attachment_block, ChatMessage, SendReceipt, ToolCall, ToolResult, UserAttachment,
+};
 use crate::logs::now_seconds;
 
 /// Bound on session handshake: a broken binary must fail the command instead
@@ -68,6 +70,8 @@ pub struct PromptRequest {
     pub text: String,
     /// 本轮附件：图片路径，编成 ACP image 内容块随文本块一起发送。
     pub images: Vec<String>,
+    /// 本轮附件：文本/代码文件，正文作为额外文本块随 prompt 发送。
+    pub files: Vec<UserAttachment>,
     pub cwd: PathBuf,
     pub home: PathBuf,
 }
@@ -435,6 +439,7 @@ struct TurnRecord {
     token: CancellationToken,
     text: String,
     images: Vec<String>,
+    files: Vec<UserAttachment>,
     cwd: PathBuf,
     home: PathBuf,
     assistant: ChatMessage,
@@ -794,11 +799,12 @@ impl AcpManager {
             title,
             text,
             images,
+            files,
             cwd,
             home,
         } = request;
-        // 用户消息带上附件路径：气泡缩略图与历史重载都和 Mina 链路一致。
-        let user = ChatMessage::user(text.clone(), None, images.clone());
+        // 用户消息带上附件路径：气泡缩略图、文件胶囊与历史重载都和 Mina 链路一致。
+        let user = ChatMessage::user(text.clone(), None, images.clone(), files.clone());
         let mut assistant = ChatMessage::assistant(ACCEPTED_MODEL.to_string());
         assistant.persona_id = persona_id.clone();
         let turn_id = assistant.id.clone();
@@ -822,6 +828,7 @@ impl AcpManager {
                     token: CancellationToken::new(),
                     text,
                     images,
+                    files,
                     cwd,
                     home,
                     assistant: assistant.clone(),
@@ -948,13 +955,20 @@ impl AcpManager {
         let session_id = client.session_id.clone();
         let text = boot.text.clone();
         let images = boot.images.clone();
+        let files = boot.files.clone();
         let token = boot.token.clone();
         let busy = boot.busy.clone();
         let turns = self.turns.clone();
         let dispatch_thread = thread_id.to_string();
         let dispatch_turn = boot.turn_id.clone();
         // 附件编码放在派发前：spawn 的 async move 不能捕获借用的 emitter。
-        let mut prompt = vec![json!({"type": "text", "text": text})];
+        let mut prompt = Vec::new();
+        if !text.is_empty() || (files.is_empty() && images.is_empty()) {
+            prompt.push(json!({"type": "text", "text": text}));
+        }
+        for attachment in files.iter().take(4) {
+            prompt.push(json!({"type": "text", "text": attachment_block(attachment)}));
+        }
         for image in &images {
             match image_content_block(Path::new(image)) {
                 Ok(block) => prompt.push(block),
@@ -2252,6 +2266,7 @@ done"#,
                     title: None,
                     text: String::new(),
                     images: vec![png.display().to_string(), bad.display().to_string()],
+                    files: Vec::new(),
                     cwd: root.clone(),
                     home: root.clone(),
                 },
@@ -2321,6 +2336,7 @@ done"#,
                     title: Some("Prompt".into()),
                     text: "hello omp".into(),
                     images: Vec::new(),
+                    files: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2415,6 +2431,7 @@ done"#,
                     title: None,
                     text: "hello".into(),
                     images: Vec::new(),
+                    files: Vec::new(),
                     cwd: cwd.clone(),
                     home: root.clone(),
                 },
@@ -2437,6 +2454,7 @@ done"#,
                     title: None,
                     text: "again".into(),
                     images: Vec::new(),
+                    files: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2482,6 +2500,7 @@ done"#,
             title: None,
             text: text.into(),
             images: Vec::new(),
+            files: Vec::new(),
             cwd: cwd.clone(),
             home: root.clone(),
         };
@@ -2551,6 +2570,7 @@ done"#,
                     title: None,
                     text: "hello".into(),
                     images: Vec::new(),
+                    files: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2628,6 +2648,7 @@ done"#,
                     title: None,
                     text: "hello".into(),
                     images: Vec::new(),
+                    files: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2680,6 +2701,7 @@ done"#,
                     title: None,
                     text: "hello".into(),
                     images: Vec::new(),
+                    files: Vec::new(),
                     cwd,
                     home: root.clone(),
                 },
@@ -2724,6 +2746,7 @@ done"#,
             title: None,
             text: text.into(),
             images: Vec::new(),
+            files: Vec::new(),
             cwd,
             home: root.clone(),
         };
@@ -2862,6 +2885,69 @@ done"#,
     }
 
     #[tokio::test]
+    async fn send_prompt_inlines_text_attachments_and_persists_user_files() {
+        let root = temp_dir("files");
+        let note = root.join("paste-1.rs");
+        std::fs::write(&note, "fn hi() {}").unwrap();
+        let script = root.join("omp");
+        write_script(
+            &script,
+            &format!(
+                r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"scripted","version":"0"}},"authMethods":[],"agentCapabilities":{{}}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"sess-files","configOptions":[{{"id":"model","currentValue":"scripted-model"}}]}}}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' "$line" > "{}/prompt.jsonl"
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"stopReason":"end_turn"}}}}\n' "$id"
+      ;;
+  esac
+done"#,
+                root.display()
+            ),
+        );
+        let manager = Arc::new(AcpManager::with_binary(script));
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let attachment = UserAttachment {
+            path: note.display().to_string(),
+            name: "hello.rs".into(),
+        };
+        let receipt = manager
+            .clone()
+            .send_prompt(
+                PromptRequest {
+                    thread_id: "thread-files".into(),
+                    workspace_id: None,
+                    persona_id: None,
+                    title: None,
+                    text: String::new(),
+                    images: Vec::new(),
+                    files: vec![attachment.clone()],
+                    cwd: root.clone(),
+                    home: root.clone(),
+                },
+                emitter.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.user.user_files, vec![attachment]);
+        wait_for_event(&collector, "chat://done", 1, Duration::from_secs(5))
+            .await
+            .remove(0);
+        let prompt_line = std::fs::read_to_string(root.join("prompt.jsonl")).unwrap();
+        assert!(prompt_line.contains("hello.rs"));
+        assert!(prompt_line.contains("fn hi() {}"));
+        manager.stop("thread-files", emitter).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
     async fn acp_smoke_real_omp() {
         if std::env::var("MINA_ACP_SMOKE").as_deref() != Ok("1") {
             return;
@@ -2885,6 +2971,7 @@ done"#,
             title: Some("smoke".into()),
             text: "Reply with exactly: OK".into(),
             images: Vec::new(),
+            files: Vec::new(),
             cwd: std::env::temp_dir(),
             home,
         };

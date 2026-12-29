@@ -449,6 +449,7 @@ function ProviderMark({
 export function ProvidersPage() {
   const { t } = useTranslation("providers");
   const { t: tCommon } = useTranslation("common");
+  const { t: tModels } = useTranslation("models");
   const providers = useApp((state) => state.snapshot?.providers) ?? EMPTY_PROVIDERS;
   const providerDefaults =
     useApp((state) => state.snapshot?.providerDefaults) ?? EMPTY_DEFAULTS;
@@ -709,7 +710,7 @@ export function ProvidersPage() {
 
   return (
     <>
-      <div className="h-full overflow-y-auto">
+      <div className="h-full overflow-y-auto overflow-x-hidden overscroll-contain">
         <div className="mx-auto w-full max-w-[1120px] space-y-4 px-1 pb-12 pt-0.5">
           <Toolbar
             left={
@@ -861,6 +862,10 @@ export function ProvidersPage() {
                           onChange={(next) =>
                             void updateProviderDefault(role, next)
                           }
+                          searchable={options.length > 6}
+                          searchPlaceholder={tModels("pickerSearch")}
+                          emptyText={tModels("pickerNoMatch")}
+                          hideMenuScrollbar
                           className="w-80"
                           menuWidth={320}
                         />

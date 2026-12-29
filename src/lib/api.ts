@@ -7,6 +7,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AdultFlag,
   AppSnapshot,
+  AttachmentPick,
   ChatSnapshot,
   DownloadTask,
   DraftOptions,
@@ -36,6 +37,7 @@ import type {
   SelfIdentity,
   TrayIconMode,
   UpstreamStatus,
+  UserAttachment,
   MetricsSnapshot,
   RepoInstall,
   RuntimeView,
@@ -279,12 +281,14 @@ export const api = {
     model: string;
     text: string;
     images?: string[];
+    files?: UserAttachment[];
     workspaceId?: string | null;
     personaId?: string | null;
     voiceReplies?: boolean;
   }) =>
     call<SendReceipt>("send_message", {
       ...args,
+      files: args.files ?? [],
       personaId: args.personaId ?? null,
       voiceReplies: args.voiceReplies ?? null,
     }),
@@ -298,8 +302,18 @@ export const api = {
   stopMessage: (turnId: string) => call<boolean>("stop_message", { turnId }),
 
   // omp coding-agent sessions over ACP.
-  acpSend: (workspaceId: string | null, text: string, images?: string[]) =>
-    call<SendReceipt>("acp_send", { workspaceId, text, images: images ?? [] }),
+  acpSend: (
+    workspaceId: string | null,
+    text: string,
+    images?: string[],
+    files?: UserAttachment[],
+  ) =>
+    call<SendReceipt>("acp_send", {
+      workspaceId,
+      text,
+      images: images ?? [],
+      files: files ?? [],
+    }),
   acpCancel: (threadId: string) => call<void>("acp_cancel", { threadId }),
   acpStop: (threadId: string) => call<void>("acp_stop", { threadId }),
   acpRespondPermission: (
@@ -331,9 +345,14 @@ export const api = {
     call<GatewayView>("restart_gateway", { port: port ?? null }),
 
   pickImages: () => call<string[]>("pick_images"),
+  pickAttachments: () => call<AttachmentPick[]>("pick_attachments"),
   imageDataUrl: (path: string) => call<string>("image_data_url", { path }),
   savePastedImage: (dataUrl: string) =>
     call<string>("save_pasted_image", { dataUrl }),
+  savePastedText: (text: string, ext: string) =>
+    call<string>("save_pasted_text", { text, ext }),
+  saveImageAs: (path: string) =>
+    call<string | null>("save_image_as", { path }),
   saveDroppedFile: (name: string, dataUrl: string) =>
     call<string>("save_dropped_file", { name, dataUrl }),
   pasteImageFromClipboard: () =>

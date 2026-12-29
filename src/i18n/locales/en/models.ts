@@ -186,6 +186,8 @@ export default {
 
   // Model picker
   searchLocalWeights: "Search models or providers…",
+  pickerSearch: "Search models…",
+  pickerNoMatch: "No matching options",
   pickerNoMatches: "No matching models",
   pickerNoWeights: "No models available yet",
   pickerNoMatchesHint: "Try another keyword, or download one on the Models page first.",

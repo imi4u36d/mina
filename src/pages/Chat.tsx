@@ -15,184 +15,87 @@ import {
   type RefObject,
 } from "react";
 
+import { AnimatePresence, motion } from "motion/react";
+import { createPortal } from "react-dom";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import {
-  AttachButton,
-  AttachmentChip,
   Button,
+  Callout,
   Collapsible,
-  Composer,
-  ComposerAction,
-  ComposerToggle,
-  CopyButton,
   Icon,
   IconButton,
   Input,
+  MenuDivider,
   MenuItem,
-  ModelTrigger,
   Modal,
-  PermissionPicker,
-  Popover,
   Pill,
-  PulseDot,
-  ReasoningPicker,
-  SearchInput,
-  SendButton,
+  Popover,
   Segmented,
-  Skeleton,
   Slider,
   Spinner,
-  StreamingText,
-  SwitcherList,
   Tag,
   Textarea,
   ThinkingIndicator,
   Tooltip,
+  copyText,
   cx,
+  easings,
+  springs,
   useClickOutside,
-  useOverlayEscape,
+  usePresence,
   type IconName,
-  type SwitcherGroup,
 } from "midou-ui";
 
-import appIcon from "../assets/app-icon.png";
-import mlxserveLogo from "../assets/engine-mlxserve.png";
-import mtplxLogo from "../assets/engine-mtplx.png";
-import omlxLogo from "../assets/engine-omlx.png";
-import splashLogo from "../assets/engine-splash.png";
+import { AssistantTrace } from "../components/AssistantTrace";
+import {
+  AttachButton,
+  AttachmentChip,
+  Composer,
+  ComposerAction,
+  ComposerToggle,
+  PermissionPicker,
+  SendButton,
+} from "../components/ChatComposerParts";
 import { ChatSidebar } from "../components/ChatSidebar";
+import { LocalImage } from "../components/LocalImage";
 import { MarkdownView } from "../components/Markdown";
+import { ModelThinkingPicker } from "../components/ModelThinkingPicker";
 import {
   PersonaEditorModal,
   resolvePersonaIcon,
 } from "../components/PersonaEditorModal";
 import i18n from "../i18n";
 import { api, errorMessage } from "../lib/api";
-import { isImageModel, isSpeechModel } from "../lib/capabilities";
 import { resolvePersonaId } from "../lib/defaults";
-import { classifyDrop, takeAttachmentQuota } from "../lib/drop";
-import { useLocalImage } from "../lib/image";
-import { duration, maskToolMarkup, shortModel, stateLabel } from "../lib/format";
+import { takeAttachmentQuota } from "../lib/drop";
 import {
-  THINKING_LEVELS,
-  thinkingLevelFromSettings,
-  thinkingLevelToSettings,
-  type ThinkingLevel,
-} from "../lib/thinking";
+  MAX_ATTACHMENT_TEXT_BYTES,
+  attachmentExt,
+  attachmentKindOf,
+  duration,
+  maskToolMarkup,
+  stateLabel,
+} from "../lib/format";
 import type {
   AcpPermissionRequest,
+  AttachmentPick,
   ChatMessage,
   EngineView,
   ModelRow,
   Persona,
   Settings,
+  UserAttachment,
 } from "../lib/types";
-import { useApp, type StreamState } from "../store";
+import { useApp } from "../store";
 
-/// 输入框一次最多几张附件：与原生版的视觉输入上限一致。
+/// 输入框一次最多几个附件（图片与文本/代码文件合计）。
 const MAX_ATTACHMENTS = 4;
 
-/// 引擎 logo 资产：与旧 EngineMark 的映射一致（provider 引擎没有 logo，
-/// 用 Icon "chip" 兜底，不再做渐变字母砖）。
-const ENGINE_LOGOS: Record<string, string> = {
-  splash: splashLogo,
-  omlx: omlxLogo,
-  mtplx: mtplxLogo,
-  "mlx-serve": mlxserveLogo,
-};
-
-function engineLogo(id: string) {
-  const logo = ENGINE_LOGOS[id];
-  if (logo) {
-    return (
-      <img
-        src={logo}
-        alt={id}
-        title={id}
-        draggable={false}
-        className="h-3.5 w-3.5 shrink-0 rounded-[4px] object-contain"
-      />
-    );
-  }
-  return <Icon name="chip" size={13} className="shrink-0 text-ink3" />;
-}
-
-/// resolvePersonaIcon（PersonaEditorModal 的冻结导出）历史上可能返回旧图标名
-/// "persona"；midou-ui 的对应图标是 "sparkles"。在这里收口，两种状态下都
-/// 能编译并渲染出正确图标。
+/// resolvePersonaIcon 历史上可能返回旧图标名 "persona"；midou-ui 对应图标是 "sparkles"。
 function personaIcon(icon: string | null | undefined): IconName {
   const resolved: string = resolvePersonaIcon(icon);
   return resolved === "persona" ? "sparkles" : (resolved as IconName);
-}
-
-/// 本地图片三态（asset 协议 → IPC data URL 回退）收进一个最小渲染单元：
-/// hook 不能在循环里调用，列表类调用点（用户附图、生成图、身份头像）复用它；
-/// 只输出 <img> / Skeleton / 占位砖，全部是 token 化的库组件与工具类。
-function ImageSlot({ path, className }: { path: string; className?: string }) {
-  const { t } = useTranslation();
-  const { src, failed, pending, handleImageError } = useLocalImage(path);
-  if (failed) {
-    return (
-      <div
-        className={cx(
-          "flex items-center justify-center bg-well text-ink3",
-          className ?? "h-24 w-24 rounded-lg",
-        )}
-      >
-        <Icon name="image" size={18} />
-      </div>
-    );
-  }
-  if (pending || !src) {
-    return (
-      <div aria-hidden="true" className={cx(className, "overflow-hidden")}>
-        <Skeleton variant="rect" width="100%" height="100%" />
-      </div>
-    );
-  }
-  return (
-    <img
-      src={src}
-      alt={t("common.attachment")}
-      onError={handleImageError}
-      loading="lazy"
-      decoding="async"
-      draggable={false}
-      className={className}
-    />
-  );
-}
-
-/// 用户附图 chip：缩略图状态机经 preview 自渲染——库内 AttachmentChip 的
-/// thumbnail 是裸 <img>、没有 onError 入口，asset 协议被拒（scope 外附件，
-/// 如 ~/Pictures、~/Desktop）时只能由我们自己的 onError 触发 IPC data URL
-/// 回退；pending 用库内 loading 瓦片，回退也失败时 preview/thumbnail 都不给，
-/// 由库退回 kind 图标瓦片。尺寸类与库内缩略图一致。
-function ImageAttachmentChip({ path, onRemove }: { path: string; onRemove: () => void }) {
-  const name = path.split("/").pop() ?? path;
-  const image = useLocalImage(path);
-  return (
-    <AttachmentChip
-      name={name}
-      kind="image"
-      loading={image.pending}
-      preview={
-        image.failed || image.pending || !image.src ? undefined : (
-          <img
-            src={image.src}
-            alt={name}
-            onError={image.handleImageError}
-            loading="lazy"
-            decoding="async"
-            draggable={false}
-            className="h-7 w-7 shrink-0 rounded-[7px] border border-line object-cover"
-          />
-        )
-      }
-      onRemove={onRemove}
-    />
-  );
 }
 
 /// 有些截图工具会在剪贴板里顺带留一段图片名；只有这种文字才让位给位图，
@@ -207,20 +110,42 @@ function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ""));
-    reader.onerror = () => reject(reader.error ?? new Error(i18n.t("chat.clipboardImageFailed")));
+    reader.onerror = () =>
+      reject(reader.error ?? new Error(i18n.t("chat.clipboardImageFailed")));
     reader.readAsDataURL(file);
   });
 }
 
-/// WKWebView 的 DOM `File` 只暴露 name/type/size，没有路径（路径收集只活在
-/// Tauri 原生拖放 handler 里，`dragDropEnabled: false` 时不参与），拖入的文件
-/// 一律走 data URL 落盘后再引用。
+/// 字节截断可能落在多字节字符中间：FileReader 会用 U+FFFD 替换残尾，
+/// 使解码结果超出字节上限。按码点回退到上限内的最长前缀。
+function trimToUtf8Limit(text: string): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).length <= MAX_ATTACHMENT_TEXT_BYTES) return text;
+  let out = text;
+  while (encoder.encode(out).length > MAX_ATTACHMENT_TEXT_BYTES) {
+    const last = out.codePointAt(out.length - 1);
+    out = out.slice(0, out.length - (last !== undefined && last > 0xffff ? 2 : 1));
+  }
+  return out;
+}
 
-/// 只高亮并接收真正能处理的拖放：文件与纯文本。纯 <img> 拖放（uri-list /
-/// html）直接忽略，避免把无意义的 asset 地址写进正文。
+/// 拖入的文本/代码文件先截断再落盘：误拖几个 GB 的文件也不会整份进内存。
+function readAsTextSlice(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(trimToUtf8Limit(String(reader.result ?? "")));
+    reader.onerror = () =>
+      reject(reader.error ?? new Error(i18n.t("chat.fileReadFailed")));
+    reader.readAsText(file.slice(0, MAX_ATTACHMENT_TEXT_BYTES));
+  });
+}
+
 function hasDroppablePayload(dataTransfer: DataTransfer | null): boolean {
   if (!dataTransfer) return false;
-  return dataTransfer.types.includes("Files") || dataTransfer.types.includes("text/plain");
+  return (
+    dataTransfer.types.includes("Files") ||
+    dataTransfer.types.includes("text/plain")
+  );
 }
 
 export function ChatPage() {
@@ -235,7 +160,6 @@ export function ChatPage() {
   const selectedModel = useApp((state) => state.selectedModel);
   const switchModel = useApp((state) => state.switchModel);
   const switchingModel = useApp((state) => state.switchingModel);
-  const setPage = useApp((state) => state.setPage);
   const openSettingsSection = useApp((state) => state.openSettingsSection);
   const applyChat = useApp((state) => state.applyChat);
   const startNewChat = useApp((state) => state.startNewChat);
@@ -249,19 +173,20 @@ export function ChatPage() {
   const draft = useApp((state) => state.composerDraft);
   const setDraft = useApp((state) => state.setComposerDraft);
   const phase = useApp((state) => state.chatPhase);
+  // 侧栏开合上收到 store：顶栏左簇折叠按钮与 ⌘B 共用。
+  const sidebarOpen = useApp((state) => state.sidebarOpen);
+  const setSidebarOpen = useApp((state) => state.setSidebarOpen);
 
   const conversation = chat?.conversation ?? [];
   const activeThreadId = chat?.activeThreadId ?? null;
-  const activeThread = chat?.threads.find((thread) => thread.id === activeThreadId) ?? null;
-  // 对话引擎是 store 级视图状态：Mina 与 code 的会话完全独立，切换只换看
-  // 哪份会话列表、输入框走哪个引擎，不再改写会话归属。
+  const activeThread =
+    chat?.threads.find((thread) => thread.id === activeThreadId) ?? null;
   const mode = useApp((state) => state.chatMode);
   const setMode = useApp((state) => state.setChatMode);
-  // 快照异步到达、会话被外部切换或引擎归属被改写时，模式跟随活跃会话校正。
   useEffect(() => {
     if (!activeThread) return;
     setMode(activeThread.agent === "omp" ? "omp" : "mina");
-  }, [activeThread?.id, activeThread?.agent]);
+  }, [activeThread?.id, activeThread?.agent, setMode]);
   const isOmp = mode === "omp";
   const defaultPersonaId = resolvePersonaId(personas, settings?.defaultPersonaId);
   const engine =
@@ -277,37 +202,31 @@ export function ChatPage() {
     return found?.turnId ?? null;
   });
   const streaming = Boolean(activeTurnId);
-  const livePhase = phase && phase.threadId === activeThreadId ? phase.phase : null;
+  const livePhase =
+    phase && phase.threadId === activeThreadId ? phase.phase : null;
 
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [paramsOpen, setParamsOpen] = useState(false);
-  // 侧边栏是页内状态：默认展开；ChatPage 首次进入后常驻，切走页面时开关
-  // 状态保留，回来仍是离开时的样子。
-  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [images, setImages] = useState<string[]>([]);
-  // 异步 handler（drop → 落盘）要读最新提交的 images 而不是事件闭包里的值，
-  // 否则并发粘贴 / 拖放会算错配额；状态镜像进 ref。
+  const [files, setFiles] = useState<AttachmentPick[]>([]);
   const imagesRef = useRef(images);
   imagesRef.current = images;
-  // 拖放高亮：dragenter/dragleave 会按子元素逐个触发，用深度计数判断拖拽
-  // 是否真的离开了输入框。
+  const filesRef = useRef(files);
+  filesRef.current = files;
   const [dropActive, setDropActive] = useState(false);
   const dropDepthRef = useRef(0);
   const [jumpVisible, setJumpVisible] = useState(false);
   const selectedRow = engine?.models.find((row) => row.id === model);
-  // Drawing is an app-level capability: the text model decides when a picture
-  // is needed and calls `generate_images`; there is no draw mode in the UI.
   const supportsChat = selectedRow?.capabilities.includes("chat") ?? true;
   const videoCapable = Boolean(selectedRow?.capabilities.includes("video"));
   const [videoMode, setVideoMode] = useState(false);
-  // Voice replies are a per-conversation switch, not a one-shot mode: every
-  // assistant turn in this thread speaks its final answer while it is on.
-  const [voiceMode, setVoiceMode] = useState(() => Boolean(activeThread?.voiceReplies));
+  const [voiceMode, setVoiceMode] = useState(() =>
+    Boolean(activeThread?.voiceReplies),
+  );
   const voiceCapable = useMemo(
     () =>
       engines.some((row) =>
-        row.models.some((model) =>
-          model.capabilities.some(
+        row.models.some((item) =>
+          item.capabilities.some(
             (capability) => capability === "speech" || capability === "audio",
           ),
         ),
@@ -320,16 +239,16 @@ export function ChatPage() {
   useEffect(() => {
     if (!voiceCapable) setVoiceMode(false);
   }, [voiceCapable]);
-  const [draftPersonaId, setDraftPersonaId] = useState<string>(
-    () => resolvePersonaId(personas, activeThread?.personaId, settings?.defaultPersonaId),
+  const [draftPersonaId, setDraftPersonaId] = useState<string>(() =>
+    resolvePersonaId(personas, activeThread?.personaId, settings?.defaultPersonaId),
   );
   const [personaEditor, setPersonaEditor] = useState<{
     open: boolean;
     target: Persona | null;
     selectOnCreate: boolean;
   }>({ open: false, target: null, selectOnCreate: false });
-  // 对话页切走后仍常驻以复用已渲染的 DOM；挂在 body 上的弹层需要手动
-  // 复位。侧边栏保持展开，它自己的菜单与弹窗在离开页面时自行复位。
+
+  // 对话页常驻：切走页面时收起挂在 body 上的弹窗。
   useEffect(() => {
     let prev = useApp.getState().page;
     return useApp.subscribe((state) => {
@@ -337,7 +256,6 @@ export function ChatPage() {
       const leftChat = prev === "chat" && state.page !== "chat";
       prev = state.page;
       if (!leftChat) return;
-      setPickerOpen(false);
       setParamsOpen(false);
       setPersonaEditor((current) =>
         current.open
@@ -348,29 +266,17 @@ export function ChatPage() {
   }, []);
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  /// 常留滚动条轨道的宽度：滚动容器内容区比窗口窄这条轨道，居中列因此偏左。
-  /// 补同宽左内边距把消息列中线拉回窗口中心，与按全窗宽居中的输入框对齐；
-  /// overlay 滚动条系统上该值为 0。
-  const [gutter, setGutter] = useState(0);
-  useEffect(() => {
-    const element = scrollRef.current;
-    if (!element) return;
-    setGutter(element.offsetWidth - element.clientWidth);
-  }, []);
+  const contentRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const scrollRafRef = useRef<number | null>(null);
   const jumpVisibleRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  /// 最近一次真正派发了 paste 事件的时间。WebKit 在剪贴板只有位图时不会
-  /// 派发该事件，⌘V 的兜底据此判断要不要直接读系统剪贴板。
   const pasteEventAt = useRef(0);
-  /// Synchronous in-flight latch for the composer. `streaming` only flips after
-  /// the sendMessage IPC round trip resolves, so a second Enter inside that
-  /// window would post the same message twice.
   const sendingRef = useRef(false);
   const [sending, setSending] = useState(false);
 
   useEffect(() => {
-    // Video is still a mode: only video-only models enter it automatically.
     if (!videoCapable) {
       setVideoMode(false);
     } else if (!supportsChat) {
@@ -378,18 +284,22 @@ export function ChatPage() {
     } else {
       setVideoMode(false);
     }
-    // Never carry a media mode into another conversation (or a fresh one).
   }, [videoCapable, supportsChat, engine?.id, model, activeThreadId]);
 
   const visibleMessages = useMemo(
     () => conversation.filter((message) => message.role !== "tool"),
     [conversation],
   );
+  const isEmpty = visibleMessages.length === 0;
 
   useEffect(() => {
     if (!activeThread || activeThread.messages.length === 0) {
       setDraftPersonaId(
-        resolvePersonaId(personas, activeThread?.personaId, settings?.defaultPersonaId),
+        resolvePersonaId(
+          personas,
+          activeThread?.personaId,
+          settings?.defaultPersonaId,
+        ),
       );
     }
   }, [
@@ -400,13 +310,10 @@ export function ChatPage() {
     settings?.defaultPersonaId,
   ]);
 
-  // 语音 / 身份这些开关都存在会话上。如果进入对话页时还没有会话，
-  // 先落一个草稿会话，否则这些开关没有地方存，切页后就会被重置。
   const ensuringDraftRef = useRef(false);
   useEffect(() => {
     if (!chat || activeThreadId || ensuringDraftRef.current) return;
     ensuringDraftRef.current = true;
-    // null = 明确无项目；agent 缺省跟随当前模式，草稿不会把视图拽回 Mina。
     void useApp
       .getState()
       .startNewChat(null)
@@ -419,19 +326,32 @@ export function ChatPage() {
     if (stickRef.current) scrollToBottom(scrollRef);
   }, [visibleMessages.length, activeThreadId]);
 
-  // 视口尺寸变化（全屏/缩放窗口、侧边栏开合引起重排）后，原本贴底就保持贴底：
-  // 内容随底部输入框一起落位，不出现「内容浮上去、底部留空」的上下位移。
-  // 没贴底（在翻历史）时不动，保持阅读位置。
+  // 监听消息内容列高度变化：用 rAF 合并贴底滚动，消除流式期高频抖动与布局争抢。
   useEffect(() => {
-    const element = scrollRef.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (!stickRef.current) return;
-      element.scrollTop = element.scrollHeight;
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+    const content = contentRef.current;
+    if (!content || typeof ResizeObserver === "undefined") return;
+    const scheduleStick = () => {
+      if (!stickRef.current || scrollRafRef.current !== null) return;
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        if (!stickRef.current) return;
+        const element = scrollRef.current;
+        if (!element) return;
+        if (element.scrollHeight - element.scrollTop - element.clientHeight > 1) {
+          element.scrollTop = element.scrollHeight;
+        }
+      });
+    };
+    const observer = new ResizeObserver(scheduleStick);
+    observer.observe(content);
+    return () => {
+      observer.disconnect();
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, [activeThreadId, isEmpty]);
 
   useEffect(() => {
     const focusComposer = () => textareaRef.current?.focus();
@@ -439,11 +359,19 @@ export function ChatPage() {
     return () => window.removeEventListener("mina:focus-composer", focusComposer);
   }, []);
 
+  // 区分用户主动上滑与流式增长：上滑超过 90px 即解除贴底，不再抢滚动条。
   const onScroll = () => {
     const element = scrollRef.current;
     if (!element) return;
-    const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    stickRef.current = distance < 90;
+    const scrollTop = element.scrollTop;
+    const distance = element.scrollHeight - scrollTop - element.clientHeight;
+    const scrolledUp = scrollTop < lastScrollTopRef.current - 2;
+    lastScrollTopRef.current = scrollTop;
+    if (scrolledUp && distance >= 90) {
+      stickRef.current = false;
+    } else if (distance < 90) {
+      stickRef.current = true;
+    }
     const nextJump = distance > 240;
     if (nextJump !== jumpVisibleRef.current) {
       jumpVisibleRef.current = nextJump;
@@ -451,9 +379,20 @@ export function ChatPage() {
     }
   };
 
+  useEffect(() => {
+    if (isEmpty && jumpVisibleRef.current) {
+      jumpVisibleRef.current = false;
+      setJumpVisible(false);
+    }
+  }, [isEmpty, activeThreadId]);
+
   const activePersonaId =
     activeThread && activeThread.messages.length > 0
-      ? resolvePersonaId(personas, activeThread.personaId, settings?.defaultPersonaId)
+      ? resolvePersonaId(
+          personas,
+          activeThread.personaId,
+          settings?.defaultPersonaId,
+        )
       : resolvePersonaId(
           personas,
           draftPersonaId,
@@ -504,15 +443,13 @@ export function ChatPage() {
     }
   };
 
-  /// 切换 omp 会话的权限模式："full" 后后续权限请求由 store 自动放行
-  /// （见 acp://permission 处理），开启时提示一次。
-  const handleSetPermissionMode = async (mode: "ask" | "full") => {
+  const handleSetPermissionMode = async (nextMode: "ask" | "full") => {
     if (!activeThread) return;
-    if ((activeThread.permissionMode ?? "ask") === mode) return;
+    if ((activeThread.permissionMode ?? "ask") === nextMode) return;
     try {
-      const nextChat = await api.setChatPermissionMode(activeThread.id, mode);
+      const nextChat = await api.setChatPermissionMode(activeThread.id, nextMode);
       applyChat(nextChat);
-      if (mode === "full") {
+      if (nextMode === "full") {
         toast("info", t("chat.ompPermissionFullEnabled"));
       }
     } catch (error) {
@@ -525,7 +462,9 @@ export function ChatPage() {
     try {
       const list = await api.chooseWorkspace();
       if (!list || !list.length) return;
-      const added = list.find((workspace) => !before.has(workspace.path)) ?? list[list.length - 1];
+      const added =
+        list.find((workspace) => !before.has(workspace.path)) ??
+        list[list.length - 1];
       if (activeThread) {
         const nextChat = await api.moveChat(activeThread.id, added.path);
         applyChat(nextChat);
@@ -537,8 +476,6 @@ export function ChatPage() {
     }
   };
 
-  // composer 项目选择器作用于当前 omp 会话：切换项目即把会话移到该项目
-  // （空草稿同样适用），发送目录、归属提示与选择器始终一致。
   const handleSelectWorkspace = async (path: string | null) => {
     try {
       if (activeThread) {
@@ -551,17 +488,22 @@ export function ChatPage() {
     }
   };
 
-  const doSend = async (text: string, attachments: string[]) => {
+  const doSend = async (
+    text: string,
+    imageList: string[],
+    fileList: UserAttachment[],
+  ) => {
     if (sendingRef.current) return;
     sendingRef.current = true;
     setSending(true);
     try {
       const ok = isOmp
-        ? await sendAcp(text, attachments)
-        : await send(text, attachments, activePersonaId, voiceMode);
+        ? await sendAcp(text, imageList, fileList)
+        : await send(text, imageList, activePersonaId, voiceMode, fileList);
       if (ok) {
         setDraft("");
         setImages([]);
+        setFiles([]);
         stickRef.current = true;
         requestAnimationFrame(() => scrollToBottom(scrollRef));
       }
@@ -574,13 +516,21 @@ export function ChatPage() {
   const submit = async () => {
     if (sendingRef.current) return;
     const text = draft.trim();
-    if (!text && images.length === 0) return;
+    if (!text && images.length === 0 && files.length === 0) return;
     if (streaming) return;
     if (isOmp) {
-      await doSend(text, images);
+      await doSend(
+        text,
+        images,
+        files.map((item) => ({ path: item.path, name: item.name })),
+      );
       return;
     }
     if (videoMode && videoCapable) {
+      if (files.length) {
+        toast("warning", t("chat.videoFilesUnsupported"));
+        return;
+      }
       sendingRef.current = true;
       setSending(true);
       try {
@@ -589,8 +539,6 @@ export function ChatPage() {
           setDraft("");
           setImages([]);
           stickRef.current = true;
-          // One-shot intent: when a chat model is selected, hand the next
-          // message back to it instead of keeping every turn on the video model.
           if (supportsChat) setVideoMode(false);
         }
       } finally {
@@ -603,10 +551,13 @@ export function ChatPage() {
       toast("warning", t("chat.needModel"));
       return;
     }
-    await doSend(text, images);
+    await doSend(
+      text,
+      images,
+      files.map((item) => ({ path: item.path, name: item.name })),
+    );
   };
 
-  // 换行快捷键是 ⌘Enter：先把光标处的选区替换成换行，再按新位置放回光标。
   const insertNewline = () => {
     const area = textareaRef.current;
     const start = area?.selectionStart ?? draft.length;
@@ -618,9 +569,6 @@ export function ChatPage() {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    const native = event.nativeEvent as unknown as { isComposing?: boolean };
-    if (native.isComposing) return;
-    // ⌘V 后没有 paste 事件 = 剪贴板里只有位图（微信截图），走原生兜底。
     if (
       event.metaKey &&
       !event.shiftKey &&
@@ -640,32 +588,48 @@ export function ChatPage() {
     }
   };
 
-  const addImages = async () => {
+  const addAttachments = async () => {
     try {
-      const picked = await api.pickImages();
-      if (picked.length) {
-        setImages((current) => [...current, ...picked].slice(0, MAX_ATTACHMENTS));
+      const picked = await api.pickAttachments();
+      if (!picked.length) return;
+      const currentTotal = imagesRef.current.length + filesRef.current.length;
+      const { taken, truncated } = takeAttachmentQuota(
+        picked,
+        currentTotal,
+        MAX_ATTACHMENTS,
+      );
+      if (truncated > 0 || taken.length === 0) {
+        toast("warning", t("chat.maxAttachments", { count: MAX_ATTACHMENTS }));
+      }
+      if (!taken.length) return;
+      const addedImages = taken
+        .filter((pick) => pick.kind === "image")
+        .map((pick) => pick.path);
+      const addedFiles = taken.filter((pick) => pick.kind !== "image");
+      if (addedImages.length) {
+        setImages((current) => [...current, ...addedImages].slice(0, MAX_ATTACHMENTS));
+      }
+      if (addedFiles.length) {
+        setFiles((current) => [...current, ...addedFiles].slice(0, MAX_ATTACHMENTS));
       }
     } catch (error) {
       toast("error", errorMessage(error));
     }
   };
 
-  /// 给输入框附加图片：WKWebView 的 DOM File 没有路径，一律 data URL 落盘
-  /// （与剪贴板粘贴同路）；每次落盘产生新路径，不需要去重。配额读 ref 的最新
-  /// 值，截断用 toast 提示，setImages 的函数式更新做最终上限。
-  const attachImageFiles = async (files: File[]) => {
+  const attachImageFiles = async (imageFiles: File[]) => {
+    const currentTotal = imagesRef.current.length + filesRef.current.length;
     const { taken, truncated } = takeAttachmentQuota(
-      files,
-      imagesRef.current.length,
+      imageFiles,
+      currentTotal,
       MAX_ATTACHMENTS,
     );
     if (!taken.length) {
-      toast("warning", t("chat.maxImages", { count: MAX_ATTACHMENTS }));
+      toast("warning", t("chat.maxAttachments", { count: MAX_ATTACHMENTS }));
       return;
     }
     if (truncated > 0) {
-      toast("warning", t("chat.maxImages", { count: MAX_ATTACHMENTS }));
+      toast("warning", t("chat.maxAttachments", { count: MAX_ATTACHMENTS }));
     }
     try {
       const saved: string[] = [];
@@ -677,7 +641,7 @@ export function ChatPage() {
       setImages((current) => {
         const next = [...current];
         for (const path of saved) {
-          if (next.length >= MAX_ATTACHMENTS) break;
+          if (next.length + filesRef.current.length >= MAX_ATTACHMENTS) break;
           next.push(path);
         }
         return next;
@@ -687,46 +651,39 @@ export function ChatPage() {
     }
   };
 
-  /// 微信 / QQ 截图只把位图放在剪贴板里，没有文件路径。webview 能拿到
-  /// File，落盘到支持目录后再走和「添加图片」相同的附件路径。
   const pasteImages = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
     pasteEventAt.current = performance.now();
     const clipboard = event.clipboardData;
     if (!clipboard) return;
-    const files = Array.from(clipboard.items)
+    const pasted = Array.from(clipboard.items)
       .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
       .map((item) => item.getAsFile())
       .filter((file): file is File => Boolean(file));
-    if (!files.length) return;
+    if (!pasted.length) return;
     const text = clipboard.getData("text/plain").trim();
-    // 截图工具偶尔顺带写一段文件名；没有正文时按图片处理，有正文就让文字
-    // 正常粘贴，避免抢走用户真正想贴的内容。
     if (text && !looksLikeImageReference(text)) return;
     event.preventDefault();
-    await attachImageFiles(files);
+    await attachImageFiles(pasted);
   };
 
-  /// WebKit 对「只有位图」的剪贴板不派发 paste 事件，⌘V 看起来完全没反应。
-  /// 按键后等一小会儿，如果没有任何 paste 事件，就直接读系统剪贴板。
   const pasteFromClipboard = async () => {
-    if (images.length >= MAX_ATTACHMENTS) {
-      toast("warning", t("chat.maxImages", { count: MAX_ATTACHMENTS }));
+    if (imagesRef.current.length + filesRef.current.length >= MAX_ATTACHMENTS) {
+      toast("warning", t("chat.maxAttachments", { count: MAX_ATTACHMENTS }));
       return;
     }
     try {
       const path = await api.pasteImageFromClipboard();
       if (!path) return;
       setImages((current) =>
-        current.length >= MAX_ATTACHMENTS ? current : [...current, path],
+        current.length + filesRef.current.length >= MAX_ATTACHMENTS
+          ? current
+          : [...current, path],
       );
     } catch (error) {
       toast("error", errorMessage(error));
     }
   };
 
-  /// 把文字插进输入框的光标 / 选区处，光标移到插入文本之后。
-  /// 草稿从 store 取调用时的最新值：drop handler 在 await 落盘之后才调这里，
-  /// 闭包值会覆盖 await 期间用户继续输入的内容。
   const insertDraftText = (text: string) => {
     const area = textareaRef.current;
     const current = useApp.getState().composerDraft;
@@ -735,10 +692,9 @@ export function ChatPage() {
     setDraft(current.slice(0, start) + text + current.slice(end));
     area?.focus();
     const caret = start + text.length;
-    // 等 React 把新值写回 textarea 之后再移光标，否则选区会被受控更新重置。
     window.setTimeout(() => {
-      const current = textareaRef.current;
-      if (current) current.setSelectionRange(caret, caret);
+      const currentArea = textareaRef.current;
+      if (currentArea) currentArea.setSelectionRange(caret, caret);
     }, 0);
   };
 
@@ -760,19 +716,95 @@ export function ChatPage() {
     if (dropDepthRef.current === 0) setDropActive(false);
   };
 
-  /// 落点优先级：图片 → 附件；其余文件 → 落盘后路径进正文；纯文本 → 插入光标处。
+  /// 落点优先级：
+  /// 1. 图片文件 → 附件缩略图
+  /// 2. 文本/代码文件（attachmentKindOf 命中）→ savePastedText 成为 AttachmentChip（保留原名）
+  /// 3. 其余二进制文件 → 保留 saveDroppedFile 路径进正文兜底
+  /// 4. 纯文本 → 插入光标处
   const handleComposerDrop = async (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     dropDepthRef.current = 0;
     setDropActive(false);
     const dataTransfer = event.dataTransfer;
     if (!dataTransfer) return;
-    const { images: imageFiles, others: otherFiles, text } = classifyDrop(
-      Array.from(dataTransfer.files),
-      dataTransfer.getData("text/plain"),
-    );
-    if (imageFiles.length) await attachImageFiles(imageFiles);
-    if (otherFiles.length) {
+
+    const droppedFiles = Array.from(dataTransfer.files);
+    const rawText = dataTransfer.getData("text/plain");
+    if (droppedFiles.length === 0) {
+      if (rawText) insertDraftText(rawText);
+      else toast("warning", t("chat.dropUnsupported"));
+      return;
+    }
+
+    const imageFiles: File[] = [];
+    const textFiles: Array<{ file: File; kind: "file" | "code" }> = [];
+    const otherFiles: File[] = [];
+    for (const file of droppedFiles) {
+      const byName = attachmentKindOf(file.name);
+      if (file.type.startsWith("image/") || byName === "image") {
+        imageFiles.push(file);
+      } else if (byName === "file" || byName === "code") {
+        textFiles.push({ file, kind: byName });
+      } else {
+        otherFiles.push(file);
+      }
+    }
+
+    // 图片与文本/代码附件共享 MAX_ATTACHMENTS 配额。
+    const attachmentItems: Array<
+      | { type: "image"; file: File }
+      | { type: "text"; file: File; kind: "file" | "code" }
+    > = [
+      ...imageFiles.map((file) => ({ type: "image" as const, file })),
+      ...textFiles.map((entry) => ({
+        type: "text" as const,
+        file: entry.file,
+        kind: entry.kind,
+      })),
+    ];
+
+    if (attachmentItems.length > 0) {
+      const currentTotal = imagesRef.current.length + filesRef.current.length;
+      const { taken, truncated } = takeAttachmentQuota(
+        attachmentItems,
+        currentTotal,
+        MAX_ATTACHMENTS,
+      );
+      if (truncated > 0 || taken.length === 0) {
+        toast("warning", t("chat.maxAttachments", { count: MAX_ATTACHMENTS }));
+      }
+      const savedImages: string[] = [];
+      const savedFiles: AttachmentPick[] = [];
+      for (const item of taken) {
+        if (item.file.size === 0) {
+          toast("warning", t("chat.emptyAttachment", { name: item.file.name }));
+          continue;
+        }
+        try {
+          if (item.type === "image") {
+            const dataUrl = await readAsDataUrl(item.file);
+            savedImages.push(await api.savePastedImage(dataUrl));
+          } else {
+            const content = await readAsTextSlice(item.file);
+            const path = await api.savePastedText(
+              content,
+              attachmentExt(item.file.name),
+            );
+            savedFiles.push({ path, kind: item.kind, name: item.file.name });
+          }
+        } catch (error) {
+          toast("error", errorMessage(error));
+        }
+      }
+      if (savedImages.length) {
+        setImages((current) => [...current, ...savedImages].slice(0, MAX_ATTACHMENTS));
+      }
+      if (savedFiles.length) {
+        setFiles((current) => [...current, ...savedFiles].slice(0, MAX_ATTACHMENTS));
+      }
+    }
+
+    if (otherFiles.length > 0) {
       try {
         const saved: string[] = [];
         for (const file of otherFiles) {
@@ -784,78 +816,66 @@ export function ChatPage() {
         toast("error", errorMessage(error));
       }
     }
-    if (text) {
-      insertDraftText(text);
-      return;
-    }
-    if (!imageFiles.length && !otherFiles.length) {
-      toast("warning", t("chat.dropUnsupported"));
-    }
   };
-
-  const isEmpty = visibleMessages.length === 0;
-  useEffect(() => {
-    if (isEmpty && jumpVisibleRef.current) {
-      jumpVisibleRef.current = false;
-      setJumpVisible(false);
-    }
-  }, [isEmpty, activeThreadId]);
 
   if (!settings) return null;
   const activeWorkspace = activeThread?.workspaceId
-    ? workspaces.find((workspace) => workspace.path === activeThread.workspaceId) ?? null
+    ? workspaces.find((workspace) => workspace.path === activeThread.workspaceId) ??
+      null
     : null;
   const workspaceName = activeWorkspace?.name ?? null;
   const workspacePath = activeWorkspace?.path ?? null;
-  // 标题只在首轮对话结束后由模型生成；会话开始前页头留空。
-  const threadTitle = activeThread?.title?.trim() || "";
 
   return (
-    // 侧边栏贴着对话区左缘展开，和对话内容并排而不是盖在上面：
-    // 侧边栏是页内控件，不占全局布局；收起时对话区顶满。
     <ChatSidebar
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
       agent={isOmp ? "omp" : "mina"}
     >
-      <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col rounded-[14px] bg-canvas">
-        {/* 页头渐隐：滚动消息从标题下方淡出（token 渐变，取代旧舞台渐变层）。 */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-12 rounded-t-[14px] bg-gradient-to-b from-canvas via-canvas/90 to-transparent"
-        />
-        {threadTitle ? (
-          <h2 className="pointer-events-none absolute left-1/2 top-2.5 z-20 flex h-[30px] w-max max-w-[min(520px,calc(100%-160px))] -translate-x-1/2 items-center truncate rounded-full px-3.5 text-center text-[13px] font-semibold tracking-[-0.01em] text-ink">
-            {threadTitle}
-          </h2>
-        ) : null}
+      <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas">
+        {/* 对话标题与折叠/新建/Mina|code 已收口到顶栏左簇（Chrome.tsx），
+            对话区顶部不再绘制悬浮标题与渐变遮罩。 */}
         {isEmpty ? (
-          // 空态的强调色微光：token 变量拼出的径向渐变（取代旧私有辉光层）。
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-1/2 z-0 h-[240px] -translate-y-1/2 bg-[radial-gradient(ellipse_at_center,color-mix(in_oklab,var(--accent)_7%,transparent),transparent_70%)]"
+            className="pointer-events-none absolute left-1/2 top-1/2 z-0 h-[min(900px,88%)] w-[min(1400px,96%)] -translate-x-1/2 -translate-y-1/2 blur-[44px]"
+            style={{
+              background:
+                "radial-gradient(ellipse 50% 50% at 50% 50%, color-mix(in oklab, var(--accent) 20%, transparent) 0%, color-mix(in oklab, var(--accent) 8%, transparent) 48%, transparent 75%)",
+            }}
           />
         ) : null}
-        {/* 始终预留滚动条轨道：思考展开等导致内容变高时，滚动条只是出现，
-            不会把整列内容往左挤。 */}
+
         <div
           ref={scrollRef}
           onScroll={onScroll}
-          style={{ paddingLeft: gutter }}
           className={cx(
-            "relative z-[1] overflow-y-scroll",
-            isEmpty ? "min-h-0 flex-none" : "min-h-0 flex-1",
+            // 自定义 6px 胶囊滚动条槽位恒预留，切会话不横跳；关掉滚动锚定，
+            // 贴底逻辑完全由 stickRef 管理。
+            "relative z-[1] overflow-x-hidden overflow-y-scroll [overflow-anchor:none]",
+            isEmpty
+              ? "flex min-h-0 flex-auto flex-col items-center justify-end pb-3"
+              : "min-h-0 flex-1",
           )}
         >
-          {isEmpty ? null : (
-            <div className="mx-auto w-full max-w-[768px] px-4 pb-6 pt-14">
-              {activePersona ? (
+          {isEmpty ? (
+            <div className="mx-auto w-full max-w-[720px] px-6">
+              <Welcome threadId={activeThreadId} />
+            </div>
+          ) : (
+            <div
+              ref={contentRef}
+              className="mx-auto w-full max-w-[clamp(820px,calc(75%+12px),1248px)] px-6 pb-6 pt-8 transition-[max-width] duration-[420ms] ease-[var(--ease-spring)]"
+            >
+              {!isOmp && activePersona ? (
                 <div className="mb-3 flex flex-wrap items-center justify-center gap-1.5">
                   <span className="inline-flex h-[22px] items-center gap-1.5 rounded-full border border-accent-line/55 bg-accent-soft/80 px-2.5 text-[11px] font-medium text-accent">
                     {activePersona.identity?.referenceImages?.[0] ? (
-                      <ImageSlot
+                      <LocalImage
                         path={activePersona.identity.referenceImages[0]}
+                        eager
                         className="h-3.5 w-3.5 shrink-0 rounded-full object-cover object-top"
+                        placeholderClassName="h-3.5 w-3.5 rounded-full"
                       />
                     ) : (
                       <Icon name={personaIcon(activePersona.icon)} size={11} />
@@ -872,22 +892,27 @@ export function ChatPage() {
                   (message.personaId
                     ? personas.find((persona) => persona.id === message.personaId)
                     : null) ?? activePersona;
+                const showDifferentPersona =
+                  Boolean(messagePersona) &&
+                  messagePersona?.id !== activePersona?.id;
                 return (
                   <AssistantMessage
                     key={message.id}
                     message={message}
                     turnId={message.id}
                     voiceMode={voiceMode}
-                    stage={message.id === activeTurnId ? (livePhase ?? inferPhase(runtime)) : null}
-                    activePersona={messagePersona}
+                    stage={
+                      message.id === activeTurnId
+                        ? (livePhase ?? inferPhase(runtime))
+                        : null
+                    }
+                    personaBadge={!isOmp && showDifferentPersona ? messagePersona : null}
                     activePersonaId={activePersona?.id ?? activePersonaId}
                     activeIdentityName={
                       activePersona
                         ? activePersona.identity?.name || activePersona.name
                         : t("chat.persona")
                     }
-                    scrollRef={scrollRef}
-                    stickRef={stickRef}
                   />
                 );
               })}
@@ -896,12 +921,7 @@ export function ChatPage() {
           )}
         </div>
 
-        <div
-          className={cx(
-            "relative shrink-0",
-            isEmpty ? "my-auto pb-4 pt-0" : "pb-5 pt-2",
-          )}
-        >
+        <div className={cx("relative shrink-0", isEmpty ? "pb-4 pt-0" : "pb-5 pt-2")}>
           {!isEmpty ? (
             <div
               aria-hidden="true"
@@ -920,14 +940,12 @@ export function ChatPage() {
             />
           ) : null}
 
-          {isEmpty ? (
-            // 与输入框同处一个垂直居中块：同宽、左右边缘对齐。
-            <div className="mx-auto w-full max-w-[768px] px-4 pb-3">
-              <Welcome threadId={activeThreadId} />
-            </div>
-          ) : null}
-
-          <div className="mx-auto w-full max-w-[768px] px-4">
+          <div
+            className={cx(
+              "mx-auto w-full px-6 transition-[max-width] duration-[420ms] ease-[var(--ease-spring)]",
+              isEmpty ? "max-w-[720px]" : "max-w-[clamp(820px,75%,1248px)]",
+            )}
+          >
             <ChatComposer
               value={draft}
               onChange={setDraft}
@@ -935,7 +953,9 @@ export function ChatPage() {
               onStop={() => activeTurnId && void stop(activeTurnId)}
               agent={isOmp ? "omp" : "mina"}
               permissionMode={activeThread?.permissionMode ?? "ask"}
-              onPermissionModeChange={(mode) => void handleSetPermissionMode(mode)}
+              onPermissionModeChange={(nextMode) =>
+                void handleSetPermissionMode(nextMode)
+              }
               workspaceName={workspaceName}
               workspacePath={workspacePath}
               onSelectWorkspace={(path) => void handleSelectWorkspace(path)}
@@ -953,21 +973,27 @@ export function ChatPage() {
               runtime={runtime}
               switchingModel={Boolean(switchingModel)}
               engines={engines}
-              modelPickerOpen={pickerOpen}
-              onModelPickerOpenChange={setPickerOpen}
               onPickModel={(pickedEngine, row) =>
                 void switchModel(pickedEngine.id, row.id)
               }
               onGoProviders={() => openSettingsSection("providers")}
               images={images}
-              onAddImages={() => void addImages()}
-              onRemoveImage={(index) => setImages((current) => current.filter((_, at) => at !== index))}
+              files={files}
+              onAddAttachments={() => void addAttachments()}
+              onRemoveImage={(index) =>
+                setImages((current) => current.filter((_, at) => at !== index))
+              }
+              onRemoveFile={(index) =>
+                setFiles((current) => current.filter((_, at) => at !== index))
+              }
               onOpenParams={() => setParamsOpen(true)}
               textareaRef={textareaRef}
               scrollRef={scrollRef}
               onKeyDown={onKeyDown}
               thinkingMode={activePersona?.thinkingMode ?? settings.thinkingMode}
-              reasoningEffort={activePersona?.reasoningEffort ?? settings.reasoningEffort}
+              reasoningEffort={
+                activePersona?.reasoningEffort ?? settings.reasoningEffort
+              }
               videoMode={videoMode}
               videoCapable={videoCapable}
               supportsChat={supportsChat}
@@ -976,7 +1002,7 @@ export function ChatPage() {
               voiceMode={voiceMode}
               voiceCapable={voiceCapable}
               onToggleVoiceMode={() => void toggleVoiceMode()}
-              onThinkingChange={(mode, effort) => {
+              onThinkingChange={(nextMode, effort) => {
                 if (activePersona && activePersona.thinkingMode !== null) {
                   void api
                     .updatePersona(activePersona.id, {
@@ -990,24 +1016,28 @@ export function ChatPage() {
                       minP: activePersona.minP,
                       presencePenalty: activePersona.presencePenalty,
                       repetitionPenalty: activePersona.repetitionPenalty,
-                      thinkingMode: mode,
+                      thinkingMode: nextMode,
                       reasoningEffort:
-                        mode === "on"
-                          ? (effort ?? activePersona.reasoningEffort ?? settings.reasoningEffort)
+                        nextMode === "on"
+                          ? (effort ??
+                            activePersona.reasoningEffort ??
+                            settings.reasoningEffort)
                           : null,
                       identity: activePersona.identity,
                     })
                     .then((list) => {
                       const current = useApp.getState().snapshot;
                       if (current) {
-                        useApp.setState({ snapshot: { ...current, personas: list } });
+                        useApp.setState({
+                          snapshot: { ...current, personas: list },
+                        });
                       }
                     })
                     .catch((error) => toast("error", errorMessage(error)));
                   return;
                 }
                 void useApp.getState().updateSettings({
-                  thinkingMode: mode,
+                  thinkingMode: nextMode,
                   ...(effort ? { reasoningEffort: effort } : {}),
                 });
               }}
@@ -1016,18 +1046,34 @@ export function ChatPage() {
               defaultPersonaId={defaultPersonaId}
               onSelectPersona={(personaId) => void handleSelectPersona(personaId)}
               onCreatePersona={() =>
-                setPersonaEditor({ open: true, target: null, selectOnCreate: true })
+                setPersonaEditor({
+                  open: true,
+                  target: null,
+                  selectOnCreate: true,
+                })
               }
               onEditPersona={(persona) =>
-                setPersonaEditor({ open: true, target: persona, selectOnCreate: false })
+                setPersonaEditor({
+                  open: true,
+                  target: persona,
+                  selectOnCreate: false,
+                })
               }
               onOpenPersonaSettings={() => {
-                useApp.getState().setSettingsSection("personas");
-                setPage("settings");
+                openSettingsSection("personas");
               }}
             />
           </div>
         </div>
+
+        {/* 空态居中弹性占位：发送首条消息时平滑收起，输入框随之落底。 */}
+        <div
+          aria-hidden="true"
+          className={cx(
+            "min-h-0 transition-[flex-grow] duration-[420ms] ease-[var(--ease-spring)]",
+            isEmpty ? "flex-[1_1_0%]" : "flex-[0_1_0%]",
+          )}
+        />
 
         <ParamsModal
           open={paramsOpen}
@@ -1036,7 +1082,11 @@ export function ChatPage() {
           activePersona={activePersona}
           onEditPersona={(persona) => {
             setParamsOpen(false);
-            setPersonaEditor({ open: true, target: persona, selectOnCreate: false });
+            setPersonaEditor({
+              open: true,
+              target: persona,
+              selectOnCreate: false,
+            });
           }}
           onSave={(patch) => void useApp.getState().updateSettings(patch)}
         />
@@ -1044,7 +1094,11 @@ export function ChatPage() {
         <PersonaEditorModal
           open={personaEditor.open}
           onClose={() =>
-            setPersonaEditor({ open: false, target: null, selectOnCreate: false })
+            setPersonaEditor({
+              open: false,
+              target: null,
+              selectOnCreate: false,
+            })
           }
           persona={personaEditor.target}
           settings={settings}
@@ -1073,8 +1127,7 @@ export function ChatPage() {
   );
 }
 
-/// omp 权限请求弹窗：标题绑定 chat.ompPermissionTitle（截图 harness 以该文案
-/// 等待弹窗出现）；应答队列逻辑（optionId / 取消 = null）保持不变。
+/// omp 权限请求弹窗：标题绑定 chat.ompPermissionTitle（截图 harness 以该文案断言）。
 function AcpPermissionModal({
   request,
   onRespond,
@@ -1132,7 +1185,8 @@ function AcpPermissionModal({
 function inferPhase(runtime: EngineView["runtime"] | undefined): string | null {
   if (!runtime) return null;
   if (runtime.state === "starting") return i18n.t("chat.startingEngine");
-  if (runtime.state === "loading") return runtime.phase ?? i18n.t("chat.loadingModel");
+  if (runtime.state === "loading")
+    return runtime.phase ?? i18n.t("chat.loadingModel");
   return null;
 }
 
@@ -1144,12 +1198,6 @@ function scrollToBottom(ref: RefObject<HTMLDivElement | null>) {
   });
 }
 
-function scrollToBottomNow(ref: RefObject<HTMLDivElement | null>) {
-  const element = ref.current;
-  if (!element) return;
-  element.scrollTop = element.scrollHeight;
-}
-
 function JumpToBottom({
   visible,
   onClick,
@@ -1158,16 +1206,25 @@ function JumpToBottom({
   onClick: () => void;
 }) {
   const { t } = useTranslation();
-  if (!visible) return null;
+  const { mounted, state } = usePresence(visible, 150);
+  if (!mounted) return null;
+  const closing = state === "closing";
   return (
-    <IconButton
-      size="iconMd"
-      variant="secondary"
-      icon="arrowDown"
-      label={t("chat.jumpToLatest")}
+    <button
+      type="button"
       onClick={onClick}
-      className="absolute -top-11 left-1/2 z-20 -translate-x-1/2 !rounded-full"
-    />
+      className={cx(
+        "glass-panel group absolute -top-11 left-1/2 z-20 flex h-[32px] w-[32px] -translate-x-1/2 cursor-pointer items-center justify-center rounded-full text-ink2 transition-colors hover:text-ink tactile",
+        closing ? "animate-popover-out pointer-events-none" : "animate-pop-in",
+      )}
+      aria-label={t("chat.jumpToLatest")}
+    >
+      <Icon
+        name="arrowDown"
+        size={14}
+        className="transition-transform duration-150 group-hover:translate-y-0.5"
+      />
+    </button>
   );
 }
 
@@ -1181,7 +1238,6 @@ const WELCOME_QUESTIONS = [
 
 let lastWelcomeIndex = -1;
 
-/// 每次进入空对话换一句，且不和上一次重复。
 function pickWelcomeIndex(): number {
   const count = WELCOME_QUESTIONS.length;
   let index = Math.floor(Math.random() * count);
@@ -1192,16 +1248,17 @@ function pickWelcomeIndex(): number {
   return index;
 }
 
-/// 空态欢迎语：库的打字机流式文本取代旧的逐字私有动画；换会话时以 replay
-/// 为 key 重放。role="heading" 保住旧 h2 的大纲语义与可访问名。
+/// 空态欢迎语：逐字模糊浮现弹簧动效（展示级排版）。
 function Welcome({ threadId }: { threadId: string | null }) {
   const { t } = useTranslation();
-  const [welcome, setWelcome] = useState(() => ({ index: pickWelcomeIndex(), replay: 0 }));
+  const [welcome, setWelcome] = useState(() => ({
+    index: pickWelcomeIndex(),
+    replay: 0,
+  }));
   const lastThreadRef = useRef<string | null>(threadId);
 
   useEffect(() => {
     if (lastThreadRef.current === threadId) return;
-    // 首次自动补草稿会话时线程 id 会从 null 变成实际值，不算切换对话，不重播。
     const switched = lastThreadRef.current !== null;
     lastThreadRef.current = threadId;
     if (!switched) return;
@@ -1212,32 +1269,79 @@ function Welcome({ threadId }: { threadId: string | null }) {
   }, [threadId]);
 
   const phrase = t(WELCOME_QUESTIONS[welcome.index]);
+  const chars = Array.from(phrase);
+  const stagger =
+    chars.length > 1
+      ? Math.min(34, Math.max(16, Math.round(500 / (chars.length - 1))))
+      : 34;
 
   return (
     <div className="relative z-[1] flex flex-col items-center py-4">
-      <div role="heading" aria-level={2} aria-label={phrase} className="flex justify-center">
-        <StreamingText
+      <div className="overflow-hidden pt-[0.08em] pb-[0.14em]">
+        <h2
           key={welcome.replay}
-          text={phrase}
-          active
-          className="text-center text-[17px] font-semibold tracking-[-0.01em] text-ink"
-        />
+          aria-label={phrase}
+          className="m-0 text-center text-[clamp(24px,3vw,30px)] font-semibold leading-[1.32] tracking-[-0.02em] text-ink whitespace-nowrap max-[720px]:whitespace-normal"
+        >
+          {chars.map((char, index) => (
+            <motion.span
+              key={index}
+              aria-hidden="true"
+              initial={{ opacity: 0, y: "0.5em", filter: "blur(4px)" }}
+              animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+              transition={{
+                delay: 0.04 + (index * stagger) / 1000,
+                duration: 0.24,
+                ease: easings.out,
+              }}
+              className="inline-block whitespace-pre"
+            >
+              {char}
+            </motion.span>
+          ))}
+        </h2>
       </div>
     </div>
   );
 }
 
-const UserMessage = memo(function UserMessage({ message }: { message: ChatMessage }) {
+const UserMessage = memo(function UserMessage({
+  message,
+}: {
+  message: ChatMessage;
+}) {
   const { t } = useTranslation();
+  const userFiles = message.userFiles ?? [];
   return (
-    <div className="group flex flex-col items-end py-3">
+    // 只用位移入场（不动 opacity）：避免 WKWebView 在后台挂起透明度动画导致空白。
+    <motion.div
+      initial={{ y: 6 }}
+      animate={{ y: 0 }}
+      transition={springs.gentle}
+      className="group flex flex-col items-end py-3 [content-visibility:auto] [contain-intrinsic-size:auto_72px]"
+    >
       {message.userImagePaths.length ? (
         <div className="mb-2 flex max-w-[80%] flex-wrap justify-end gap-1.5">
           {message.userImagePaths.map((path) => (
-            <ImageSlot
+            <LocalImage
               key={path}
               path={path}
-              className="h-[96px] w-[96px] rounded-[12px] border border-line object-cover"
+              className="h-[96px] w-[96px] rounded-[12px] border border-line object-cover shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:shadow-none"
+            />
+          ))}
+        </div>
+      ) : null}
+      {userFiles.length ? (
+        <div className="mb-2 flex max-w-[80%] flex-wrap justify-end gap-1.5">
+          {userFiles.map((file) => (
+            <AttachmentChip
+              key={file.path}
+              name={
+                file.name ||
+                file.path.split(/[\\/]/).pop() ||
+                t("chat.fileAttachment")
+              }
+              kind={attachmentKindOf(file.name) ?? "file"}
             />
           ))}
         </div>
@@ -1258,9 +1362,9 @@ const UserMessage = memo(function UserMessage({ message }: { message: ChatMessag
               })
             : ""}
         </span>
-        <CopyButton text={message.content} label={t("chat.copyMessage")} size="iconXs" />
+        <CopyButtonIcon text={message.content} label={t("chat.copyMessage")} />
       </div>
-    </div>
+    </motion.div>
   );
 });
 
@@ -1269,79 +1373,46 @@ const AssistantMessage = memo(function AssistantMessage({
   turnId,
   voiceMode,
   stage,
-  activePersona,
+  personaBadge,
   activePersonaId,
   activeIdentityName,
-  scrollRef,
-  stickRef,
 }: {
   message: ChatMessage;
   turnId: string;
-  /** 语音模式下只留语音与正文：思考和工具调用不上屏。 */
   voiceMode: boolean;
-  /** 启动 / 准备阶段（与原生 chatStartupStage 对齐）；有工作步骤后不再显示。 */
   stage: string | null;
-  activePersona: Persona | null;
+  personaBadge: Persona | null;
   activePersonaId: string;
   activeIdentityName: string;
-  scrollRef: RefObject<HTMLDivElement | null>;
-  stickRef: RefObject<boolean>;
 }) {
   const { t } = useTranslation();
-  // 离开对话页时不再逐分片订阅流式正文：隐藏页既不重渲染，也不会让
-  // 流式 Markdown 与打字机动画在后台持续占用主线程；切回来时直接取当前流。
+  // 离开对话页时不再逐分片订阅流式正文：隐藏页不重渲染也不占用主线程。
   const stream = useApp((state) =>
     state.page === "chat" ? state.streaming[turnId] : undefined,
   );
-  // Also mask persisted messages: a round whose wire text slipped past the
-  // backend parser (an unclosed `<tool_call>`, an echoed `tool_response`) must
-  // not stay visible in history.
-  const content = maskToolMarkup(stream ? stream.content : message.content);
+  const rawContent = stream ? stream.content : message.content;
+  const needsMask = stream ? stream.hasToolHint : true;
+  const content = useMemo(
+    () => (needsMask ? maskToolMarkup(rawContent) : rawContent),
+    [rawContent, needsMask],
+  );
   const reasoning = stream?.reasoning || message.reasoning || "";
   const streaming = Boolean(stream);
-  /// 正文还没开始：思考仍是活尾巴；正文开始后这段思考就定型了。
-  const liveReasoning = streaming && !content;
-  const [reasoningOpen, setReasoningOpen] = useState(false);
-  /// 工具行与思考行一样默认收起；状态放在消息层，流式结束换成 ToolCalls
-  /// 时不至于把用户手动展开的内容又收回去。
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const wasStreamingRef = useRef(streaming);
+  const [traceOpen, setTraceOpen] = useState(false);
 
-  const handleStreamRender = useCallback(() => {
-    if (stickRef.current) scrollToBottomNow(scrollRef);
-  }, [scrollRef, stickRef]);
+  const hasRunningTool = Boolean(
+    stream?.tools.some((tool) => tool.status === "running"),
+  );
+  const hasReasoning = reasoning.trim().length > 0;
+  const hasTools = Boolean(stream?.tools.length || message.toolCalls.length);
+  const liveReasoning = streaming && !content && !hasRunningTool && hasReasoning;
+  const showTrace = !voiceMode && (hasReasoning || hasTools);
 
-  useLayoutEffect(() => {
-    const justFinished = wasStreamingRef.current && !streaming;
-    wasStreamingRef.current = streaming;
-    if (!stickRef.current) return;
-    if (
-      !justFinished &&
-      !streaming &&
-      !stream?.reasoning &&
-      !(stream?.tools.length ?? 0)
-    ) {
-      return;
-    }
-    scrollToBottomNow(scrollRef);
-  }, [
-    stream?.reasoning,
-    stream?.tools.length,
-    stream?.speech.length,
-    streaming,
-    scrollRef,
-    stickRef,
-  ]);
-
-  /// 语音回复边生成边合成：流式期间逐段出现，原生播放器按顺序连播；
-  /// 结束后换成消息上持久化的同一组路径（key 相同，气泡不会重挂载）。
   const speechChunks = stream?.speech?.length
     ? stream.speech
     : message.speechPaths?.length
       ? message.speechPaths.map((path) => ({
           path,
-          // One note (the last segment's length) is misleading for a chunked
-          // reply; each bubble shows its own clip length instead.
           note: message.speechPaths.length === 1 ? message.speechNote : null,
         }))
       : message.speechPath
@@ -1352,71 +1423,69 @@ const AssistantMessage = memo(function AssistantMessage({
   const details = stream
     ? ""
     : [
-        message.tokensPerSecond ? `${message.tokensPerSecond.toFixed(1)} tok/s` : null,
+        message.tokensPerSecond
+          ? `${message.tokensPerSecond.toFixed(1)} tok/s`
+          : null,
         tokens ? `${tokens.toLocaleString()} tokens` : null,
-        message.firstTokenSeconds ? t("chat.firstTokenSeconds", { seconds: message.firstTokenSeconds.toFixed(1) }) : null,
+        message.firstTokenSeconds
+          ? t("chat.firstTokenSeconds", {
+              seconds: message.firstTokenSeconds.toFixed(1),
+            })
+          : null,
       ]
         .filter(Boolean)
         .join(" · ");
-  /// 首字时长就是思考时长（两者共用同一段时间）。流式期间 message
-  /// 还没写回，先用首个分片的时间戳补上，收起后的行才有读数。
   const thinkingSeconds =
     message.thinkingSeconds ??
     (stream?.firstTokenAt ? (stream.firstTokenAt - stream.startedAt) / 1000 : null);
-  /// 与原生一致：只有在还没有任何工作步骤时，才把启动阶段单独排一行；
-  /// 计时统一交给底部唯一的工作中一行。
   const showStage =
     Boolean(stage) && !content && !reasoning && !(stream?.tools.length ?? 0);
+  const hasMedia = Boolean(
+    message.imagePaths.length || message.imagePath || message.videoPath,
+  );
+  const hasAboveWorking =
+    showTrace ||
+    hasMedia ||
+    speechChunks.length > 0 ||
+    Boolean(content) ||
+    Boolean(message.error);
 
-  const personaName = activePersona?.name || "MINA";
-  const personaAvatar = activePersona?.identity?.referenceImages?.[0] ?? null;
   return (
-    <div className="group py-4">
-      <div className="mb-2 flex items-center gap-2" title={personaName}>
-        {personaAvatar ? (
-          <ImageSlot
-            path={personaAvatar}
-            className="h-5 w-5 shrink-0 rounded-[6px] border border-line object-cover object-top"
-          />
-        ) : (
-          <span className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-accent-line/45 bg-accent-soft text-accent">
-            {activePersona ? (
-              <Icon name={personaIcon(activePersona.icon)} size={12} />
-            ) : (
-              <img src={appIcon} alt="MINA" draggable={false} className="h-3.5 w-3.5 scale-[1.2] object-contain" />
-            )}
-          </span>
-        )}
-        <span className="truncate text-[12px] font-medium text-ink2">
-          {personaName}
-        </span>
-        {streaming ? (
-          <PulseDot color="var(--accent)" size={5} active className="ml-0.5" />
-        ) : null}
-      </div>
-
-      {!voiceMode && reasoning ? (
-        <ReasoningRow
-          text={reasoning}
-          live={liveReasoning}
-          duration={thinkingSeconds}
-          open={reasoningOpen}
-          onToggle={() => setReasoningOpen((value) => !value)}
-        />
+    <motion.div
+      initial={{ y: 6 }}
+      animate={{ y: 0 }}
+      transition={springs.gentle}
+      className={cx(
+        "group py-3.5",
+        !streaming && "[content-visibility:auto] [contain-intrinsic-size:auto_180px]",
+      )}
+    >
+      {personaBadge ? (
+        <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-line bg-well/70 px-2 py-0.5 text-[11px] font-medium text-ink2">
+          {personaBadge.identity?.referenceImages?.[0] ? (
+            <LocalImage
+              path={personaBadge.identity.referenceImages[0]}
+              eager
+              className="h-3.5 w-3.5 shrink-0 rounded-full object-cover object-top"
+              placeholderClassName="h-3.5 w-3.5 rounded-full"
+            />
+          ) : (
+            <Icon name={personaIcon(personaBadge.icon)} size={11} />
+          )}
+          <span>{personaBadge.name}</span>
+        </div>
       ) : null}
 
-      {!voiceMode && stream?.tools.length ? (
-        <StreamingToolList
-          tools={stream.tools}
-          open={toolsOpen}
-          onToggle={() => setToolsOpen((value) => !value)}
-        />
-      ) : !voiceMode && message.toolCalls.length ? (
-        <ToolCalls
-          calls={message.toolCalls}
-          results={message.toolResults}
-          open={toolsOpen}
-          onToggle={() => setToolsOpen((value) => !value)}
+      {showTrace ? (
+        <AssistantTrace
+          reasoning={reasoning}
+          liveReasoning={liveReasoning}
+          thinkingSeconds={thinkingSeconds}
+          streamingTools={stream?.tools}
+          toolCalls={message.toolCalls}
+          toolResults={message.toolResults}
+          open={traceOpen}
+          onToggle={() => setTraceOpen((value) => !value)}
         />
       ) : null}
 
@@ -1434,22 +1503,18 @@ const AssistantMessage = memo(function AssistantMessage({
         </div>
       ) : null}
 
-      {content ? (
-        <MarkdownView
-          text={content}
-          streaming={streaming}
-          onRender={streaming ? handleStreamRender : undefined}
+      {content ? <MarkdownView text={content} streaming={streaming} /> : null}
+
+      {message.error ? (
+        <Callout
+          tone="bad"
+          title={message.error}
+          className="mt-2 py-2.5 text-[11.5px]"
         />
       ) : null}
 
-      {message.error ? (
-        <div className="mt-2 rounded-[10px] border border-[color-mix(in_oklab,var(--bad)_28%,transparent)] bg-[color-mix(in_oklab,var(--bad)_7%,transparent)] px-3 py-2 text-[11.5px] leading-5 text-bad">
-          {message.error}
-        </div>
-      ) : null}
-
       {stream ? (
-        <div className="mt-2 space-y-1">
+        <div className={cx("space-y-1", hasAboveWorking && "mt-2")}>
           {showStage ? (
             <div className="truncate text-[11.5px] leading-5 text-ink3">{stage}</div>
           ) : null}
@@ -1458,28 +1523,27 @@ const AssistantMessage = memo(function AssistantMessage({
       ) : (
         <div className="mt-2 flex h-[24px] items-center gap-1.5 text-[11px] text-ink3 opacity-80 transition-opacity duration-150 group-hover:opacity-100">
           {content || message.error ? (
-            <CopyButton text={content} label={t("chat.copyReply")} size="iconXs" />
+            <CopyButtonIcon text={content} label={t("chat.copyReply")} />
           ) : null}
-          {content && !message.speechPath && !(message.speechPaths?.length) ? (
+          {content && !message.speechPath && !message.speechPaths?.length ? (
             <SpeakButton text={content} />
           ) : null}
           {message.finishReason === "length" ? (
-            <Pill tone="warn" className="!h-[17px] !px-1.5 !text-[8.5px]">
+            <Pill tone="warn" className="h-[17px] px-1.5 text-[8.5px]">
               {t("chat.outputLimitReached")}
             </Pill>
           ) : null}
           {message.interrupted ? (
             <span className="text-[9.5px] text-warn">{t("chat.stopped")}</span>
           ) : null}
-          <span className="truncate tabular-nums">{details}</span>
+          <span className="num truncate">{details}</span>
         </div>
       )}
-    </div>
+    </motion.div>
   );
 });
 
-/// 运行中的唯一状态行：库的 orbital 指示器 + 连续计时。
-/// 快速回答不闪一下，所以 350ms 后才出现（与原生一致）。
+/// 运行中的唯一状态行：Orbit 图标 + 扫光「工作中」+ 连续计时，350ms 后才出现避免快答闪动。
 function WorkingRow({ startedAt }: { startedAt: number }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
@@ -1501,99 +1565,10 @@ function WorkingRow({ startedAt }: { startedAt: number }) {
     <ThinkingIndicator
       variant="orbital"
       label={t("chat.working")}
-      meta={
-        <span className="tabular-nums">
-          {duration(Math.max(0, (now - startedAt) / 1000))}
-        </span>
-      }
+      meta={duration(Math.max(0, (now - startedAt) / 1000))}
+      active
+      className="py-1 text-[11.5px]"
     />
-  );
-}
-
-function lastNonEmptyLine(text: string): string {
-  let end = text.length;
-  while (end > 0) {
-    const nl = text.lastIndexOf("\n", end - 1);
-    const slice = text.slice(nl + 1, end).trim();
-    if (slice.length > 0) return slice.slice(0, 160);
-    if (nl < 0) break;
-    end = nl;
-  }
-  return "";
-}
-
-/// 思考行：折叠头在「活尾巴」态用库的 shimmer 指示器（保留最后一行截断），
-/// 展开态用 Collapsible 平滑撑开。
-function ReasoningRow({
-  text,
-  live,
-  duration: seconds,
-  open,
-  onToggle,
-}: {
-  text: string;
-  live: boolean;
-  duration: number | null;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  const { t } = useTranslation();
-  const tail = useMemo(() => {
-    if (open || !live) return "";
-    return lastNonEmptyLine(text);
-  }, [text, open, live]);
-  return (
-    <div className="mb-2.5">
-      <button
-        type="button"
-        onClick={onToggle}
-        className="-mx-2 flex h-[26px] w-[calc(100%+16px)] cursor-pointer items-center gap-1.5 rounded-[8px] px-2 text-left transition-colors hover:bg-well/70 hover:text-ink"
-      >
-        <Icon
-          name="chevronRight"
-          size={10}
-          className={cx(
-            "shrink-0 text-ink3 transition-transform duration-200 ease-[var(--ease-spring)]",
-            open && "rotate-90",
-          )}
-        />
-        {live && !open ? (
-          <>
-            {/* 尾巴不进库的 meta 槽：meta wrapper 不参与收缩（min-content 撑宽），
-                长尾巴会溢出列宽、把滚动容器撑出横向滚动条；改为行内独立 truncate。 */}
-            <ThinkingIndicator
-              variant="shimmer"
-              label={t("chat.thinkingNow")}
-              className="!min-w-0 flex-none !justify-start !border-transparent !bg-transparent !px-0 !py-0"
-            />
-            {tail ? (
-              <span className="min-w-0 flex-1 truncate border-l border-line pl-2 font-mono text-[11px] text-ink3">
-                {tail}
-              </span>
-            ) : null}
-          </>
-        ) : (
-          <>
-            <span className="shrink-0 text-[12.5px] font-medium text-ink2">
-              {t("chat.reasoningProcess")}
-            </span>
-            {!live && seconds ? (
-              <span className="shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] tabular-nums text-ink3">
-                {seconds.toFixed(1)}s
-              </span>
-            ) : null}
-            <span className="flex-1" />
-          </>
-        )}
-      </button>
-      <Collapsible open={open}>
-        <div className="mt-1.5 max-h-[240px] overflow-y-auto rounded-r-[10px] border-l-2 border-accent-line/65 bg-well/45 py-2 pl-3 pr-3">
-          <div className="select-text whitespace-pre-wrap [overflow-wrap:anywhere] text-[12.5px] leading-[1.7] text-ink2">
-            {live && text.length > 2400 ? `…${text.slice(-2400)}` : text}
-          </div>
-        </div>
-      </Collapsible>
-    </div>
   );
 }
 
@@ -1609,17 +1584,28 @@ function MessageMedia({
   const { t } = useTranslation();
   const toast = useApp((state) => state.toast);
   const [lockingPath, setLockingPath] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ path: string; x: number; y: number } | null>(
+    null,
+  );
   const paths = message.imagePaths.length
     ? message.imagePaths
     : message.imagePath
       ? [message.imagePath]
       : [];
-  // A recalled sticker is sent with an "表情包" caption; give it a small
-  // bubble and keep the "set as portrait" affordance away from it.
   const sticker = (message.imageNote ?? "").startsWith("表情包");
   if (!paths.length && !message.videoPath) return null;
   const open = (path: string) => {
     void api.openPath(path).catch((error) => toast("error", errorMessage(error)));
+  };
+  const reveal = (path: string) => {
+    void api.revealPath(path).catch((error) => toast("error", errorMessage(error)));
+  };
+  const saveAs = async (path: string) => {
+    try {
+      if (await api.saveImageAs(path)) toast("success", t("chat.imageSaved"));
+    } catch (error) {
+      toast("error", errorMessage(error));
+    }
   };
   const lockPortrait = async (path: string) => {
     setLockingPath(path);
@@ -1652,6 +1638,7 @@ function MessageMedia({
       setLockingPath(null);
     }
   };
+
   return (
     <div className="mb-2">
       {paths.length ? (
@@ -1667,26 +1654,33 @@ function MessageMedia({
           {paths.map((path, index) => (
             <div
               key={path}
-              className="group relative overflow-hidden rounded-[12px] border border-line bg-well"
-              style={
-                paths.length === 1
-                  ? { width: "100%" }
-                  : { width: 164, height: 164 }
-              }
+              className={cx(
+                "group relative overflow-hidden rounded-[12px] border border-line bg-well",
+                paths.length === 1 && "w-fit",
+              )}
+              style={paths.length === 1 ? undefined : { width: 164, height: 164 }}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setMenu({ path, x: event.clientX, y: event.clientY });
+              }}
             >
               <button
                 type="button"
                 onClick={() => open(path)}
-                className="block h-full w-full cursor-pointer"
+                className="block cursor-pointer"
               >
-                <ImageSlot
+                <LocalImage
                   path={path}
+                  eager={paths.length === 1}
                   className={
                     paths.length === 1
                       ? sticker
-                        ? "max-h-[180px] w-full object-contain"
-                        : "max-h-[440px] w-full object-contain"
+                        ? "block max-h-[180px] max-w-[180px] w-auto"
+                        : "block max-h-[440px] max-w-[440px] w-auto"
                       : "h-full w-full object-cover"
+                  }
+                  placeholderClassName={
+                    paths.length === 1 ? "h-32 w-32" : "h-full w-full"
                   }
                 />
               </button>
@@ -1703,12 +1697,16 @@ function MessageMedia({
                     event.stopPropagation();
                     void lockPortrait(path);
                   }}
-                  title={t("chat.setPortraitEvidenceTitle", { name: activeIdentityName })}
+                  title={t("chat.setPortraitEvidenceTitle", {
+                    name: activeIdentityName,
+                  })}
                   className="absolute bottom-2 right-2 inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-full bg-black/60 px-2.5 text-[10.5px] font-medium text-white opacity-0 backdrop-blur-sm transition-opacity duration-150 hover:bg-black/80 group-hover:opacity-100 disabled:opacity-60"
                 >
                   <Icon name="sparkles" size={11} />
                   <span>
-                    {lockingPath === path ? t("chat.saving") : t("chat.setPortrait")}
+                    {lockingPath === path
+                      ? t("chat.saving")
+                      : t("chat.setPortrait")}
                   </span>
                 </button>
               ) : null}
@@ -1744,20 +1742,62 @@ function MessageMedia({
           {message.imageNote ?? message.videoNote}
         </div>
       ) : null}
+      {menu
+        ? createPortal(
+            <>
+              <div
+                className="fixed inset-0 z-[70]"
+                onMouseDown={() => setMenu(null)}
+                onContextMenu={(event) => event.preventDefault()}
+              />
+              <div
+                className="glass-panel animate-popover-in fixed z-[71] w-[190px] overflow-hidden rounded-[12px] p-1"
+                style={{
+                  left: Math.min(menu.x, window.innerWidth - 200),
+                  top: Math.min(menu.y, window.innerHeight - 150),
+                }}
+              >
+                <MenuItem
+                  icon="external"
+                  label={t("chat.openWithDefaultApp")}
+                  onClick={() => {
+                    setMenu(null);
+                    open(menu.path);
+                  }}
+                />
+                <MenuItem
+                  icon="folder"
+                  label={t("chat.revealInFinder")}
+                  onClick={() => {
+                    setMenu(null);
+                    reveal(menu.path);
+                  }}
+                />
+                <MenuDivider />
+                <MenuItem
+                  icon="download"
+                  label={t("chat.saveImageAs")}
+                  onClick={() => {
+                    setMenu(null);
+                    void saveAs(menu.path);
+                  }}
+                />
+              </div>
+            </>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
 
-/// A WeChat-style voice message: one compact bubble whose width follows the
-/// clip length; playback itself is native (see `audio.rs`), so the bubble
-/// only mirrors `speech://state` and never has to fight the webview autoplay
-/// policy. 旧的跳动声柱私有动画移除，改为静态播放/停止图标。
+/// 微信风语音气泡：3 根动态 wave-bar 波形条（隐藏页自动暂停），播放走原生播放器。
 function AudioBubble({ path, note }: { path: string; note?: string | null }) {
   const { t } = useTranslation();
   const toast = useApp((state) => state.toast);
   const playback = useApp((state) => state.speechPlayback);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const [duration, setDuration] = useState(0);
+  const [clipDuration, setClipDuration] = useState(0);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const playing = Boolean(playback?.playing && playback.path === path);
@@ -1779,9 +1819,7 @@ function AudioBubble({ path, note }: { path: string; note?: string | null }) {
     }
   };
 
-  const seconds = duration > 0 ? Math.max(1, Math.round(duration)) : 0;
-  // WeChat stretches the bubble with the clip; cap it so a long answer does not
-  // become a full-width bar.
+  const seconds = clipDuration > 0 ? Math.max(1, Math.round(clipDuration)) : 0;
   const width = Math.min(280, Math.max(132, 112 + seconds * 4));
 
   return (
@@ -1792,11 +1830,15 @@ function AudioBubble({ path, note }: { path: string; note?: string | null }) {
         disabled={busy || failed}
         title={note ?? t("chat.voiceMessage")}
         aria-label={
-          failed ? t("chat.audioUnplayable") : playing ? t("chat.audioStop") : t("chat.audioPlay")
+          failed
+            ? t("chat.audioUnplayable")
+            : playing
+              ? t("chat.audioStop")
+              : t("chat.audioPlay")
         }
         aria-pressed={playing}
         className={cx(
-          "flex h-[38px] cursor-pointer items-center gap-2 rounded-[11px] border px-3 text-left transition-colors",
+          "flex h-[38px] cursor-pointer items-center gap-2 rounded-[11px] border px-3 text-left transition-[width,background-color,border-color,color] duration-200 ease-[var(--ease-spring-out)] tactile",
           playing
             ? "border-accent-line bg-accent-soft text-accent"
             : "border-line bg-surface text-ink2 hover:border-accent-line/60 hover:text-ink",
@@ -1804,7 +1846,25 @@ function AudioBubble({ path, note }: { path: string; note?: string | null }) {
         )}
         style={{ width }}
       >
-        <Icon name={playing ? "stop" : "play"} size={15} className="shrink-0" />
+        <Icon name="speaker" size={15} className="shrink-0" />
+        <span className="flex h-[14px] items-center gap-[2.5px]">
+          {[0, 1, 2].map((index) => (
+            <span
+              key={index}
+              className={cx(
+                "w-[2px] rounded-full bg-current",
+                playing && "animate-[wave-bar_0.9s_ease-in-out_infinite]",
+              )}
+              style={{
+                height: 12,
+                transform: playing
+                  ? undefined
+                  : `scaleY(${[0.35, 0.7, 0.5][index]})`,
+                animationDelay: playing ? `${index * 130}ms` : undefined,
+              }}
+            />
+          ))}
+        </span>
         <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums">
           {failed ? t("chat.cannotPlay") : seconds ? `${seconds}″` : "…"}
         </span>
@@ -1816,7 +1876,7 @@ function AudioBubble({ path, note }: { path: string; note?: string | null }) {
         className="hidden"
         onLoadedMetadata={(event) => {
           const value = event.currentTarget.duration;
-          if (Number.isFinite(value)) setDuration(value);
+          if (Number.isFinite(value)) setClipDuration(value);
         }}
         onError={() => setFailed(true)}
       />
@@ -1824,170 +1884,35 @@ function AudioBubble({ path, note }: { path: string; note?: string | null }) {
   );
 }
 
-/// 流式工具行：折叠头在活跃态用 shimmer 指示器；行内 running/done 状态、
-/// 参数与结果展示保持不变。
-function StreamingToolList({
-  tools,
-  open,
-  onToggle,
-}: {
-  tools: StreamState["tools"];
-  open: boolean;
-  onToggle: () => void;
-}) {
-  const { t } = useTranslation();
-  const active = tools.find((tool) => tool.status === "running");
-  const latest = active ?? tools[tools.length - 1];
-  const tail = latest ? toolDisplayName(latest.name) : "";
+function CopyButtonIcon({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false);
   return (
-    <div className="mb-2.5">
-      <button
-        type="button"
-        onClick={onToggle}
-        className="-mx-2 flex h-[26px] w-[calc(100%+16px)] cursor-pointer items-center gap-1.5 rounded-[8px] px-2 text-left transition-colors hover:bg-well/70 hover:text-ink"
-      >
-        <Icon
-          name="chevronRight"
-          size={10}
-          className={cx(
-            "shrink-0 text-ink3 transition-transform duration-200 ease-[var(--ease-spring)]",
-            open && "rotate-90",
-          )}
-        />
-        <Icon name="tool" size={11.5} className="shrink-0 text-ink3" />
-        {active ? (
-          <ThinkingIndicator
-            variant="shimmer"
-            label={t("chat.callingTool")}
-            meta={
-              <span className="shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] tabular-nums text-ink3">
-                {t("chat.itemCount", { count: tools.length })}
-              </span>
-            }
-            className="!min-w-0 flex-none !justify-start !border-transparent !bg-transparent !px-0 !py-0"
-          />
-        ) : (
-          <>
-            <span className="shrink-0 text-[12.5px] font-medium text-ink2">
-              {t("chat.toolCalls")}
-            </span>
-            <span className="shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] tabular-nums text-ink3">
-              {t("chat.itemCount", { count: tools.length })}
-            </span>
-            {tail ? (
-              <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink3">{tail}</span>
-            ) : (
-              <span className="flex-1" />
-            )}
-          </>
-        )}
-        {/* 工具名（omp 侧即命令全文）同理不进 meta 槽，行内 truncate 收口。 */}
-        {active && tail ? (
-          <span className="min-w-0 flex-1 truncate border-l border-line pl-2 font-mono text-[11px] text-ink3">
-            {tail}
-          </span>
-        ) : null}
-      </button>
-      <Collapsible open={open}>
-        <div className="mt-1.5 space-y-2 rounded-r-[10px] border-l-2 border-accent-line/65 bg-well/45 py-2 pl-3 pr-3">
-          {tools.map((tool) => (
-            <div key={tool.callId} className="py-0.5">
-              <div className="flex items-center gap-2">
-                {tool.status === "running" ? (
-                  <Spinner size={11} />
-                ) : (
-                  <Icon name="check" size={11} className="text-good" />
-                )}
-                <span title={tool.name}>
-                  <Tag>{toolDisplayName(tool.name)}</Tag>
-                </span>
-                <span className="truncate font-mono text-[11px] text-ink3">
-                  {tool.arguments}
-                </span>
-              </div>
-              {tool.result ? (
-                <pre className="select-text mt-1.5 max-h-[120px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] leading-[1.55] text-ink3">
-                  {tool.result.slice(0, 1200)}
-                </pre>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      </Collapsible>
-    </div>
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={async () => {
+        if (await copyText(text)) {
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1400);
+        }
+      }}
+      className={cx(
+        "flex h-[22px] w-[22px] cursor-pointer items-center justify-center rounded-[6px] text-ink3 transition-colors hover:bg-well hover:text-ink tactile",
+        copied && "text-good",
+      )}
+    >
+      {copied ? (
+        <span key="check" className="inline-flex animate-pop-in">
+          <Icon name="check" size={11} />
+        </span>
+      ) : (
+        <Icon name="copy" size={11} />
+      )}
+    </button>
   );
 }
 
-function ToolCalls({
-  calls,
-  results = [],
-  open,
-  onToggle,
-}: {
-  calls: ChatMessage["toolCalls"];
-  results?: ChatMessage["toolResults"];
-  open: boolean;
-  onToggle: () => void;
-}) {
-  const { t } = useTranslation();
-  if (!calls.length) return null;
-  const summary = [...new Set(calls.map((call) => toolDisplayName(call.name || "tool")))].join(
-    " · ",
-  );
-  return (
-    <div className="mb-2.5">
-      <button
-        type="button"
-        onClick={onToggle}
-        className="-mx-2 flex h-[26px] w-[calc(100%+16px)] cursor-pointer items-center gap-1.5 rounded-[8px] px-2 text-left transition-colors hover:bg-well/70 hover:text-ink"
-      >
-        <Icon
-          name="chevronRight"
-          size={10}
-          className={cx(
-            "shrink-0 text-ink3 transition-transform duration-200 ease-[var(--ease-spring)]",
-            open && "rotate-90",
-          )}
-        />
-        <Icon name="tool" size={11.5} className="shrink-0 text-ink3" />
-        <span className="shrink-0 text-[12.5px] font-medium text-ink2">
-          {t("chat.toolCalls")}
-        </span>
-        <span className="shrink-0 rounded-[5px] bg-well/80 px-1.5 py-px font-mono text-[10.5px] tabular-nums text-ink3">
-          {t("chat.itemCount", { count: calls.length })}
-        </span>
-        <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink3">{summary}</span>
-      </button>
-      <Collapsible open={open}>
-        <div className="mt-1.5 space-y-2.5 rounded-r-[10px] border-l-2 border-accent-line/65 bg-well/45 py-2 pl-3 pr-3">
-          {calls.map((call) => (
-            <div key={call.id || call.name} className="py-0.5">
-              <div className="flex items-center gap-2">
-                <span title={call.name || "tool"}>
-                  <Tag>{toolDisplayName(call.name || "tool")}</Tag>
-                </span>
-                <span className="truncate font-mono text-[11px] text-ink3">{call.id}</span>
-              </div>
-              <pre className="select-text mt-1.5 max-h-[120px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] leading-[1.55] text-ink2">
-                {call.arguments || "{}"}
-              </pre>
-              {results.find((result) => result.callId === call.id) ? (
-                <pre className="select-text mt-1.5 max-h-[160px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[7px] bg-well px-2.5 py-2 font-mono text-[11px] leading-[1.55] text-ink3">
-                  {results.find((result) => result.callId === call.id)?.content}
-                </pre>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      </Collapsible>
-    </div>
-  );
-}
-
-/// Fallback for replies that were written before a speech model existed, or
-/// when the model chose not to call `generate_speech`. The first click
-/// synthesizes through the same helper; later clicks start or stop native
-/// playback.
 function SpeakButton({ text }: { text: string }) {
   const { t } = useTranslation();
   const toast = useApp((state) => state.toast);
@@ -2017,24 +1942,23 @@ function SpeakButton({ text }: { text: string }) {
   };
 
   return (
-    <IconButton
-      size="iconXs"
-      icon={playing ? "stop" : "speaker"}
-      label={t("chat.readAloud")}
+    <button
+      type="button"
       title={playing ? t("chat.stopReading") : t("chat.readAloud")}
       aria-label={playing ? t("chat.stopReadingReply") : t("chat.readAloud")}
       aria-pressed={playing}
-      loading={busy}
       onClick={() => void toggle()}
-      className={cx(playing && "!text-accent")}
-    />
+      disabled={busy}
+      className={cx(
+        "flex h-[22px] w-[22px] cursor-pointer items-center justify-center rounded-[6px] text-ink3 transition-colors hover:bg-well hover:text-ink tactile disabled:opacity-50",
+        playing && "text-accent",
+      )}
+    >
+      {busy ? <Spinner size={11} /> : <Icon name="speaker" size={11} />}
+    </button>
   );
 }
 
-/// 对话输入区：midou Composer 容器 + 库控件（AttachButton / ComposerToggle /
-/// ComposerAction / PermissionPicker / ReasoningPicker / ModelTrigger / SendButton /
-/// AttachmentChip），身份与项目选择菜单用 Popover + MenuItem 组合；行为（草稿、
-/// 发送、粘贴、拖放、配额、IME 守卫）与旧版完全一致。
 function ChatComposer({
   value,
   onChange,
@@ -2060,13 +1984,13 @@ function ChatComposer({
   runtime,
   switchingModel,
   engines,
-  modelPickerOpen,
-  onModelPickerOpenChange,
   onPickModel,
   onGoProviders,
   images,
-  onAddImages,
+  files,
+  onAddAttachments,
   onRemoveImage,
+  onRemoveFile,
   onOpenParams,
   textareaRef,
   scrollRef,
@@ -2095,11 +2019,9 @@ function ChatComposer({
   onSend: () => void;
   onStop: () => void;
   agent: "mina" | "omp";
-  /// omp 权限模式："ask" 逐条弹框确认；"full" 自动放行全部权限请求。
   permissionMode: "ask" | "full";
   onPermissionModeChange: (mode: "ask" | "full") => void;
   workspaceName: string | null;
-  /// 当前 omp 会话的项目路径（选择器选中项）；null = 无项目。
   workspacePath: string | null;
   onSelectWorkspace: (path: string | null) => void;
   onChooseWorkspace: () => void;
@@ -2116,16 +2038,15 @@ function ChatComposer({
   runtime: EngineView["runtime"] | undefined;
   switchingModel: boolean;
   engines: EngineView[];
-  modelPickerOpen: boolean;
-  onModelPickerOpenChange: (open: boolean) => void;
   onPickModel: (engine: EngineView, model: ModelRow) => void;
   onGoProviders: () => void;
   images: string[];
-  onAddImages: () => void;
+  files: AttachmentPick[];
+  onAddAttachments: () => void;
   onRemoveImage: (index: number) => void;
+  onRemoveFile: (index: number) => void;
   onOpenParams: () => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
-  /// 消息滚动容器：输入框重测高度时保存 / 恢复滚动位置用。
   scrollRef: RefObject<HTMLDivElement | null>;
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   thinkingMode: Settings["thinkingMode"];
@@ -2138,7 +2059,10 @@ function ChatComposer({
   voiceMode: boolean;
   voiceCapable: boolean;
   onToggleVoiceMode: () => void;
-  onThinkingChange: (mode: Settings["thinkingMode"], effort?: Settings["reasoningEffort"]) => void;
+  onThinkingChange: (
+    mode: Settings["thinkingMode"],
+    effort?: Settings["reasoningEffort"],
+  ) => void;
   personas: Persona[];
   activePersona: Persona | null;
   defaultPersonaId: string;
@@ -2149,13 +2073,11 @@ function ChatComposer({
 }) {
   const { t } = useTranslation();
   const [personaOpen, setPersonaOpen] = useState(false);
-  // 对话页常驻后，键盘快捷键切走页面也要收起身份 / 项目弹层（工作目录联动
-  // 已移到 ChatPage 侧的分组侧边栏）。PermissionPicker 弹层状态在组件内部，
-  // 切走对话页时用递变的 key 强制收起。
+  const [projectOpen, setProjectOpen] = useState(false);
   const [pickerEpoch, setPickerEpoch] = useState(0);
   const omp = agent === "omp";
   const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
-  const [projectOpen, setProjectOpen] = useState(false);
+
   useEffect(() => {
     let prev = useApp.getState().page;
     return useApp.subscribe((state) => {
@@ -2169,232 +2091,22 @@ function ChatComposer({
       }
     });
   }, []);
+
   const closePersona = useCallback(() => setPersonaOpen(false), []);
   const personaRef = useClickOutside<HTMLDivElement>(closePersona);
   const closeProject = useCallback(() => setProjectOpen(false), []);
   const projectRef = useClickOutside<HTMLDivElement>(closeProject);
 
-  // --- 模型选择面板（旧 ModelThinkingPicker 的列表视图） ---
-  const [query, setQuery] = useState("");
-  const triggerWrapRef = useRef<HTMLDivElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
-  const closePicker = useCallback(
-    (restoreFocus: boolean) => {
-      onModelPickerOpenChange(false);
-      if (!restoreFocus) return;
-      window.requestAnimationFrame(() => {
-        triggerWrapRef.current?.querySelector("button")?.focus({ preventScroll: true });
-      });
-    },
-    [onModelPickerOpenChange],
-  );
-  const handlePickerOutside = useCallback(() => closePicker(false), [closePicker]);
-  const pickerRootRef = useClickOutside<HTMLDivElement>(handlePickerOutside);
-  useOverlayEscape(modelPickerOpen, () => closePicker(true));
-  useEffect(() => {
-    if (!modelPickerOpen) return;
-    setQuery("");
-    // 打开即把焦点移入搜索框（旧 ModelThinkingPicker 同款）：面板内的方向键
-    // 导航与直接输入过滤都依赖焦点在面板里，否则要先 Tab 进去才能用。
-    const frame = window.requestAnimationFrame(() => searchRef.current?.focus());
-    return () => window.cancelAnimationFrame(frame);
-  }, [modelPickerOpen]);
-
-  const engineId = engine?.id ?? null;
-  const modelGroups = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return engines
-      .map((row) => ({
-        engine: row,
-        models: row.models.filter(
-          (item) =>
-            !needle ||
-            [item.id, item.name, row.id, row.name].some((field) =>
-              field.toLowerCase().includes(needle),
-            ),
-        ),
-      }))
-      .filter((group) => group.models.length > 0);
-  }, [engines, query]);
-
-  const switcherGroups = useMemo<SwitcherGroup[]>(
-    () =>
-      modelGroups.map(({ engine: row, models }) => ({
-        key: row.id,
-        icon: engineLogo(row.id),
-        name: row.name,
-        badge: row.id === engineId ? t("chat.current") : undefined,
-        rows: models.map((item) => {
-          const selected = model === item.id && (!engineId || row.id === engineId);
-          const nonChat = isImageModel(item) || isSpeechModel(item);
-          const loaded =
-            row.runtime.model === item.id || row.runtime.loadedModels.includes(item.id);
-          const metaParts = [
-            item.name && item.name !== item.id ? item.name : null,
-            item.quantization ?? item.family ?? null,
-            loaded ? t("models.resident") : null,
-          ].filter(Boolean) as string[];
-          const noteParts = [
-            item.capabilities.includes("vision") ? t("models.capabilityVision") : null,
-            isImageModel(item) ? t("models.capImage") : null,
-            isSpeechModel(item) ? t("models.capSpeech") : null,
-          ].filter(Boolean) as string[];
-          return {
-            key: `${row.id}:${item.id}`,
-            label: shortModel(item.id),
-            meta: metaParts.length ? (
-              <span className="shrink-0 font-mono text-[10px] tabular-nums text-ink3">
-                {metaParts.join(" · ")}
-              </span>
-            ) : undefined,
-            note:
-              noteParts.length || selected ? (
-                <span className="flex shrink-0 items-center gap-1">
-                  {noteParts.map((label) => (
-                    <span
-                      key={label}
-                      className="rounded-[5px] bg-well px-1 py-px text-[9.5px] text-ink3"
-                    >
-                      {label}
-                    </span>
-                  ))}
-                  {selected ? (
-                    <Icon name="check" size={12} strokeWidth={2.2} className="text-accent" />
-                  ) : null}
-                </span>
-              ) : undefined,
-            selected,
-            // 画图 / 语音模型不是对话权重：列出但不可选（旧版直接不列出）。
-            disabled: nonChat,
-            onSelect: () => {
-              if (selected) closePicker(true);
-              else onPickModel(row, item);
-            },
-          };
-        }),
-      })),
-    [modelGroups, engineId, model, t, closePicker, onPickModel],
-  );
-
-  const noModels = modelGroups.length === 0 && !query.trim();
-
-  const handleTriggerKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (modelPickerOpen) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      onModelPickerOpenChange(true);
-    }
-  };
-
-  /// 面板键盘行为：Tab 困在面板内（旧版同款），方向键在搜索框与模型行之间
-  /// 移动焦点（跳过不可选行）。
-  const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    const root = event.currentTarget;
-    if (event.key === "Tab") {
-      const focusable = Array.from(
-        root.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      ).filter(
-        (element) =>
-          !element.closest("[inert], [hidden]") &&
-          element.getClientRects().length > 0 &&
-          element.tabIndex >= 0,
-      );
-      if (focusable.length === 0) {
-        event.preventDefault();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (
-        event.shiftKey &&
-        (document.activeElement === first || !root.contains(document.activeElement))
-      ) {
-        event.preventDefault();
-        last.focus({ preventScroll: true });
-      } else if (
-        !event.shiftKey &&
-        (document.activeElement === last || !root.contains(document.activeElement))
-      ) {
-        event.preventDefault();
-        first.focus({ preventScroll: true });
-      }
-      return;
-    }
-    if (
-      event.key !== "ArrowDown" &&
-      event.key !== "ArrowUp" &&
-      event.key !== "Home" &&
-      event.key !== "End"
-    ) {
-      return;
-    }
-    const rows = Array.from(
-      root.querySelectorAll<HTMLButtonElement>("[data-switcher-row]"),
-    ).filter((row) => !row.disabled);
-    if (rows.length === 0) return;
-    const target = event.target;
-    const rowEl = target instanceof Element ? target.closest("[data-switcher-row]") : null;
-    const current = rowEl ? rows.indexOf(rowEl as HTMLButtonElement) : -1;
-    let next: number;
-    if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = rows.length - 1;
-    else if (current >= 0) {
-      next = (current + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
-    } else {
-      next = event.key === "ArrowDown" ? 0 : rows.length - 1;
-    }
-    event.preventDefault();
-    rows[next]?.focus();
-  };
-
-  // --- 思考等级（旧 ModelThinkingPicker 的滑杆视图 → ReasoningPicker） ---
-  const thinkingLevel = thinkingLevelFromSettings(thinkingMode, reasoningEffort);
-  const reasoningOptions = useMemo(
-    () =>
-      THINKING_LEVELS.map((level) => ({
-        value: level.id,
-        label: level.label,
-        description: level.detail,
-        level: level.index as 0 | 1 | 2 | 3 | 4,
-      })),
-    [],
-  );
-  const handleThinkingLevel = (level: ThinkingLevel) => {
-    const next = thinkingLevelToSettings(level);
-    onThinkingChange(next.mode, next.effort);
-  };
-  // 旧版用 aria-live 播报思考等级变化，保留。
-  const [announcement, setAnnouncement] = useState("");
-  const announcedRef = useRef(thinkingLevel);
-  useEffect(() => {
-    if (announcedRef.current === thinkingLevel) return;
-    announcedRef.current = thinkingLevel;
-    const meta = THINKING_LEVELS.find((item) => item.id === thinkingLevel);
-    if (meta) {
-      setAnnouncement(
-        t("chat.thinkingLevelTitle", { label: meta.label, detail: meta.detail }),
-      );
-    }
-  }, [thinkingLevel, t]);
-
-  // --- 输入框：自动增高（30–220px）+ IME 组合态守卫 ---
+  // 自适应高度 44–220px；重测前记录并恢复 scrollTop，修复键入时对话内容下移。
   const composingRef = useRef(false);
   const pendingCommitRef = useRef(false);
-  // 重测先压 0 高度再读 scrollHeight，这次瞬时布局会触发 WebKit 对滚动位置
-  // 的钳制：贴在底部的 scrollTop 被压小，高度恢复后位置不跟回，对话内容视觉
-  // 上下沉一截且一直停在那里（首次键入与输入框 ResizeObserver 重测都会触发，
-  // 不区分中英文输入）。重测前记录滚动位置、量完恢复，输入框无论怎样变高，
-  // 贴底或已滚动的位置都保持不动。
   const remeasure = () => {
     const area = textareaRef.current;
     if (!area) return;
     const scroller = scrollRef.current;
     const prevTop = scroller ? scroller.scrollTop : 0;
     area.style.height = "0px";
-    area.style.height = `${Math.min(220, Math.max(30, area.scrollHeight))}px`;
+    area.style.height = `${Math.min(220, Math.max(44, area.scrollHeight))}px`;
     if (scroller) scroller.scrollTop = prevTop;
   };
   useLayoutEffect(() => {
@@ -2409,7 +2121,6 @@ function ChatComposer({
       const width = entries[0]?.contentRect.width;
       if (width === undefined || Math.abs(width - lastWidth) < 0.5) return;
       lastWidth = width;
-      // 合并到下一帧再读写高度：避免在 ResizeObserver 回调里同步强制重排。
       if (raf) return;
       raf = window.requestAnimationFrame(() => {
         raf = 0;
@@ -2423,8 +2134,6 @@ function ChatComposer({
     };
   }, [textareaRef]);
 
-  // WebKit 里确认输入法候选的那下 Enter，isComposing 可能是 false；
-  // 用组件自己的组合态兜底，否则会把消息直接发出去。
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const native = event.nativeEvent as unknown as {
       isComposing?: boolean;
@@ -2447,16 +2156,16 @@ function ChatComposer({
   };
   const handleCompositionEnd = () => {
     pendingCommitRef.current = true;
-    // 等输入法把最终值写进 textarea 后再放行按键；用定时器而不是 rAF，
-    // 窗口被遮挡时 rAF 会被节流。
     window.setTimeout(() => {
       pendingCommitRef.current = false;
       composingRef.current = false;
     }, 0);
   };
 
-  // code 模式免项目：发送按钮与 Enter 走同一条件，不再因未选项目而禁用。
-  const canSend = (value.trim().length > 0 || images.length > 0) && !sending;
+  const totalAttachments = images.length + files.length;
+  const canSend =
+    (value.trim().length > 0 || images.length > 0 || files.length > 0) &&
+    !sending;
   const startingEngine =
     !omp &&
     !streaming &&
@@ -2465,8 +2174,8 @@ function ChatComposer({
       (runtime && (runtime.state === "starting" || runtime.state === "loading")));
   const ompMissingWorkspace = omp && !workspaceName;
   const showBanner =
-    !streaming && (ompMissingWorkspace || videoMode || voiceMode || startingEngine);
-  const badgeModel = engine?.models.find((item) => item.id === model);
+    !streaming &&
+    (ompMissingWorkspace || videoMode || voiceMode || startingEngine);
   const sendState = streaming
     ? "streaming"
     : sending
@@ -2479,120 +2188,163 @@ function ChatComposer({
     <div
       onClick={(event) => {
         const target = event.target as HTMLElement;
-        if (target.closest("button, input, textarea, [role='slider'], [role='dialog']")) return;
+        if (
+          target.closest(
+            "button, input, textarea, [role='slider'], [role='dialog']",
+          )
+        ) {
+          return;
+        }
         textareaRef.current?.focus();
       }}
       onDragEnter={onDragEnter}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
-      className="relative"
+      className="relative overflow-visible"
     >
-      <Collapsible
-        open={Boolean(showBanner)}
-        className="mb-2 flex items-center gap-2 rounded-[12px] border border-line/70 bg-[color-mix(in_oklab,var(--ink)_3%,transparent)] px-3.5 py-1.5 text-[11.5px] text-ink2"
-      >
-        {ompMissingWorkspace ? (
-          <>
-            <Icon name="folder" size={12.5} className="shrink-0 text-accent" />
-            <span className="min-w-0 flex-1 truncate">
-              {t("chat.ompWorkspaceOptional")}
-            </span>
+      <Collapsible open={Boolean(showBanner)}>
+        <div className="mb-1.5 flex items-center gap-2 rounded-[12px] border border-line/60 bg-[color-mix(in_oklab,var(--ink)_2.8%,transparent)] px-3.5 py-1.5 text-[11.5px] text-ink2">
+          {ompMissingWorkspace ? (
+            <>
+              <Icon name="folder" size={12.5} className="shrink-0 text-accent" />
+              <span className="min-w-0 flex-1 truncate">
+                {t("chat.ompWorkspaceOptional")}
+              </span>
               <Button
                 size="xs"
                 variant="ghost"
                 className="!text-accent !hover:bg-accent-soft"
                 onClick={onChooseWorkspace}
               >
-              {t("chat.ompChooseWorkspace")}
-            </Button>
-          </>
-        ) : videoMode ? (
-          <>
-            <Icon name="film" size={12.5} className="shrink-0 text-accent" />
-            <span className="min-w-0 flex-1 truncate">
-              {t("chat.videoBanner")}
-            </span>
-            {supportsChat ? (
-              <Button size="xs" variant="ghost" onClick={onExitMediaMode}>
-                {t("chat.exitVideoMode")}
+                {t("chat.ompChooseWorkspace")}
               </Button>
-            ) : null}
-          </>
-        ) : voiceMode ? (
-          <>
-            <Icon name="speaker" size={12.5} className="shrink-0 text-accent" />
-            <span className="min-w-0 flex-1 truncate">
-              {t("chat.voiceBanner")}
-            </span>
-            <Button size="xs" variant="ghost" onClick={() => void onToggleVoiceMode()}>
-              {t("chat.disableVoice")}
-            </Button>
-          </>
-        ) : startingEngine ? (
-          <>
-            <Spinner size={11.5} />
-            <span className="min-w-0 flex-1 truncate text-ink3">
-              {engine?.name}{" "}
-              {runtime?.phase ??
-                (switchingModel
-                  ? t("chat.switchingModel")
-                  : stateLabel(runtime?.state ?? "starting"))}
-            </span>
-          </>
-        ) : null}
+            </>
+          ) : videoMode ? (
+            <>
+              <Icon name="film" size={12.5} className="shrink-0 text-accent" />
+              <span className="min-w-0 flex-1 truncate">
+                {t("chat.videoBanner")}
+              </span>
+              {supportsChat ? (
+                <button
+                  type="button"
+                  onClick={onExitMediaMode}
+                  className="shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium text-ink3 transition-colors hover:bg-well hover:text-ink"
+                >
+                  {t("chat.exitVideoMode")}
+                </button>
+              ) : null}
+            </>
+          ) : voiceMode ? (
+            <>
+              <Icon name="speaker" size={12.5} className="shrink-0 text-accent" />
+              <span className="min-w-0 flex-1 truncate">
+                {t("chat.voiceBanner")}
+              </span>
+              <button
+                type="button"
+                onClick={() => void onToggleVoiceMode()}
+                className="shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium text-ink3 transition-colors hover:bg-well hover:text-ink"
+              >
+                {t("chat.disableVoice")}
+              </button>
+            </>
+          ) : startingEngine ? (
+            <>
+              <Spinner size={11.5} />
+              <span className="min-w-0 flex-1 truncate text-ink3">
+                {engine?.name}{" "}
+                {runtime?.phase ??
+                  (switchingModel
+                    ? t("chat.switchingModel")
+                    : stateLabel(runtime?.state ?? "starting"))}
+              </span>
+            </>
+          ) : null}
+        </div>
       </Collapsible>
 
       <Composer
-        glow="active"
+        glow="streaming"
         streaming={streaming}
         dragging={dropActive}
-        dropLabel={t("chat.dropHint")}
+        dropLabel={t("chat.dropAttachments")}
         attachments={
-          images.length ? (
-            <>
-              {images.map((path, index) => (
-                <ImageAttachmentChip
-                  key={path}
-                  path={path}
-                  onRemove={() => onRemoveImage(index)}
+          totalAttachments > 0 ? (
+            <AnimatePresence initial={false}>
+              {images.map((path, index) => {
+                const name =
+                  path.split(/[\\/]/).pop() || t("chat.imageAttachment");
+                return (
+                  <AttachmentChip
+                    key={path}
+                    name={name}
+                    kind="image"
+                    preview={
+                      <LocalImage
+                        path={path}
+                        eager
+                        className="h-7 w-7 rounded-[7px] border border-line object-cover"
+                        placeholderClassName="h-7 w-7 rounded-[7px]"
+                      />
+                    }
+                    onRemove={() => onRemoveImage(index)}
+                  />
+                );
+              })}
+              {files.map((file, index) => (
+                <AttachmentChip
+                  key={file.path}
+                  name={
+                    file.name ||
+                    file.path.split(/[\\/]/).pop() ||
+                    t("chat.fileAttachment")
+                  }
+                  kind={file.kind}
+                  onRemove={() => onRemoveFile(index)}
                 />
               ))}
-              <span className="ml-auto self-center font-mono text-[10.5px] tabular-nums text-ink3">
-                {images.length}/{MAX_ATTACHMENTS}
+              <span
+                key="quota"
+                className="ml-auto self-center font-mono text-[10.5px] tabular-nums text-ink3"
+              >
+                {totalAttachments}/{MAX_ATTACHMENTS}
               </span>
-            </>
-          ) : undefined
+            </AnimatePresence>
+          ) : null
         }
         left={
           <>
             <AttachButton
-              size="sm"
+              size="md"
               icon="plus"
-              count={images.length}
-              disabled={images.length >= MAX_ATTACHMENTS}
+              count={totalAttachments}
+              disabled={totalAttachments >= MAX_ATTACHMENTS}
               label={
-                images.length >= MAX_ATTACHMENTS
-                  ? t("chat.maxImages", { count: MAX_ATTACHMENTS })
-                  : t("chat.addImages")
+                totalAttachments >= MAX_ATTACHMENTS
+                  ? t("chat.maxAttachments", { count: MAX_ATTACHMENTS })
+                  : t("chat.addAttachments")
               }
               tooltip={
-                images.length >= MAX_ATTACHMENTS
-                  ? t("chat.maxImages", { count: MAX_ATTACHMENTS })
-                  : t("chat.addImages")
+                totalAttachments >= MAX_ATTACHMENTS
+                  ? t("chat.maxAttachments", { count: MAX_ATTACHMENTS })
+                  : t("chat.addAttachments")
               }
-              onClick={onAddImages}
+              onClick={onAddAttachments}
             />
             {agent === "mina" ? (
               <>
                 {videoCapable ? (
                   <Tooltip
-                    content={videoMode ? t("chat.toChatMode") : t("chat.toVideoMode")}
+                    content={
+                      videoMode ? t("chat.toChatMode") : t("chat.toVideoMode")
+                    }
                     side="top"
                     className="shrink-0"
                   >
                     <ComposerToggle
-                      size="sm"
+                      size="md"
                       icon="film"
                       label={t("chat.video")}
                       active={videoMode}
@@ -2609,7 +2361,7 @@ function ChatComposer({
                     className="shrink-0"
                   >
                     <ComposerToggle
-                      size="sm"
+                      size="md"
                       icon="speaker"
                       label={t("chat.voice")}
                       active={voiceMode}
@@ -2619,24 +2371,30 @@ function ChatComposer({
                 ) : null}
                 <div className="relative" ref={personaRef}>
                   <ComposerAction
-                    size="sm"
-                    className="max-w-[136px]"
+                    size="md"
+                    className="max-w-[144px]"
                     leading={
                       activePersona?.identity?.referenceImages?.[0] ? (
-                        <ImageSlot
+                        <LocalImage
                           path={activePersona.identity.referenceImages[0]}
+                          eager
                           className="h-3.5 w-3.5 shrink-0 rounded-full object-cover object-top"
+                          placeholderClassName="h-3.5 w-3.5 rounded-full"
                         />
                       ) : (
                         <Icon
-                          name={activePersona ? personaIcon(activePersona.icon) : "sparkles"}
+                          name={
+                            activePersona
+                              ? personaIcon(activePersona.icon)
+                              : "sparkles"
+                          }
                           size={14.5}
                           className="shrink-0"
                         />
                       )
                     }
                     label={
-                      <span className="block max-w-[84px] truncate">
+                      <span className="block max-w-[88px] truncate">
                         {activePersona ? activePersona.name : t("chat.persona")}
                       </span>
                     }
@@ -2687,13 +2445,17 @@ function ChatComposer({
                               <span
                                 className={cx(
                                   "flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[8px]",
-                                  selected ? "bg-surface text-accent" : "bg-well text-ink3",
+                                  selected
+                                    ? "bg-surface text-accent"
+                                    : "bg-well text-ink3",
                                 )}
                               >
                                 {item.identity?.referenceImages?.[0] ? (
-                                  <ImageSlot
+                                  <LocalImage
                                     path={item.identity.referenceImages[0]}
+                                    eager
                                     className="h-full w-full object-cover object-top"
+                                    placeholderClassName="h-full w-full"
                                   />
                                 ) : (
                                   <Icon name={personaIcon(item.icon)} size={13.5} />
@@ -2703,7 +2465,9 @@ function ChatComposer({
                                 <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
                                   <span className="truncate">{item.name}</span>
                                   {isDefault ? (
-                                    <Tag className="!text-[10px]">{t("chat.defaultTag")}</Tag>
+                                    <Tag className="!text-[10px]">
+                                      {t("chat.defaultTag")}
+                                    </Tag>
                                   ) : null}
                                   {item.thinkingMode === "off" ? (
                                     <Tag className="!text-[10px]">
@@ -2716,7 +2480,11 @@ function ChatComposer({
                                 </span>
                               </span>
                               {selected ? (
-                                <Icon name="check" size={13} className="shrink-0 text-accent" />
+                                <Icon
+                                  name="check"
+                                  size={13}
+                                  className="shrink-0 text-accent"
+                                />
                               ) : null}
                             </button>
                             <IconButton
@@ -2769,7 +2537,7 @@ function ChatComposer({
                   key={pickerEpoch}
                   value={permissionMode}
                   onChange={onPermissionModeChange}
-                  size="sm"
+                  size="md"
                   direction="up"
                   align="left"
                   title={t("chat.ompPermissionMode")}
@@ -2797,11 +2565,11 @@ function ChatComposer({
                 />
                 <div className="relative" ref={projectRef}>
                   <ComposerAction
-                    size="sm"
-                    className="max-w-[140px]"
+                    size="md"
+                    className="max-w-[144px]"
                     icon="folder"
                     label={
-                      <span className="block max-w-[86px] truncate">
+                      <span className="block max-w-[88px] truncate">
                         {workspaceName ?? t("chat.noProject")}
                       </span>
                     }
@@ -2848,96 +2616,19 @@ function ChatComposer({
         }
         right={
           <>
-            <div className="relative" ref={pickerRootRef}>
-              <div ref={triggerWrapRef} className="inline-flex" onKeyDown={handleTriggerKeyDown}>
-                <ModelTrigger
-                  name={model ? shortModel(model) : t("chat.pickModel")}
-                  badge={
-                    badgeModel
-                      ? (badgeModel.quantization ?? badgeModel.family ?? undefined)
-                      : undefined
-                  }
-                  status={switchingModel ? "loading" : "ready"}
-                  open={modelPickerOpen}
-                  onClick={() => onModelPickerOpenChange(!modelPickerOpen)}
-                  size="sm"
-                  maxWidth={170}
-                />
-              </div>
-              <Popover
-                open={modelPickerOpen}
-                direction="up"
-                className="absolute bottom-[calc(100%+10px)] right-0 z-50 w-[340px]"
-              >
-                <div
-                  role="dialog"
-                  aria-label={t("chat.modelThinkingDialog")}
-                  aria-modal="false"
-                  onKeyDown={handlePanelKeyDown}
-                  className="flex flex-col"
-                >
-                  <div className="px-1.5 pt-1.5">
-                    <SearchInput
-                      ref={searchRef}
-                      size="sm"
-                      value={query}
-                      onChange={setQuery}
-                      placeholder={t("models.searchLocalWeights")}
-                      aria-label={t("models.searchLocalWeights")}
-                      clearLabel={t("common.clearSearch")}
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                  </div>
-                  <SwitcherList
-                    label={t("chat.switchTo")}
-                    groups={switcherGroups}
-                    empty={
-                      <div className="flex flex-col items-center gap-1 px-4 py-8 text-center" role="status">
-                        <strong className="text-[12.5px] font-medium text-ink">
-                          {noModels
-                            ? t("models.pickerNoWeights")
-                            : t("models.pickerNoMatches")}
-                        </strong>
-                        <span className="text-[11.5px] leading-4 text-ink3">
-                          {noModels
-                            ? t("models.pickerNoWeightsHint")
-                            : t("models.pickerNoMatchesHint")}
-                        </span>
-                      </div>
-                    }
-                  />
-                  <div className="border-t border-line px-1 pb-1 pt-1">
-                    <MenuItem
-                      icon="sliders"
-                      label={t("chat.generationParams")}
-                      onClick={() => {
-                        closePicker(false);
-                        onOpenParams();
-                      }}
-                    />
-                    <MenuItem
-                      icon="models"
-                      label={t("models.configureProviders")}
-                      onClick={() => {
-                        closePicker(false);
-                        onGoProviders();
-                      }}
-                    />
-                  </div>
-                </div>
-              </Popover>
-            </div>
-            <ReasoningPicker
-              value={thinkingLevel}
-              onChange={handleThinkingLevel}
-              options={reasoningOptions}
-              direction="up"
-              align="right"
-              size="sm"
+            <ModelThinkingPicker
+              engines={engines}
+              engineId={engine?.id ?? null}
+              value={model}
+              onPick={onPickModel}
+              onGoProviders={onGoProviders}
+              onOpenParams={onOpenParams}
+              thinkingMode={thinkingMode}
+              reasoningEffort={reasoningEffort}
+              onThinkingChange={onThinkingChange}
             />
             <SendButton
-              size="sm"
+              size="md"
               state={sendState}
               label={t("chat.send")}
               stopLabel={omp ? t("chat.ompCancelTurn") : t("chat.stopGenerating")}
@@ -2946,16 +2637,13 @@ function ChatComposer({
                   ? omp
                     ? t("chat.ompCancelTurn")
                     : t("chat.stopGenerating")
-                  : undefined
+                  : t("chat.send")
               }
               onClick={() => {
                 if (streaming) onStop();
                 else onSend();
               }}
             />
-            <span className="sr-only" aria-live="polite" aria-atomic="true">
-              {announcement}
-            </span>
           </>
         }
       >
@@ -2974,10 +2662,10 @@ function ChatComposer({
                 ? t("chat.videoPlaceholder")
                 : voiceMode
                   ? t("chat.voicePlaceholder")
-                  : ""
+                  : t("chat.inputPlaceholder")
           }
           rows={1}
-          className="w-full resize-none bg-transparent text-[13.5px] leading-6 text-ink placeholder:text-ink3 focus:outline-none"
+          className="w-full resize-none bg-transparent text-[14.5px] leading-[1.62] text-ink caret-ink placeholder:text-ink3 focus:outline-none [&::-webkit-scrollbar]:hidden"
         />
       </Composer>
     </div>
@@ -3003,8 +2691,6 @@ function ParamsModal({
   const [draft, setDraft] = useState(settings);
   const wasOpenRef = useRef(false);
   useEffect(() => {
-    // Background refreshes (chat://done → +600ms) must not clobber edits made
-    // while the sheet is open: seed the draft on the closed → open transition.
     if (!open) {
       wasOpenRef.current = false;
       return;
@@ -3210,7 +2896,9 @@ function ParamsModal({
               <Segmented
                 size="sm"
                 value={draft.reasoningEffort}
-                onChange={(value) => setDraft({ ...draft, reasoningEffort: value })}
+                onChange={(value) =>
+                  setDraft({ ...draft, reasoningEffort: value })
+                }
                 options={[
                   { value: "low", label: t("app.thinkLow") },
                   { value: "medium", label: t("app.thinkMedium") },
@@ -3230,37 +2918,12 @@ function ParamsModal({
             rows={3}
             value={draft.systemPrompt}
             placeholder={t("chat.systemPromptPlaceholder")}
-            onChange={(event) => setDraft({ ...draft, systemPrompt: event.target.value })}
+            onChange={(event) =>
+              setDraft({ ...draft, systemPrompt: event.target.value })
+            }
           />
         </label>
       </div>
     </Modal>
   );
-}
-
-function toolDisplayName(name: string): string {
-  switch (name) {
-    case "persona.list":
-      return i18n.t("chat.toolPersonaList");
-    case "persona.create":
-      return i18n.t("chat.toolPersonaCreate");
-    case "persona.update":
-      return i18n.t("chat.toolPersonaUpdate");
-    case "persona.switch":
-      return i18n.t("chat.toolPersonaSwitch");
-    case "voice.list":
-      return i18n.t("chat.toolVoiceList");
-    case "voice.create":
-      return i18n.t("chat.toolVoiceCreate");
-    case "voice.update":
-      return i18n.t("chat.toolVoiceUpdate");
-    case "voice.switch":
-      return i18n.t("chat.toolVoiceSwitch");
-    case "voice.preview":
-      return i18n.t("chat.toolVoicePreview");
-    case "generate_speech":
-      return i18n.t("chat.toolSendSpeech");
-    default:
-      return name;
-  }
 }

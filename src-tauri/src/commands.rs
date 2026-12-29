@@ -840,6 +840,7 @@ pub async fn send_message(
     model: String,
     text: String,
     images: Option<Vec<String>>,
+    files: Option<Vec<crate::chat::UserAttachment>>,
     workspace_id: Option<String>,
     persona_id: Option<String>,
     voice_replies: Option<bool>,
@@ -851,6 +852,7 @@ pub async fn send_message(
         model,
         text,
         images,
+        files,
         workspace_id,
         Some(persona_id),
         voice_replies,
@@ -865,6 +867,7 @@ pub async fn send_chat_impl(
     model: String,
     text: String,
     images: Option<Vec<String>>,
+    files: Option<Vec<crate::chat::UserAttachment>>,
     workspace_id: Option<String>,
     persona_override: Option<Option<String>>,
     voice_replies: Option<bool>,
@@ -889,7 +892,9 @@ pub async fn send_chat_impl(
             }
         }
     }
-    if text.trim().is_empty() && images.as_ref().map(|rows| rows.is_empty()).unwrap_or(true) {
+    let images = images.unwrap_or_default();
+    let files = files.unwrap_or_default();
+    if text.trim().is_empty() && images.is_empty() && files.is_empty() {
         return Err("消息是空的".into());
     }
     let mut thread = state.chat.ensure_thread(workspace_id);
@@ -931,7 +936,7 @@ pub async fn send_chat_impl(
         .clone()
         .filter(|id| state.personas.get(id).is_some())
         .or_else(|| crate::personas::default_persona(&state).map(|persona| persona.id));
-    let user = ChatMessage::user(text, Some(model.clone()), images.unwrap_or_default());
+    let user = ChatMessage::user(text, Some(model.clone()), images, files);
     let title_user = user.content.clone();
     let title_has_images = !user.user_image_paths.is_empty();
     let mut assistant = ChatMessage::assistant(model.clone());
@@ -1217,6 +1222,7 @@ pub async fn generate_video(
         prompt.clone(),
         Some(model.clone()),
         images.unwrap_or_default(),
+        Vec::new(),
     );
     let mut assistant = ChatMessage::assistant(model.clone());
     assistant.streaming = true;
@@ -1374,10 +1380,12 @@ pub async fn acp_send(
     workspace_id: Option<String>,
     text: String,
     images: Option<Vec<String>>,
+    files: Option<Vec<crate::chat::UserAttachment>>,
 ) -> Result<SendReceipt, String> {
     let state = state.inner().clone();
     let images = images.unwrap_or_default();
-    if text.trim().is_empty() && images.is_empty() {
+    let files = files.unwrap_or_default();
+    if text.trim().is_empty() && images.is_empty() && files.is_empty() {
         return Err("消息是空的".into());
     }
     // 附件按魔数在受理边界校验：不支持的格式在这里报错、前端弹 toast，
@@ -1394,9 +1402,13 @@ pub async fn acp_send(
     }
     let thread = state.chat.ensure_thread(workspace_id.clone());
     state.chat.set_agent(&thread.id, "omp");
-    // 纯图片回合没有正文可摘要：用附件计数兜底标题，侧栏不至于显示「…」。
+    // 纯附件回合没有正文可摘要：用附件计数兜底标题，侧栏不至于显示「…」。
     let title_source = if text.trim().is_empty() {
-        format!("图片附件 ×{}", images.len())
+        if !images.is_empty() {
+            format!("图片附件 ×{}", images.len())
+        } else {
+            format!("文件附件 ×{}", files.len())
+        }
     } else {
         text.clone()
     };
@@ -1421,6 +1433,7 @@ pub async fn acp_send(
         title: if title.is_empty() { None } else { Some(title) },
         text,
         images,
+        files,
         cwd,
         home: state.paths.home.clone(),
     };
@@ -1567,11 +1580,149 @@ pub async fn pick_images() -> Vec<String> {
         .collect()
 }
 
+/// 对话框附件选择器返回条目：path + 分类 + 原始文件名。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentPick {
+    pub path: String,
+    pub kind: crate::attachments::AttachmentKind,
+    pub name: String,
+}
+
+#[tauri::command]
+pub async fn pick_attachments() -> Vec<AttachmentPick> {
+    let mut allowed: Vec<&str> = Vec::new();
+    allowed.extend_from_slice(crate::attachments::IMAGE_EXTS);
+    allowed.extend_from_slice(crate::attachments::FILE_EXTS);
+    allowed.extend_from_slice(crate::attachments::CODE_EXTS);
+    let Some(files) = rfd::AsyncFileDialog::new()
+        .set_title("添加附件")
+        .add_filter("图片、文本与代码", &allowed)
+        .pick_files()
+        .await
+    else {
+        return Vec::new();
+    };
+    files
+        .into_iter()
+        .filter_map(|file| {
+            let path = file.path();
+            let kind = crate::attachments::kind(path)?;
+            let name = path
+                .file_name()
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Some(AttachmentPick {
+                path: path.display().to_string(),
+                kind,
+                name,
+            })
+        })
+        .collect()
+}
+
+/// 拖入的文本/代码附件：webview 拿不到路径，截断后的正文写进支持目录，
+/// 后续读取与选择器附件走同一条路径。
+#[tauri::command]
+pub fn save_pasted_text(state: Shared<'_>, text: String, ext: String) -> Result<String, String> {
+    let path = write_pasted_text(&state.paths.pasted_files_dir(), &text, &ext)?;
+    Ok(path.display().to_string())
+}
+
+fn write_pasted_text(
+    directory: &std::path::Path,
+    text: &str,
+    ext: &str,
+) -> Result<std::path::PathBuf, String> {
+    if text.is_empty() {
+        return Err("粘贴的文件是空的".into());
+    }
+    let limit = crate::attachments::MAX_TEXT_BYTES as usize;
+    let slice = if text.len() > limit {
+        let mut end = limit;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        &text[..end]
+    } else {
+        text
+    };
+    let clean_ext: String = ext
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .take(10)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let suffix = if clean_ext.is_empty() {
+        "txt"
+    } else {
+        clean_ext.as_str()
+    };
+    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let path = directory.join(format!(
+        "paste-{}.{}",
+        uuid::Uuid::new_v4().simple(),
+        suffix
+    ));
+    std::fs::write(&path, slice).map_err(|error| error.to_string())?;
+    Ok(path)
+}
+
+/// 右键菜单「另存为…」：WebKit 自带的图片菜单在 Tauri webview 里点击无应答，
+/// 对话框与落盘走原生命令。用户取消时返回 None。
+#[tauri::command]
+pub async fn save_image_as(path: String) -> Result<Option<String>, String> {
+    let source = std::path::PathBuf::from(&path);
+    if !source.exists() {
+        return Err("路径不存在".into());
+    }
+    let file_name = source
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "image.png".into());
+    let Some(save) = rfd::AsyncFileDialog::new()
+        .set_title("保存图片")
+        .set_file_name(file_name)
+        .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"])
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    // 保存面板选回原附件路径并确认替换时，fs::copy 对同一文件会先截断目标再拷贝，
+    // 原图会变成 0 字节。同文件视为「已存到该路径」，直接返回不拷贝。
+    if same_file(source.canonicalize(), save.path().canonicalize()) {
+        return Ok(Some(save.path().display().to_string()));
+    }
+    tokio::fs::copy(&source, save.path())
+        .await
+        .map_err(|error| format!("保存图片失败：{error}"))?;
+    Ok(Some(save.path().display().to_string()))
+}
+
+/// 纯判断：源与目标都能解析到现存路径且相等 ⇒ 同一文件。任一侧解析失败
+/// （目标还是不存在的新文件）按不同处理，走拷贝流程。
+fn same_file(
+    source: std::io::Result<std::path::PathBuf>,
+    target: std::io::Result<std::path::PathBuf>,
+) -> bool {
+    match (source, target) {
+        (Ok(source), Ok(target)) => source == target,
+        _ => false,
+    }
+}
+
 /// 支持目录之外的附件没有 asset 协议权限，只能回落到 data URL。
 /// 读文件 + base64 必须离开主线程：同步命令会卡住页面切换和输入。
+/// 增加 24 MB 上限保护，防止误读超大外部文件耗尽内存。
 #[tauri::command]
 pub async fn image_data_url(path: String) -> Result<String, String> {
+    const MAX_IMAGE_BYTES: u64 = 24 * 1024 * 1024;
     tauri::async_runtime::spawn_blocking(move || {
+        let meta = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+        if meta.len() > MAX_IMAGE_BYTES {
+            return Err("图片超过 24 MB 上限".into());
+        }
         let data = std::fs::read(&path).map_err(|error| error.to_string())?;
         let mime = match path
             .rsplit('.')
@@ -2580,5 +2731,45 @@ mod tests {
             &outside.canonicalize().unwrap()
         ));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_pasted_text_truncates_on_utf8_boundary_and_cleans_ext() {
+        let dir = temp_dir();
+        let long = "汉".repeat(crate::attachments::MAX_TEXT_BYTES as usize / 3 + 10);
+        let path = write_pasted_text(&dir, &long, "RS/../!").unwrap();
+        assert!(path.starts_with(&dir));
+        assert_eq!(path.extension().and_then(|v| v.to_str()), Some("rs"));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains('\u{FFFD}'));
+        assert_eq!(saved.len(), crate::attachments::MAX_TEXT_BYTES as usize - 2);
+        assert!(saved.chars().all(|ch| ch == '汉'));
+        let fallback = write_pasted_text(&dir, "ok", "!!!").unwrap();
+        assert_eq!(fallback.extension().and_then(|v| v.to_str()), Some("txt"));
+        assert!(write_pasted_text(&dir, "", "txt").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_file_handles_identical_non_canonical_new_and_missing_paths() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        let other = dir.join("b.png");
+        std::fs::write(&file, b"png").unwrap();
+        std::fs::write(&other, b"png").unwrap();
+        let non_canonical = dir.join(".").join("a.png");
+        assert!(same_file(file.canonicalize(), file.canonicalize()));
+        assert!(same_file(file.canonicalize(), non_canonical.canonicalize()));
+        assert!(!same_file(file.canonicalize(), other.canonicalize()));
+        assert!(!same_file(
+            file.canonicalize(),
+            dir.join("new.png").canonicalize()
+        ));
+        assert!(!same_file(
+            dir.join("missing.png").canonicalize(),
+            dir.join("missing.png").canonicalize()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

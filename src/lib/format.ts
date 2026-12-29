@@ -271,62 +271,11 @@ export function stateLabel(state: string): string {
   }
 }
 
-/// Hide text-protocol tool calls (and result references leaked from the model's
-/// pretraining data) while a round is still streaming, and in messages
-/// persisted before the parser learned a dialect. The backend strips them from
-/// new messages after the round, but until then (or for old history) the raw
-/// `<tool_call>…</tool_call>` would otherwise sit in the transcript.
-export function maskToolMarkup(text: string): string {
-  let out = text;
-  // Complete Hermes/Qwen blocks.
-  out = out.replace(/<tool_call>[\s\S]*?<\/tool_call>/g, "");
-  // An unfinished block: the closing tag has not arrived yet.
-  const open = out.lastIndexOf("<tool_call>");
-  if (open >= 0 && out.indexOf("</tool_call>", open) < 0) {
-    out = out.slice(0, open);
-  }
-  // Qwen4's result side. A response echoed into the answer (or faked by the
-  // model) is wire format, never prose.
-  out = out.replace(/<tool_response>[\s\S]*?<\/tool_response>/g, "");
-  const response = out.indexOf("<tool_response>");
-  if (response >= 0) out = out.slice(0, response);
-  // Qwen4 sometimes appends a result reference from its pretraining data:
-  // `[utools:tools_result_<hex>]`. It is not a call this app can make.
-  out = out.replace(/\[utools:tools_result_[0-9a-f]+\]/gi, "");
-  // The unfinished tail of that reference while it is still streaming, or
-  // when the reply was cut off before the closing `]`.
-  out = out.replace(/\[utools:tools_result_[0-9a-f]*$/i, "");
-  // Complete ```tool fences, then an unfinished one.
-  out = out.replace(/```tool(?:_call)?[^\n]*\n[\s\S]*?```/g, "");
-  const fence = out.lastIndexOf("```tool");
-  if (fence >= 0 && out.indexOf("```", fence + 3) < 0) {
-    out = out.slice(0, fence);
-  }
-  // Mistral / Llama / Inkling markers are trailing wire formats.
-  for (const marker of ["[TOOL_CALLS]", "<|python_tag|>", "<|message_model|>"]) {
-    const at = out.indexOf(marker);
-    if (at >= 0) out = out.slice(0, at);
-  }
-  // A marker split across two deltas: drop the unfinished tail until the next
-  // token completes it. Only a tail of 4+ marker chars is wire format; shorter
-  // tails ("<t", "<|", "``", "```") are ordinary prose or a closed Markdown
-  // span/fence and must survive on both streaming and persisted text.
-  for (const marker of TOOL_MARKERS) {
-    for (let length = Math.min(marker.length - 1, out.length); length >= 4; length -= 1) {
-      if (out.endsWith(marker.slice(0, length))) {
-        return out.slice(0, out.length - length);
-      }
-    }
-  }
-  return out;
-}
-
-const TOOL_MARKERS = [
-  "<tool_call>",
-  "<tool_response>",
-  "```tool",
-  "[TOOL_CALLS]",
-  "<|python_tag|>",
-  "<|message_model|>",
-  "[utools:tools_result_",
-];
+export {
+  MAX_ATTACHMENT_TEXT_BYTES,
+  attachmentExt,
+  attachmentKindOf,
+  hasToolMarkupHint,
+  maskToolMarkup,
+  type FormatAttachmentKind,
+} from "./formatPure";

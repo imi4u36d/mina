@@ -134,6 +134,12 @@ impl Paths {
         self.support.join("pasted-images")
     }
 
+    /// 拖放进来的文本/代码附件落盘处：webview 拿不到拖放文件路径，
+    /// 截断后的正文写进支持目录，发送时与其他附件走同一条读取路径。
+    pub fn pasted_files_dir(&self) -> PathBuf {
+        self.support.join("pasted-files")
+    }
+
     /// 拖放进来的非图片文件落盘处：DOM File 没有路径，字节回传后只能复制进
     /// 支持目录再引用，原文件移动或删除不影响已写入的引用。
     pub fn dropped_files_dir(&self) -> PathBuf {
@@ -152,6 +158,7 @@ impl Paths {
             &self.models_root(),
             &self.shared_models_dir(),
             &self.pasted_images_dir(),
+            &self.pasted_files_dir(),
             &self.dropped_files_dir(),
             &self.identity_images_dir(),
         ] {

@@ -163,7 +163,6 @@ export default {
   // about
   aboutName: "米娜",
   aboutTagline: "连接云端或本机 mimi 模型提供商的对话 Agent",
-  aboutDesktopRebuild: "纯 Agent",
   supportDir: "支持目录",
   copySupportDir: "复制支持目录",
   revealInFinder: "在 Finder 中显示",
@@ -171,8 +170,6 @@ export default {
   revealLogDir: "显示日志目录",
   runtime: "运行环境",
   cpuCores: "{{count}} 核",
-  techStack: "技术栈",
-  rebuildBranch: "重构分支",
   // reset modal
   resetTitle: "恢复默认设置",
   cancel: "取消",

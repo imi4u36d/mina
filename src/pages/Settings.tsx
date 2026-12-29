@@ -22,7 +22,6 @@ import {
   Segmented,
   Select,
   SettingsGroup,
-  Skeleton,
   SidebarNav,
   Slider,
   Spinner,
@@ -34,6 +33,7 @@ import {
 } from "midou-ui";
 
 import appIcon from "../assets/app-icon.png";
+import { LocalImage } from "../components/LocalImage";
 import {
   PersonaEditorModal,
   resolvePersonaIcon,
@@ -48,7 +48,6 @@ import {
   DEFAULT_VOICE_ID,
   resolvePersonaId,
 } from "../lib/defaults";
-import { useLocalImage } from "../lib/image";
 import type {
   OmpOutput,
   OmpStatus,
@@ -91,31 +90,6 @@ const speechGroups = [
   { id: "male", label: "settings.voiceGroupMale" },
   { id: "other", label: "settings.voiceGroupOther" },
 ] as const;
-
-/// 身份头像：useLocalImage 状态机 → <img> / Skeleton / 错误占位。
-/// 独立组件是因为 hook 不能放进条件分支或 .map。
-function PersonaAvatar({ path }: { path: string }) {
-  const image = useLocalImage(path);
-  if (image.failed) {
-    return (
-      <span className="flex h-full w-full items-center justify-center text-ink3">
-        <Icon name="image" size={15} />
-      </span>
-    );
-  }
-  if (image.pending || !image.src) {
-    return <Skeleton variant="rect" width="100%" height="100%" />;
-  }
-  return (
-    <img
-      src={image.src}
-      onError={image.handleImageError}
-      alt=""
-      draggable={false}
-      className="h-full w-full object-cover object-top"
-    />
-  );
-}
 
 export function SettingsPage() {
   const { t } = useTranslation();
@@ -274,12 +248,8 @@ export function SettingsPage() {
   };
 
   const save = async (patch: Partial<Settings>, label = t("settings.saved")) => {
-    try {
-      await updateSettings(patch);
-      toast("success", label);
-    } catch (error) {
-      toast("error", errorMessage(error));
-    }
+    const ok = await updateSettings(patch);
+    if (ok) toast("success", label);
   };
 
   /// The icon has to change before the setting records it: if the native call
@@ -296,8 +266,10 @@ export function SettingsPage() {
   const toggleLaunch = async (enabled: boolean) => {
     try {
       await api.setLaunchAtLogin(enabled);
-      await updateSettings({ launchAtLogin: enabled });
-      toast("success", enabled ? t("settings.launchAdded") : t("settings.launchRemoved"));
+      const ok = await updateSettings({ launchAtLogin: enabled });
+      if (ok) {
+        toast("success", enabled ? t("settings.launchAdded") : t("settings.launchRemoved"));
+      }
     } catch (error) {
       toast("error", errorMessage(error));
     }
@@ -393,7 +365,7 @@ export function SettingsPage() {
   ];
 
   return (
-    <div className={cx(embedded ? "h-full min-h-0" : "h-full overflow-y-auto")}>
+    <div className={cx(embedded ? "h-full min-h-0" : "h-full overflow-y-auto overflow-x-hidden")}>
       <div
         className={cx(
           "mx-auto flex w-full items-start",
@@ -433,6 +405,7 @@ export function SettingsPage() {
                 >
                   <Select
                     value={draft.appearance}
+                    hideMenuScrollbar
                     onChange={(value) => {
                       setDraft({ ...draft, appearance: value });
                       void save({ appearance: value }, t("settings.appearanceSwitched"));
@@ -1055,6 +1028,7 @@ export function SettingsPage() {
                 >
                   <Select
                     value={effectiveDefaultPersonaId}
+                    hideMenuScrollbar
                     onChange={(value) =>
                       void save(
                         { defaultPersonaId: value },
@@ -1095,7 +1069,12 @@ export function SettingsPage() {
                         <div className="flex min-w-0 items-start gap-2.5">
                           {avatarPath ? (
                             <div className="mt-0.5 h-8 w-8 shrink-0 overflow-hidden rounded-[9px] border border-line bg-well">
-                              <PersonaAvatar path={avatarPath} />
+                              <LocalImage
+                                path={avatarPath}
+                                eager
+                                className="h-full w-full object-cover object-top"
+                                placeholderClassName="h-full w-full"
+                              />
                             </div>
                           ) : (
                             <span
@@ -1385,9 +1364,6 @@ export function SettingsPage() {
                       {t("settings.aboutTagline")}
                     </div>
                   </div>
-                  <Pill tone="accent" className="ml-auto">
-                    {t("settings.aboutDesktopRebuild")}
-                  </Pill>
                 </div>
               </Card>
               <SettingsGroup>
@@ -1427,12 +1403,6 @@ export function SettingsPage() {
                   <span className="font-mono text-[11px] text-ink3">
                     {t("settings.cpuCores", { count: hardware.cpuCores })}
                   </span>
-                </Row>
-                <Row
-                  title={t("settings.techStack")}
-                  detail="Tauri 2 · Rust · React · Tailwind CSS · Vite"
-                >
-                  <Pill tone="neutral">{t("settings.rebuildBranch")}</Pill>
                 </Row>
               </SettingsGroup>
             </div>

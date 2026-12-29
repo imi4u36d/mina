@@ -43,3 +43,7 @@ rfd = "0.15"
 # 由命令直接读系统剪贴板里的位图再落盘。
 arboard = "3"
 png = "0.18"
+
+# 解锁 macOS WKWebView 120Hz ProMotion 渲染帧率。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"

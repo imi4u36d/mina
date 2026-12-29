@@ -169,6 +169,7 @@ const SHOTS = [
       );
       if (!fired) throw new Error("fire acp://permission 失败");
       await page.getByText("omp 请求权限").waitFor({ timeout: 3000 });
+      await page.waitForTimeout(450);
     },
   },
   { name: "chat-dark", page: "chat", theme: "dark" },
