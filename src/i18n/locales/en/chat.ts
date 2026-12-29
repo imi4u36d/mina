@@ -143,7 +143,7 @@ export default {
   thinkingMode: "Thinking mode",
   thinkingModeOff: "Off",
   thinkingModeOn: "On",
-  editPersona: "Edit identity",
+  switchPersonaAction: "Switch identity",
   temperature: "Temperature",
   presencePenalty: "Presence penalty",
   repetitionPenalty: "Repetition penalty",
