@@ -472,7 +472,6 @@ export type PermissionTone =
 export interface PermissionOption<T extends string> {
   value: T;
   label: ReactNode;
-  description?: ReactNode;
   icon?: IconName;
   tone?: PermissionTone;
   badge?: ReactNode;
@@ -785,11 +784,6 @@ export function PermissionPicker<T extends string>({
                       </span>
                     ) : null}
                   </span>
-                  {opt.description ? (
-                    <span className="mt-0.5 block text-[11px] leading-[1.45] text-ink3">
-                      {opt.description}
-                    </span>
-                  ) : null}
                 </span>
                 {active ? (
                   <Icon

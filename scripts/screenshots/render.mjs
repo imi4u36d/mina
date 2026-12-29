@@ -210,6 +210,37 @@ const SHOTS = [
           throw new Error(`权限模式缺少 ${label}：${JSON.stringify(labels)}`);
         }
       }
+      // 触发器是开关：先收回弹层，再逐个切换模式。
+      const trigger = page.getByRole("button", { name: "权限模式" });
+      await trigger.click();
+      await page.waitForTimeout(300);
+      // 切换权限模式后触发器图标必须随之变化（盾牌→闪烁→警告），并出现
+      // 对应提示；切回「请求批准」后图标恢复初始状态。
+      const iconSig = async () =>
+        (await trigger.locator("svg").first().innerHTML()).replace(/\s+/g, "");
+      const initial = await iconSig();
+      let previous = initial;
+      for (const [label, toastText] of [
+        ["自主审批", "已开启自主审批"],
+        ["完全访问", "已开启完全访问"],
+        ["请求批准", null],
+      ]) {
+        await trigger.click();
+        await page.waitForTimeout(400);
+        await page.getByRole("option", { name: label }).click();
+        await page.waitForTimeout(500);
+        const current = await iconSig();
+        if (current === previous) {
+          throw new Error(`切换到「${label}」后触发器图标未变化`);
+        }
+        if (toastText && (await page.getByText(toastText).count()) === 0) {
+          throw new Error(`切换到「${label}」后未出现提示`);
+        }
+        previous = current;
+      }
+      if (previous !== initial) {
+        throw new Error("切回「请求批准」后触发器图标未恢复初始状态");
+      }
     },
   },
   { name: "chat-dark", page: "chat", theme: "dark" },

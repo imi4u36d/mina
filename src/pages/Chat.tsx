@@ -2628,14 +2628,12 @@ function ChatComposer({
                       icon: "sparkles",
                       tone: "info",
                       label: t("chat.ompPermissionAuto"),
-                      description: t("chat.ompPermissionAutoHint"),
                     },
                     {
                       value: "full",
                       icon: "warning",
                       tone: "warn",
                       label: t("chat.ompPermissionFull"),
-                      description: t("chat.ompPermissionFullHint"),
                     },
                   ]}
                 />

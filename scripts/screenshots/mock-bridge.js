@@ -78,6 +78,15 @@
       assistant: null,
     }),
     set_chat_agent: () => JSON.parse(JSON.stringify(snapshot.chat)),
+    // 权限模式切换与真实后端同语义：就地更新线程 permissionMode 并返回深克隆，
+    // 避免未登记命令返回 null 把前端 chat 状态打空。
+    set_chat_permission_mode: (args) => {
+      const thread = (snapshot.chat.threads ?? []).find(
+        (item) => item.id === args.threadId,
+      );
+      if (thread) thread.permissionMode = args.mode;
+      return JSON.parse(JSON.stringify(snapshot.chat));
+    },
     move_chat: () => JSON.parse(JSON.stringify(snapshot.chat)),
     acp_cancel: () => null,
     acp_stop: () => null,
