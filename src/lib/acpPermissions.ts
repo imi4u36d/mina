@@ -62,3 +62,25 @@ export function pickAutoAllowOption(
   const once = allow.find((option) => option.kind === "allow_once");
   return (once ?? allow[0])?.optionId ?? null;
 }
+
+/// 队列内某个线程的第一条待应答请求：弹窗路由只认它，不认全局队头——
+/// 别的线程占着队头时不阻塞本线程弹窗。
+export function firstPermissionForThread(
+  queue: readonly AcpPermissionRequest[],
+  threadId: string | null | undefined,
+): AcpPermissionRequest | undefined {
+  if (!threadId) return undefined;
+  return queue.find((item) => item.threadId === threadId);
+}
+
+/// 按线程聚合待应答请求数：侧边栏会话点、筛选胶囊与收起态锚点共用。
+/// 队列里没有的线程不出现在结果中。
+export function countPermissionsByThread(
+  queue: readonly AcpPermissionRequest[],
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const item of queue) {
+    counts[item.threadId] = (counts[item.threadId] ?? 0) + 1;
+  }
+  return counts;
+}

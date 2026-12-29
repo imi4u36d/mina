@@ -26,10 +26,14 @@ import {
   ChatSessionGroup,
   ChatSessionItem,
   ChatSidebar as LocalChatSidebar,
+  ChatSidebarFloatingTrigger,
   ChatSidebarLayout,
   getHighestSessionStatus,
+  type ChatSidebarFilter,
+  type ChatSidebarStatusSummary,
 } from "./ChatSidebarParts";
 import i18n from "../i18n";
+import { countPermissionsByThread } from "../lib/acpPermissions";
 import { api, errorMessage } from "../lib/api";
 import { relativeTime } from "../lib/format";
 import type { ChatThread, Workspace } from "../lib/types";
@@ -101,6 +105,7 @@ export function ChatSidebar({
   const page = useApp((state) => state.page);
   const settings = useApp((state) => state.snapshot?.settings);
   const updateSettings = useApp((state) => state.updateSettings);
+  const acpPermissions = useApp((state) => state.acpPermissions);
 
   // 宽度：拖拽期间用本地值跟手，落盘做去抖并在卸载时冲刷。
   const storedWidth = useMemo(() => {
@@ -193,17 +198,60 @@ export function ChatSidebar({
   );
   const activeThreadId = chat?.activeThreadId ?? null;
 
+  // needsApproval 信号源：会话行点、筛选胶囊、收起态悬浮锚点共用。计数口径
+  // 是全局队列（含被当前 agent 模式隐藏的会话），点只画在可见会话上。
+  const pendingCounts = useMemo(
+    () => countPermissionsByThread(acpPermissions),
+    [acpPermissions],
+  );
+  // 胶囊与悬浮锚点按可见线程（当前 agent 模式过滤后的 threads）计数：全局
+  // 口径会在另一模式下点亮筛成空列表的「待确认 N」胶囊。顶栏徽章保持全局
+  // 口径（Chrome.tsx），提示当前模式列表之外的等待。
+  const pendingVisibleCount = useMemo(
+    () =>
+      threads.reduce(
+        (sum, thread) => sum + (pendingCounts[thread.id] ?? 0),
+        0,
+      ),
+    [threads, pendingCounts],
+  );
+  const streamingVisibleCount = useMemo(
+    () =>
+      threads.reduce(
+        (sum, thread) => sum + (streamingThreadIds.has(thread.id) ? 1 : 0),
+        0,
+      ),
+    [threads, streamingThreadIds],
+  );
+  const statusOf = (thread: ChatThread) =>
+    (pendingCounts[thread.id] ?? 0) > 0
+      ? ("needsApproval" as const)
+      : streamingThreadIds.has(thread.id)
+        ? ("running" as const)
+        : ("idle" as const);
+
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<ChatSidebarFilter>("all");
   const [deleteTarget, setDeleteTarget] = useState<ChatThread | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Workspace | null>(null);
 
+  const statusFiltered = useMemo(() => {
+    if (filter === "all") return threads;
+    return threads.filter((thread) => {
+      if (filter === "needsApproval") {
+        return (pendingCounts[thread.id] ?? 0) > 0;
+      }
+      if (filter === "running") return streamingThreadIds.has(thread.id);
+      return Boolean(thread.pinnedAt);
+    });
+  }, [threads, filter, pendingCounts, streamingThreadIds]);
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return threads;
-    return threads.filter((thread) =>
+    if (!needle) return statusFiltered;
+    return statusFiltered.filter((thread) =>
       thread.title.toLowerCase().includes(needle),
     );
-  }, [threads, query]);
+  }, [statusFiltered, query]);
   const groups = useMemo(() => groupThreads(filtered), [filtered, t]);
 
   const projectGroups = useMemo(() => {
@@ -266,6 +314,7 @@ export function ChatSidebar({
     setDeleteTarget(null);
     setRemoveTarget(null);
     setQuery("");
+    setFilter("all");
   }, [open, page]);
 
   // --- 项目 ---
@@ -370,6 +419,32 @@ export function ChatSidebar({
     </>
   );
 
+  const filterCounts = useMemo(
+    () => ({
+      needsApproval: pendingVisibleCount,
+      running: streamingVisibleCount,
+      pinned: threads.filter((thread) => thread.pinnedAt).length,
+    }),
+    [pendingVisibleCount, streamingVisibleCount, threads],
+  );
+  const formatStatusSummary = useCallback(
+    (summary: ChatSidebarStatusSummary) => {
+      const parts: string[] = [];
+      if ((summary.needsApproval ?? 0) > 0) {
+        parts.push(
+          t("chat.statusSummaryPending", { count: summary.needsApproval }),
+        );
+      }
+      if ((summary.running ?? 0) > 0) {
+        parts.push(
+          t("chat.statusSummaryRunning", { count: summary.running }),
+        );
+      }
+      return parts.length > 0 ? parts.join(" · ") : undefined;
+    },
+    [t],
+  );
+
   const sidebarLabels = {
     moreActions: t("chat.threadActions"),
     pin: t("chat.pin"),
@@ -377,17 +452,26 @@ export function ChatSidebar({
     rename: t("chat.rename"),
     delete: t("chat.delete"),
     newInGroup: t("chat.newChatAction"),
+    filterToggle: t("chat.filterToggle"),
+    filterAll: t("chat.filterAll"),
+    filterNeedsApproval: t("chat.filterNeedsApproval"),
+    filterRunning: t("chat.filterRunning"),
+    filterPinned: t("chat.filterPinned"),
+    defaultStatusApproval: t("chat.needsApproval"),
   };
 
-  const emptyState = query ? (
+  const emptyState = query || filter !== "all" ? (
     <div className="px-2 py-8 text-center">
       <div className="text-[11.5px] text-ink3">{t("chat.noMatchingChats")}</div>
       <button
         type="button"
-        onClick={() => setQuery("")}
+        onClick={() => {
+          setQuery("");
+          setFilter("all");
+        }}
         className="mt-1.5 cursor-pointer text-[11.5px] font-medium text-accent hover:underline"
       >
-        {t("chat.clearSearch")}
+        {query ? t("chat.clearSearch") : t("chat.clearFilter")}
       </button>
     </div>
   ) : (
@@ -414,6 +498,9 @@ export function ChatSidebar({
         onSearchChange={setQuery}
         searchPlaceholder={t("chat.searchTitles")}
         searchClearLabel={t("common.clearSearch")}
+        filter={filter}
+        onFilterChange={setFilter}
+        filterCounts={filterCounts}
         headerActions={
           <Tooltip content={t("chat.addProject")} side="left">
             <button
@@ -435,11 +522,9 @@ export function ChatSidebar({
               ? null
               : projects.find((row) => row.path === group.path) ?? null;
           const collapsed = collapsedGroups.has(group.key);
-          const groupStatus = getHighestSessionStatus(
-            group.threads.map((thread) =>
-              streamingThreadIds.has(thread.id) ? "running" : "idle",
-            ),
-          );
+            const groupStatus = getHighestSessionStatus(
+              group.threads.map((thread) => statusOf(thread)),
+            );
           return (
             <ChatSessionGroup
               key={group.key}
@@ -481,7 +566,7 @@ export function ChatSidebar({
                     title={thread.title || "…"}
                     active={activeThreadId === thread.id}
                     pinned={Boolean(thread.pinnedAt)}
-                    status={streamingThreadIds.has(thread.id) ? "running" : "idle"}
+                    status={statusOf(thread)}
                     meta={relativeTime(thread.updatedAt)}
                     onSelect={() => void openThread(thread)}
                     onRename={(nextTitle) => void renameThread(thread, nextTitle)}
@@ -510,6 +595,9 @@ export function ChatSidebar({
         onSearchChange={setQuery}
         searchPlaceholder={t("chat.searchTitles")}
         searchClearLabel={t("common.clearSearch")}
+        filter={filter}
+        onFilterChange={setFilter}
+        filterCounts={filterCounts}
         labels={sidebarLabels}
         empty={groups.length === 0 ? emptyState : undefined}
       >
@@ -528,7 +616,7 @@ export function ChatSidebar({
                 title={thread.title || "…"}
                 active={activeThreadId === thread.id}
                 pinned={Boolean(thread.pinnedAt)}
-                status={streamingThreadIds.has(thread.id) ? "running" : "idle"}
+                status={statusOf(thread)}
                 meta={relativeTime(thread.updatedAt)}
                 onSelect={() => void openThread(thread)}
                 onRename={(nextTitle) => void renameThread(thread, nextTitle)}
@@ -555,6 +643,23 @@ export function ChatSidebar({
         overlayBreakpoint={SIDEBAR_OVERLAY_BREAKPOINT}
         resizeLabel={t("chat.resizeSidebar")}
         sidebarAriaLabel={t("chat.sidebar")}
+        floatingTrigger={
+          <ChatSidebarFloatingTrigger
+            onOpen={() => onOpenChange(true)}
+            onNewChat={() =>
+              void useApp.getState().startNewChat(undefined, agent)
+            }
+            statusSummary={{
+              needsApproval: pendingVisibleCount,
+              running: streamingVisibleCount,
+            }}
+            statusTextFormatter={formatStatusSummary}
+            openLabel={t("chat.expandSidebar")}
+            openShortcut="⌘B"
+            newChatLabel={t("chat.newChatAction")}
+            newChatShortcut="⌘N"
+          />
+        }
         sidebar={sidebarContent}
       >
         {children}

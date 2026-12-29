@@ -77,6 +77,20 @@
       user: null,
       assistant: null,
     }),
+    // 打开会话：切活跃线程并带出它的消息；截图场景靠它验证「点侧边栏会话
+    // → 弹窗在该会话内弹出」的闭环。
+    open_chat: (args) => {
+      const thread =
+        snapshot.chat.threads.find((row) => row.id === args.threadId) ??
+        snapshot.chat.threads[0];
+      return JSON.parse(
+        JSON.stringify({
+          ...snapshot.chat,
+          activeThreadId: thread.id,
+          conversation: thread.messages,
+        }),
+      );
+    },
     set_chat_agent: () => JSON.parse(JSON.stringify(snapshot.chat)),
     move_chat: () => JSON.parse(JSON.stringify(snapshot.chat)),
     acp_cancel: () => null,

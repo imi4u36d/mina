@@ -2232,8 +2232,13 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   applyChat: (chat) => {
-    const { snapshot, activeWorkspaceId, queuedMessages, immediateQueueTarget } =
-      get();
+    const {
+      snapshot,
+      activeWorkspaceId,
+      acpPermissions,
+      queuedMessages,
+      immediateQueueTarget,
+    } = get();
     if (!snapshot) return;
     const validIds = new Set(chat.threads.map((thread) => thread.id));
     const pruned = pruneQueuesForThreads(
@@ -2241,10 +2246,14 @@ export const useApp = create<AppStore>((set, get) => ({
       immediateQueueTarget,
       validIds,
     );
+    // 会话被删除或移出列表时清掉它的待应答权限请求，侧边栏与顶栏徽章
+    // 不再数幽灵信号；请求仍在队列里的线程原引用保留。
+    const kept = acpPermissions.filter((item) => validIds.has(item.threadId));
     // 项目选择 = 活跃 omp 会话的项目：composer 选择器显示的就是它，新建会话
     // 也用它。打开/新建/移动会话后同步，界面不再出现「显示 A、发往 B」。
     set({
       snapshot: { ...snapshot, chat },
+      acpPermissions: kept.length === acpPermissions.length ? acpPermissions : kept,
       activeWorkspaceId: selectedWorkspaceForChat(
         chat,
         snapshot.workspaces,
