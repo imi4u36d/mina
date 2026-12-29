@@ -153,9 +153,10 @@ function hasDroppablePayload(dataTransfer: DataTransfer | null): boolean {
 export function ChatPage() {
   const { t } = useTranslation();
   // 分开订阅热字段：日志、下载进度和引擎状态不再带动整段对话重渲染。
-  const chat = useApp((state) => state.snapshot?.chat);
-  const engines = useApp((state) => state.snapshot?.providerEngines) ?? [];
-  const personas = useApp((state) => state.snapshot?.personas) ?? [];
+    const chat = useApp((state) => state.snapshot?.chat);
+    const engines = useApp((state) => state.snapshot?.providerEngines) ?? [];
+    const providerList = useApp((state) => state.snapshot?.providers);
+    const personas = useApp((state) => state.snapshot?.personas) ?? [];
   const workspaces = useApp((state) => state.snapshot?.workspaces) ?? [];
   const settings = useApp((state) => state.snapshot?.settings);
   const selectedEngineId = useApp((state) => state.selectedEngine);
@@ -195,11 +196,17 @@ export function ChatPage() {
     setMode(activeThread.agent === "omp" ? "omp" : "mina");
   }, [activeThread?.id, activeThread?.agent, setMode]);
   const isOmp = mode === "omp";
-  useEffect(() => {
-    if (!isOmp) return;
-    void loadOmpModels();
-  }, [isOmp, loadOmpModels]);
-  const ompModel = activeThread?.ompModel ?? ompModels?.current ?? null;
+    useEffect(() => {
+        if (!isOmp) return;
+        void loadOmpModels();
+    }, [isOmp, loadOmpModels, providerList]);
+    const storedOmpModel = activeThread?.ompModel ?? null;
+    const ompModel = ompModels
+        ? storedOmpModel &&
+          ompModels.options.some((option) => option.value === storedOmpModel)
+            ? storedOmpModel
+            : ompModels.current
+        : storedOmpModel;
   const defaultPersonaId = resolvePersonaId(personas, settings?.defaultPersonaId);
   const engine =
     engines.find((row) => row.id === selectedEngineId) ??

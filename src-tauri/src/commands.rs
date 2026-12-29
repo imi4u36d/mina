@@ -93,6 +93,7 @@ pub fn save_provider(
     draft: crate::providers::ProviderDraft,
 ) -> Result<Vec<crate::providers::ProviderView>, String> {
     let views = state.providers.save(draft)?;
+    sync_acp_model_policy(state.inner());
     emit_providers_changed(state.inner());
     Ok(views)
 }
@@ -103,6 +104,7 @@ pub fn delete_provider(
     id: String,
 ) -> Result<Vec<crate::providers::ProviderView>, String> {
     let views = state.providers.delete(&id)?;
+    sync_acp_model_policy(state.inner());
     emit_providers_changed(state.inner());
     Ok(views)
 }
@@ -124,6 +126,7 @@ pub async fn refresh_provider_models(
         .providers
         .refresh_provider_models(&state.http, &id)
         .await?;
+    sync_acp_model_policy(state.inner());
     emit_providers_changed(state.inner());
     Ok(views)
 }
@@ -1369,6 +1372,13 @@ fn ensure_acp_fallback_title(
     chat.set_generated_title(thread_id, &crate::chat::fallback_title(text))
 }
 
+fn sync_acp_model_policy(state: &AppState) {
+    let providers = state.providers.views();
+    state
+        .acp
+        .set_model_policy(crate::acp::AcpModelPolicy::from_providers(&providers));
+}
+
 fn resolve_acp_cwd(state: &AppState, workspace_id: Option<&str>) -> std::path::PathBuf {
     if let Some(id) = workspace_id {
         if let Some(workspace) = state
@@ -1396,6 +1406,7 @@ pub async fn acp_send(
     files: Option<Vec<crate::chat::UserAttachment>>,
 ) -> Result<SendReceipt, String> {
     let state = state.inner().clone();
+    sync_acp_model_policy(&state);
     let images = images.unwrap_or_default();
     let files = files.unwrap_or_default();
     if text.trim().is_empty() && images.is_empty() && files.is_empty() {
@@ -1488,6 +1499,7 @@ pub fn acp_respond_permission(
 #[tauri::command]
 pub async fn acp_models(state: Shared<'_>) -> Result<crate::acp::AcpModelCatalog, String> {
     let state = state.inner().clone();
+    sync_acp_model_policy(&state);
     state.acp.models(&state.paths.home).await
 }
 
@@ -1500,6 +1512,7 @@ pub async fn acp_set_model(
     model: String,
 ) -> Result<String, String> {
     let state = state.inner().clone();
+    sync_acp_model_policy(&state);
     if !state.chat.has_thread(&thread_id) {
         return Err("会话不存在".into());
     }

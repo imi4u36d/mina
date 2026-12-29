@@ -72,8 +72,12 @@ be stored and switched:
   touches any binary at a time. New versions take effect the next time omp starts; running
   sessions are unaffected. Install, check and update are mutually exclusive inside MINA, so
   navigating away and back cannot start a second writer.
-- Model sign-in belongs to omp itself: run `omp` in a terminal and then `/login`. It is
-  independent of MINA's model provider settings.
+- Model sign-in belongs to omp itself: run `omp` in a terminal and then `/login`. The code
+  composer's model picker reads omp ACP `configOptions` and filters them to chat models reachable
+  through MINA's enabled providers. User-selected models are stored on the current code thread and
+  do not rewrite omp's global configuration. New omp processes receive a temporary `enabledModels`
+  overlay; if a live session's model is disabled, MINA switches it through ACP without changing its
+  sessionId or context. A failed switch leaves the session intact and returns an error.
 - Conversations can switch to the "code" engine: the sidebar top carries a Mina / code
   toggle and the two modes keep fully independent conversation lists — the code sidebar groups
   omp threads by their project (new threads attach under the selected project, project-less
@@ -81,8 +85,8 @@ be stored and switched:
   process (`omp acp`) inside the selected project, or directly in the home directory when
   none is bound — no project has to be chosen first — with replies, tool calls, and permission
   requests rendered in the conversation and a stop control cancelling the turn. Both modes
-  share the same composer (voice and identity stay Mina-only); omp sessions are independent
-  of MINA's model provider settings.
+  share the same composer (voice and identity stay Mina-only). Code sessions follow MINA's provider
+  enabled state; re-enabling a provider restores its models without rebuilding sessions for filtering.
 - When omp asks to perform a sensitive operation, a permission dialog appears in the
   conversation; the options come from omp (allow once, always allow, reject, ...).
 
