@@ -13,7 +13,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildFixtures } from "./fixtures.mjs";
+import { buildFixtures, message } from "./fixtures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DIST = path.join(ROOT, "dist");
@@ -371,6 +371,87 @@ const SHOTS = [
       if (!((await picker.textContent()) ?? "").includes("DeepSeek V4.1 Flash")) {
         throw new Error("omp 模型无法切回默认模型");
       }
+      // code 模式输入框下方状态行：工作区名 + git 分支（mock 首屏为 main）。
+      if ((await page.locator("span.font-mono", { hasText: "main" }).count()) === 0) {
+        throw new Error("工作区分支状态行未渲染");
+      }
+      // 模拟一轮生成结束（chat://start → chat://done）：branchEpoch 必须
+      // 触发重取，状态行显示 mock 重取返回的新分支——删掉重取逻辑就会
+      // 停在 main。
+      const probeNow = Date.now() / 1000;
+      const probeUser = message({
+        id: "probe-user",
+        role: "user",
+        content: "分支探针",
+        createdAt: probeNow,
+      });
+      const probeAssistant = message({
+        id: "probe-assistant",
+        role: "assistant",
+        content: "探针回复",
+        model: "omp",
+        createdAt: probeNow,
+      });
+      const fireRound = async (turnId) => {
+        const firedStart = await page.evaluate(
+          ([user, assistant, id]) =>
+            window.__MINA_MOCK__.fire("chat://start", {
+              threadId: "thread-omp",
+              turnId: id,
+              user,
+              assistant,
+              engine: "omp",
+              model: "omp",
+            }),
+          [probeUser, probeAssistant, turnId],
+        );
+        if (!firedStart) throw new Error("chat://start 没有监听者，事件未送达");
+        await page.waitForTimeout(150);
+        const firedDone = await page.evaluate(
+          ([assistant, id]) =>
+            window.__MINA_MOCK__.fire("chat://done", {
+              threadId: "thread-omp",
+              turnId: id,
+              message: assistant,
+              interrupted: false,
+              duration: 0.15,
+            }),
+          [probeAssistant, turnId],
+        );
+        if (!firedDone) throw new Error("chat://done 没有监听者，事件未送达");
+        await page.waitForTimeout(250);
+      };
+      await fireRound("turn-branch-probe-1");
+      if (
+        (await page.locator("span.font-mono", { hasText: "feature/branch-refetch" })
+          .count()) === 0
+      ) {
+        throw new Error("轮末未重取分支");
+      }
+      // mock 下一次重取回 null：分支片必须隐藏，工作区名仍在——「为 null
+      // 时隐藏」的守卫被改坏时分支片会残留。
+      await fireRound("turn-branch-probe-2");
+      if ((await page.locator('span[title="~/zhuo/mina"]').count()) === 0) {
+        throw new Error("分支为空时工作区名未渲染");
+      }
+      const statusLine = page.locator('span[title="~/zhuo/mina"]').locator("..");
+      if ((await statusLine.locator("span.font-mono").count()) !== 0) {
+        throw new Error("分支为 null 时分支片未隐藏");
+      }
+      // 第三次重取再回非空：分支片必须重新出现——截图终态保留分支片，
+      // 与真机状态行一致。
+      await fireRound("turn-branch-probe-3");
+      if (
+        (await statusLine.locator("span.font-mono", { hasText: "main" }).count()) === 0
+      ) {
+        throw new Error("分支片未随非空分支恢复显示");
+      }
+      // 用 chat://threads 恢复原始会话，探针消息不进截图。
+      const restored = await page.evaluate(() =>
+        window.__MINA_MOCK__.fire("chat://threads", window.__MINA_FIXTURES__.snapshot.chat),
+      );
+      if (!restored) throw new Error("chat://threads 没有监听者，事件未送达");
+      await page.waitForTimeout(150);
     },
   },
   {
@@ -493,6 +574,37 @@ const SHOTS = [
         if (!labels.some((text) => text.includes(label))) {
           throw new Error(`权限模式缺少 ${label}：${JSON.stringify(labels)}`);
         }
+      }
+      // 触发器是开关：先收回弹层，再逐个切换模式。
+      const trigger = page.getByRole("button", { name: "权限模式" });
+      await trigger.click();
+      await page.waitForTimeout(300);
+      // 切换权限模式后触发器图标必须随之变化（盾牌→闪烁→警告），并出现
+      // 对应提示；切回「请求批准」后图标恢复初始状态。
+      const iconSig = async () =>
+        (await trigger.locator("svg").first().innerHTML()).replace(/\s+/g, "");
+      const initial = await iconSig();
+      let previous = initial;
+      for (const [label, toastText] of [
+        ["自主审批", "已开启自主审批"],
+        ["完全访问", "已开启完全访问"],
+        ["请求批准", null],
+      ]) {
+        await trigger.click();
+        await page.waitForTimeout(400);
+        await page.getByRole("option", { name: label }).click();
+        await page.waitForTimeout(500);
+        const current = await iconSig();
+        if (current === previous) {
+          throw new Error(`切换到「${label}」后触发器图标未变化`);
+        }
+        if (toastText && (await page.getByText(toastText).count()) === 0) {
+          throw new Error(`切换到「${label}」后未出现提示`);
+        }
+        previous = current;
+      }
+      if (previous !== initial) {
+        throw new Error("切回「请求批准」后触发器图标未恢复初始状态");
       }
     },
   },

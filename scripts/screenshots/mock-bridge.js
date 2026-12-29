@@ -58,6 +58,14 @@
     refresh_provider_models: () => snapshot.providers ?? [],
     set_provider_default: () => snapshot.providerDefaults,
     workspaces: () => snapshot.workspaces ?? [],
+    // code 模式输入框下方状态行的工作区 git 分支：首屏回 main，重取
+    // （轮末/切工作区）依次换一个分支、回 null、再回 main——渲染脚本据此
+    // 断言 branchEpoch 重取生效、null 时隐藏分支片、非空时恢复；截图终态
+    // 保留分支片，与真机状态行一致。
+    workspace_branch: (() => {
+      let calls = 0;
+      return () => ["main", "feature/branch-refetch", null, "main"][calls++] ?? null;
+    })(),
     download_tasks: () => snapshot.downloads ?? [],
     pack_tasks: () => [],
     // 编码 Agent 分区：omp 探测结果，演示值与 OmpStatus 形状一致。
@@ -92,6 +100,15 @@
       );
     },
     set_chat_agent: () => JSON.parse(JSON.stringify(snapshot.chat)),
+    // 权限模式切换与真实后端同语义：就地更新线程 permissionMode 并返回深克隆，
+    // 避免未登记命令返回 null 把前端 chat 状态打空。
+    set_chat_permission_mode: (args) => {
+      const thread = (snapshot.chat.threads ?? []).find(
+        (item) => item.id === args.threadId,
+      );
+      if (thread) thread.permissionMode = args.mode;
+      return JSON.parse(JSON.stringify(snapshot.chat));
+    },
     move_chat: () => JSON.parse(JSON.stringify(snapshot.chat)),
     acp_cancel: () => null,
     acp_stop: () => null,
