@@ -255,8 +255,21 @@ impl AcpModelOverlay {
             content.push_str(&encoded);
             content.push('\n');
         }
-        std::fs::write(&self.path, content)
-            .map_err(|error| format!("无法写入 omp 模型白名单：{error}"))?;
+        // 先写完整临时文件再 rename，避免 provider 连续切换时 omp 读到半截 YAML。
+        let temporary = self
+            .path
+            .with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+        let write_result = (|| -> Result<(), String> {
+            std::fs::write(&temporary, content)
+                .map_err(|error| format!("无法写入 omp 模型白名单：{error}"))?;
+            std::fs::rename(&temporary, &self.path)
+                .map_err(|error| format!("无法替换 omp 模型白名单：{error}"))?;
+            Ok(())
+        })();
+        if write_result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        write_result?;
         self.models = models;
         Ok(())
     }
@@ -999,6 +1012,117 @@ impl AcpManager {
         self.apply_model_policy(&catalog, &policy)
     }
 
+    async fn switch_model_on_session(
+        &self,
+        thread_id: &str,
+        client: &SessionClient,
+        model: &str,
+        catalog: Option<&AcpModelCatalog>,
+    ) -> Result<SessionClient, String> {
+        if client.model == model {
+            return Ok(client.clone());
+        }
+        if client.running.load(Ordering::SeqCst) {
+            return Err("omp 正在处理当前会话，请先停止或等待完成".into());
+        }
+        if let Some(catalog) = catalog {
+            if !catalog.options.iter().any(|option| option.value == model) {
+                return Err(format!("omp 没有可用模型：{model}"));
+            }
+        }
+        let result = tokio::time::timeout(
+            CONFIG_SWITCH_TIMEOUT,
+            request_json(
+                &client.writer,
+                &client.next_id,
+                &client.pending,
+                &client.cancel,
+                "session/set_config_option",
+                json!({
+                    "sessionId": client.session_id.clone(),
+                    "configId": "model",
+                    "value": model,
+                }),
+            ),
+        )
+        .await
+        .map_err(|_| format!("切换 omp 模型 {model} 超时"))?
+        .map_err(|error| format!("无法切换 omp 模型 {model}：{error}"))?;
+        let next = parse_session_model(&result).unwrap_or_else(|| model.to_string());
+        if let Some(catalog) = catalog {
+            if !catalog.options.iter().any(|option| option.value == next) {
+                return Err(format!("omp 未接受可用模型：{next}"));
+            }
+        }
+        {
+            let mut sessions = self.sessions.lock();
+            let Some(handle) = sessions.get_mut(thread_id) else {
+                return Err("omp 会话已关闭".into());
+            };
+            if handle.handle_id != client.handle_id {
+                return Err("omp 会话已更换，请重试".into());
+            }
+            handle.model = next.clone();
+        }
+        let mut switched = client.clone();
+        switched.model = next;
+        Ok(switched)
+    }
+
+    async fn reuse_session_with_allowed_model(
+        &self,
+        thread_id: &str,
+        cwd: &Path,
+        policy: &AcpModelPolicy,
+        catalog: Option<&AcpModelCatalog>,
+        preferred_model: Option<&str>,
+        permission_mode: &str,
+        emitter: &Arc<dyn AcpEmitter>,
+    ) -> Result<Option<SessionClient>, String> {
+        let Some(client) = self.session_client_at(thread_id, cwd) else {
+            return Ok(None);
+        };
+        if client.permission_mode.as_str() != permission_mode {
+            return Ok(None);
+        }
+        let preferred = preferred_model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .filter(|value| acp_model_allowed(catalog, policy, value))
+            .map(str::to_string);
+        if acp_model_allowed(catalog, policy, &client.model) {
+            if let Some(preferred) = preferred
+                .as_deref()
+                .filter(|value| *value != client.model.as_str())
+            {
+                let switched = self
+                    .switch_model_on_session(thread_id, &client, preferred, catalog)
+                    .await?;
+                emitter.log(
+                    "info",
+                    &format!("已切换 omp 模型：{} → {}", client.model, switched.model),
+                );
+                return Ok(Some(switched));
+            }
+            return Ok(Some(client));
+        }
+        let target = preferred
+            .or_else(|| catalog.and_then(|catalog| catalog.current.clone()))
+            .ok_or_else(|| "没有可用于 code 模式的已启用模型".to_string())?;
+        let switched = self
+            .switch_model_on_session(thread_id, &client, &target, catalog)
+            .await
+            .map_err(|error| format!("当前 omp 模型已被停用，切换失败，会话已保留：{error}"))?;
+        emitter.log(
+            "info",
+            &format!(
+                "当前 omp 模型已被停用，已切换到 {}，保留会话上下文",
+                switched.model
+            ),
+        );
+        Ok(Some(switched))
+    }
+
     /// 切换指定 omp 会话的模型。有常驻会话时走 `session/set_config_option`；
     /// 会话尚未启动时按模型目录校验，首次发送建立会话时再应用。
     pub async fn set_model(
@@ -1035,36 +1159,9 @@ impl AcpManager {
         let Some(client) = self.session_client(thread_id) else {
             return Ok(model.to_string());
         };
-        if client.model == model {
-            return Ok(client.model);
-        }
-        let result = tokio::time::timeout(
-            CONFIG_SWITCH_TIMEOUT,
-            request_json(
-                &client.writer,
-                &client.next_id,
-                &client.pending,
-                &client.cancel,
-                "session/set_config_option",
-                json!({
-                    "sessionId": client.session_id.clone(),
-                    "configId": "model",
-                    "value": model,
-                }),
-            ),
-        )
-        .await
-        .map_err(|_| "切换 omp 模型超时".to_string())??;
-        let next = parse_session_model(&result).unwrap_or_else(|| model.to_string());
-        if let Some(catalog) = &catalog {
-            if !catalog.options.iter().any(|option| option.value == next) {
-                return Err(format!("omp 未接受可用模型：{next}"));
-            }
-        }
-        if let Some(handle) = self.sessions.lock().get_mut(thread_id) {
-            handle.model = next.clone();
-        }
-        Ok(next)
+        self.switch_model_on_session(thread_id, &client, model, catalog.as_ref())
+            .await
+            .map(|client| client.model)
     }
 
     /// `outer_cancel` 为引导令牌：握手全程与之竞速，用户在中途按停止时内联
@@ -1103,6 +1200,7 @@ impl AcpManager {
     ) -> Result<SessionClient, String> {
         let permission_mode = normalize_permission_mode(permission_mode);
         if self.model_policy().configured {
+            // 先探测并缓存原始目录；第二次读取会应用探测期间发生的 provider 变化。
             let _ = self.models(home).await?;
         }
         let policy = self.model_policy();
@@ -1111,20 +1209,34 @@ impl AcpManager {
         } else {
             None
         };
-        if let Some(client) = self.session_client_at(thread_id, cwd) {
-            if client.permission_mode.as_str() == permission_mode
-                && acp_model_allowed(catalog.as_ref(), &policy, &client.model)
-            {
-                return Ok(client);
-            }
+        if let Some(client) = self
+            .reuse_session_with_allowed_model(
+                thread_id,
+                cwd,
+                &policy,
+                catalog.as_ref(),
+                preferred_model,
+                permission_mode,
+                &emitter,
+            )
+            .await?
+        {
+            return Ok(client);
         }
         let _guard = self.create_lock.lock().await;
-        if let Some(client) = self.session_client_at(thread_id, cwd) {
-            if client.permission_mode.as_str() == permission_mode
-                && acp_model_allowed(catalog.as_ref(), &policy, &client.model)
-            {
-                return Ok(client);
-            }
+        if let Some(client) = self
+            .reuse_session_with_allowed_model(
+                thread_id,
+                cwd,
+                &policy,
+                catalog.as_ref(),
+                preferred_model,
+                permission_mode,
+                &emitter,
+            )
+            .await?
+        {
+            return Ok(client);
         }
         let mut resumable = self
             .resumable_sessions
@@ -2763,6 +2875,92 @@ done"#,
         script
     }
 
+    const POLICY_DISABLED_MODEL: &str = "magpie/opencode-go/deepseek-v4.1-flash";
+    const POLICY_ALLOWED_MODEL: &str = "magpie/mimi/chat-model";
+    const POLICY_OTHER_MODEL: &str = "magpie/mimi/other-model";
+
+    fn policy_for_test(magpie_enabled: bool, mimi_models: &[&str]) -> AcpModelPolicy {
+        use crate::providers::{ProviderModel, ProviderView};
+
+        let providers = vec![
+            ProviderView {
+                id: "magpie-id".into(),
+                name: "Magpie".into(),
+                template: "custom".into(),
+                enabled: magpie_enabled,
+                models: vec![ProviderModel {
+                    id: "opencode-go/deepseek-v4.1-flash".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ProviderView {
+                id: "mimi-id".into(),
+                name: "本机 MIMI".into(),
+                template: "mimi-local".into(),
+                enabled: true,
+                models: mimi_models
+                    .iter()
+                    .map(|id| ProviderModel {
+                        id: (*id).into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        ];
+        AcpModelPolicy::from_providers(&providers)
+    }
+
+    fn policy_fake_omp(root: &Path) -> PathBuf {
+        let script = root.join("omp");
+        let log = root.join("stdin.log");
+        let args_log = root.join("args.log");
+        let observed = root.join("observed.yml");
+        let readback_marker = root.join("readback-disabled");
+        let body = r#"LOG="__LOG__"
+ARGS_LOG="__ARGS_LOG__"
+OBSERVED="__OBSERVED__"
+READBACK_MARKER="__READBACK_MARKER__"
+printf '%s\n' "$*" >> "$ARGS_LOG"
+if [ "$1" = "--config" ]; then
+  cp "$2" "$OBSERVED"
+fi
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  value=$(printf '%s' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-policy-%s","configOptions":[{"id":"model","currentValue":"__DISABLED__","options":[{"value":"__DISABLED__","name":"Disabled"},{"value":"__ALLOWED__","name":"Allowed"},{"value":"__OTHER__","name":"Other"}]}]}}\n' "$id" "$$"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      if [ -f "$READBACK_MARKER" ]; then
+        current="__DISABLED__"
+      else
+        current="$value"
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"model","currentValue":"%s","options":[{"value":"__DISABLED__","name":"Disabled"},{"value":"__ALLOWED__","name":"Allowed"},{"value":"__OTHER__","name":"Other"}]}]}}\n' "$id" "$current"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done"#
+            .replace("__LOG__", &log.display().to_string())
+            .replace("__ARGS_LOG__", &args_log.display().to_string())
+            .replace("__OBSERVED__", &observed.display().to_string())
+            .replace("__READBACK_MARKER__", &readback_marker.display().to_string())
+            .replace("__DISABLED__", POLICY_DISABLED_MODEL)
+            .replace("__ALLOWED__", POLICY_ALLOWED_MODEL)
+            .replace("__OTHER__", POLICY_OTHER_MODEL);
+        write_script(&script, &body);
+        script
+    }
+
     fn pid_alive(pid: u32) -> bool {
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
     }
@@ -4196,6 +4394,249 @@ done"#,
         let filtered = filter_acp_model_catalog(&catalog, &disabled_only);
         assert!(filtered.options.is_empty());
         assert_eq!(filtered.current, None);
+    }
+
+    #[test]
+    fn model_overlay_escapes_replaces_and_cleans_up() {
+        let root = temp_dir("model-overlay");
+        let path = root.join("overlay.yml");
+        let mut overlay = AcpModelOverlay {
+            path: path.clone(),
+            models: Vec::new(),
+        };
+        let weird = String::from("a\"b\\c\nd");
+        let catalog = AcpModelCatalog {
+            current: Some(weird.clone()),
+            options: vec![AcpModelOption {
+                value: weird.clone(),
+                name: weird.clone(),
+                description: None,
+            }],
+        };
+        overlay.write(&catalog).unwrap();
+        let expected = format!(
+            "enabledModels:\n  - {}\n",
+            serde_json::to_string(&weird).unwrap()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+
+        let replacement = AcpModelCatalog {
+            current: Some(POLICY_ALLOWED_MODEL.into()),
+            options: vec![AcpModelOption {
+                value: POLICY_ALLOWED_MODEL.into(),
+                name: POLICY_ALLOWED_MODEL.into(),
+                description: None,
+            }],
+        };
+        overlay.write(&replacement).unwrap();
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains(POLICY_ALLOWED_MODEL));
+        assert!(!content.contains("a\"b"));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        drop(overlay);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn provider_toggle_switches_live_session_without_losing_context() {
+        let root = temp_dir("provider-toggle-live");
+        let script = policy_fake_omp(&root);
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        manager.set_model_policy(policy_for_test(true, &["chat-model", "other-model"]));
+        let first = manager
+            .ensure_session(
+                "thread-provider-toggle",
+                &cwd,
+                &root,
+                emitter.clone(),
+                None,
+                Some(POLICY_DISABLED_MODEL),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.model, POLICY_DISABLED_MODEL);
+
+        manager.set_model_policy(policy_for_test(false, &["chat-model", "other-model"]));
+        let second = manager
+            .ensure_session(
+                "thread-provider-toggle",
+                &cwd,
+                &root,
+                emitter.clone(),
+                None,
+                Some(POLICY_DISABLED_MODEL),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.session_id, first.session_id);
+        assert_eq!(second.pid, first.pid);
+        assert_eq!(second.handle_id, first.handle_id);
+        assert_eq!(second.model, POLICY_ALLOWED_MODEL);
+        assert_eq!(
+            manager
+                .session_client("thread-provider-toggle")
+                .unwrap()
+                .model,
+            POLICY_ALLOWED_MODEL
+        );
+
+        // A failed switch must also leave the existing process and session intact.
+        std::fs::write(root.join("readback-disabled"), "").unwrap();
+        manager.set_model_policy(policy_for_test(false, &["other-model"]));
+        let error = manager
+            .ensure_session(
+                "thread-provider-toggle",
+                &cwd,
+                &root,
+                emitter,
+                None,
+                Some(POLICY_ALLOWED_MODEL),
+            )
+            .await
+            .err()
+            .expect("disabled model switch must fail");
+        assert!(error.contains("会话已保留"));
+        assert_eq!(
+            manager
+                .session_client("thread-provider-toggle")
+                .unwrap()
+                .session_id,
+            second.session_id
+        );
+        assert_eq!(
+            manager
+                .session_client("thread-provider-toggle")
+                .unwrap()
+                .pid,
+            second.pid
+        );
+        let lines = std::fs::read_to_string(root.join("stdin.log")).unwrap();
+        assert_eq!(
+            lines
+                .lines()
+                .filter(|line| line.contains("session/new"))
+                .count(),
+            2
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("args.log"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        manager.stop_silent("thread-provider-toggle");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn session_new_fallback_writes_overlay_and_switches_model() {
+        let root = temp_dir("session-new-fallback");
+        let script = policy_fake_omp(&root);
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        manager.set_model_policy(policy_for_test(false, &["chat-model"]));
+        let client = manager
+            .ensure_session("thread-session-fallback", &cwd, &root, emitter, None, None)
+            .await
+            .unwrap();
+        assert_eq!(client.model, POLICY_ALLOWED_MODEL);
+
+        let args = std::fs::read_to_string(root.join("args.log")).unwrap();
+        let config = args
+            .lines()
+            .find(|line| line.starts_with("--config "))
+            .expect("session process must receive the overlay");
+        let config_path = config.split_whitespace().nth(1).unwrap();
+        let observed = std::fs::read_to_string(root.join("observed.yml")).unwrap();
+        assert!(observed.contains(POLICY_ALLOWED_MODEL));
+        assert!(!observed.contains(POLICY_DISABLED_MODEL));
+        assert_eq!(std::fs::read_to_string(config_path).unwrap(), observed);
+        let lines = std::fs::read_to_string(root.join("stdin.log")).unwrap();
+        assert_eq!(
+            lines
+                .lines()
+                .filter(|line| line.contains("session/new"))
+                .count(),
+            2
+        );
+        assert_eq!(
+            lines
+                .lines()
+                .filter(|line| line.contains("session/set_config_option"))
+                .count(),
+            1
+        );
+        manager.stop_silent("thread-session-fallback");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn set_model_rejects_disabled_and_invalid_readback() {
+        let root = temp_dir("set-model-policy");
+        let script = policy_fake_omp(&root);
+        let manager = AcpManager::with_binary(script);
+        let collector = Arc::new(TestEmitter::default());
+        let emitter: Arc<dyn AcpEmitter> = collector.clone();
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        manager.set_model_policy(policy_for_test(true, &["chat-model", "other-model"]));
+        let client = manager
+            .ensure_session(
+                "thread-set-model-policy",
+                &cwd,
+                &root,
+                emitter,
+                None,
+                Some(POLICY_ALLOWED_MODEL),
+            )
+            .await
+            .unwrap();
+        assert_eq!(client.model, POLICY_ALLOWED_MODEL);
+        std::fs::write(root.join("readback-disabled"), "").unwrap();
+        manager.set_model_policy(policy_for_test(false, &["chat-model", "other-model"]));
+
+        let error = manager
+            .set_model("thread-set-model-policy", POLICY_DISABLED_MODEL, &root)
+            .await
+            .unwrap_err();
+        assert!(error.contains(POLICY_DISABLED_MODEL));
+        let error = manager
+            .set_model("thread-set-model-policy", "outside-model", &root)
+            .await
+            .unwrap_err();
+        assert!(error.contains("outside-model"));
+        let error = manager
+            .set_model("thread-set-model-policy", POLICY_OTHER_MODEL, &root)
+            .await
+            .unwrap_err();
+        assert!(error.contains("未接受可用模型"));
+        assert_eq!(
+            manager
+                .session_client("thread-set-model-policy")
+                .unwrap()
+                .model,
+            POLICY_ALLOWED_MODEL
+        );
+        let lines = std::fs::read_to_string(root.join("stdin.log")).unwrap();
+        let switches: Vec<&str> = lines
+            .lines()
+            .filter(|line| line.contains("session/set_config_option"))
+            .collect();
+        assert_eq!(switches.len(), 2);
+        assert!(!switches
+            .iter()
+            .any(|line| line.contains(POLICY_DISABLED_MODEL)));
+        manager.stop_silent("thread-set-model-policy");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
