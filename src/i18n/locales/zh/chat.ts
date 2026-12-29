@@ -140,7 +140,7 @@ export default {
   save: "保存",
   currentPersona: "当前使用身份：{{name}}",
   personaOverrideHint: "当前会话将优先应用该身份的系统提示与已配置的覆盖参数",
-  editPersona: "编辑身份",
+  switchPersonaAction: "切换身份",
   temperature: "温度",
   presencePenalty: "存在惩罚",
   repetitionPenalty: "重复惩罚",

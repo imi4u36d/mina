@@ -43,6 +43,7 @@ import {
   easings,
   springs,
   useClickOutside,
+  useOverlayEscape,
   usePresence,
   type IconName,
 } from "midou-ui";
@@ -1079,15 +1080,9 @@ export function ChatPage() {
           open={paramsOpen}
           onClose={() => setParamsOpen(false)}
           settings={settings}
+          personas={personas}
           activePersona={activePersona}
-          onEditPersona={(persona) => {
-            setParamsOpen(false);
-            setPersonaEditor({
-              open: true,
-              target: persona,
-              selectOnCreate: false,
-            });
-          }}
+          onSelectPersona={(personaId) => void handleSelectPersona(personaId)}
           onSave={(patch) => void useApp.getState().updateSettings(patch)}
         />
 
@@ -2676,23 +2671,30 @@ function ParamsModal({
   open,
   onClose,
   settings,
+  personas,
   activePersona,
-  onEditPersona,
+  onSelectPersona,
   onSave,
 }: {
   open: boolean;
   onClose: () => void;
   settings: Settings;
+  personas: Persona[];
   activePersona: Persona | null;
-  onEditPersona: (persona: Persona) => void;
+  onSelectPersona: (personaId: string) => void;
   onSave: (patch: Partial<Settings>) => void;
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState(settings);
+  const [personaMenuOpen, setPersonaMenuOpen] = useState(false);
+  const closePersonaMenu = useCallback(() => setPersonaMenuOpen(false), []);
+  const personaMenuRef = useClickOutside<HTMLDivElement>(closePersonaMenu);
+  useOverlayEscape(personaMenuOpen, closePersonaMenu);
   const wasOpenRef = useRef(false);
   useEffect(() => {
     if (!open) {
       wasOpenRef.current = false;
+      setPersonaMenuOpen(false);
       return;
     }
     if (wasOpenRef.current) return;
@@ -2734,7 +2736,10 @@ function ParamsModal({
     >
       <div className="space-y-4">
         {activePersona ? (
-          <div className="flex items-center justify-between gap-3 rounded-[10px] border border-accent-line/60 bg-accent-soft/65 px-3 py-2">
+          <div
+            ref={personaMenuRef}
+            className="relative flex items-center justify-between gap-3 rounded-[10px] border border-accent-line/60 bg-accent-soft/65 px-3 py-2"
+          >
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-[12px] font-medium text-accent">
                 <Icon name={personaIcon(activePersona.icon)} size={13} />
@@ -2749,10 +2754,78 @@ function ParamsModal({
             <Button
               size="xs"
               variant="secondary"
-              onClick={() => onEditPersona(activePersona)}
+              iconRight="chevronDown"
+              aria-haspopup="menu"
+              aria-expanded={personaMenuOpen}
+              active={personaMenuOpen}
+              onClick={() => setPersonaMenuOpen((current) => !current)}
             >
-              {t("chat.editPersona")}
+              {t("chat.switchPersonaAction")}
             </Button>
+            <Popover
+              open={personaMenuOpen}
+              className="absolute right-0 top-[calc(100%+6px)] z-40 w-[248px]"
+            >
+              <div
+                role="menu"
+                className="max-h-[260px] space-y-0.5 overflow-y-auto pr-0.5"
+              >
+                {personas.map((item) => {
+                  const selected = item.id === activePersona.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      onClick={() => {
+                        setPersonaMenuOpen(false);
+                        if (!selected) onSelectPersona(item.id);
+                      }}
+                      className={cx(
+                        "flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-2 text-left transition-colors",
+                        selected
+                          ? "bg-accent-soft/75"
+                          : "hover:bg-[color-mix(in_oklab,var(--ink)_5%,transparent)]",
+                      )}
+                    >
+                      <span
+                        className={cx(
+                          "flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[8px]",
+                          selected ? "bg-surface text-accent" : "bg-well text-ink3",
+                        )}
+                      >
+                        {item.identity?.referenceImages?.[0] ? (
+                          <LocalImage
+                            path={item.identity.referenceImages[0]}
+                            eager
+                            className="h-full w-full object-cover object-top"
+                            placeholderClassName="h-full w-full"
+                          />
+                        ) : (
+                          <Icon name={personaIcon(item.icon)} size={13.5} />
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[12.5px] font-medium text-ink">
+                          {item.name}
+                        </span>
+                        <span className="block truncate text-[11px] text-ink3">
+                          {item.tagline || t("chat.customPersona")}
+                        </span>
+                      </span>
+                      {selected ? (
+                        <Icon
+                          name="check"
+                          size={13}
+                          className="shrink-0 text-accent"
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </Popover>
           </div>
         ) : null}
         <div className="grid grid-cols-2 gap-4">
